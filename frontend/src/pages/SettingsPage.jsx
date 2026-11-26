@@ -1,0 +1,239 @@
+import React, { useEffect, useState } from 'react';
+import { api } from '../api/client';
+import { ErrorBox } from '../components/Common';
+import { getSettings, saveSettings, resetSetting, TEXT_SIZES, BG_COLORS } from '../settings';
+
+function ExportLeaguePanel() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const handleExport = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const bundle = await api.leagueExport();
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `nmanager-custom-league-${Date.now()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="box">
+      <div className="box-title">SHARE THIS LEAGUE</div>
+      <p className="muted">
+        Export this league's current teams, drivers, schedule, and points/Chase rules as a file a
+        friend can import on the Customize League screen to start their own league with the same setup.
+      </p>
+      <ErrorBox error={error} />
+      <div className="cta-row">
+        <button className="cta secondary" onClick={handleExport} disabled={busy}>{busy ? 'EXPORTING...' : 'EXPORT LEAGUE'}</button>
+      </div>
+    </div>
+  );
+}
+
+function WatchRacesPanel() {
+  const [enabled, setEnabled] = useState(!!getSettings().watchRaces);
+  const choose = (value) => { saveSettings({ watchRaces: value }); setEnabled(value); };
+  return (
+    <div className="box">
+      <div className="section-heading">WATCH RACES</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        When you run a race, its Race Events open right away and play out one event at a time, like
+        watching the race. Pause, fast-forward or skip to the end at any time.
+      </p>
+      <div className="cta-row">
+        <button className={enabled ? 'nav-btn active' : 'nav-btn'} onClick={() => choose(true)}>On</button>
+        <button className={!enabled ? 'nav-btn active' : 'nav-btn'} onClick={() => choose(false)}>Off</button>
+      </div>
+    </div>
+  );
+}
+
+function AutosavePanel() {
+  const [settings, setSettings] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    api.appSettings().then(setSettings).catch(setError);
+  }, []);
+
+  const toggle = async (enabled) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setSettings(await api.updateAppSettings({ autosave_enabled: enabled }));
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const enabled = !!settings?.autosave_enabled;
+  return (
+    <div className="box">
+      <div className="section-heading">AUTOSAVE</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Automatically saves the game after every completed season, including seasons finished with Skip Ahead.
+        Autosaves go to their own slot (your save name plus “(Autosave)”, or “Autosave” for a league you
+        haven’t saved yet), so your manual saves are never overwritten. Load them from the Saves page.
+      </p>
+      <ErrorBox error={error} />
+      <div className="cta-row">
+        <button className={enabled ? 'nav-btn active' : 'nav-btn'} disabled={busy || !settings} onClick={() => toggle(true)}>On</button>
+        <button className={!enabled ? 'nav-btn active' : 'nav-btn'} disabled={busy || !settings} onClick={() => toggle(false)}>Off</button>
+      </div>
+      {settings && (
+        <p className="muted" style={{ fontSize: '0.9rem', marginBottom: 0 }}>
+          {enabled
+            ? `Currently: On${settings.autosave_slot_name ? ` -- this league autosaves to “${settings.autosave_slot_name}”.` : '.'}`
+            : 'Currently: Off -- the game is only saved when you save it.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export default function SettingsPage() {
+  const [settings, setSettings] = useState(getSettings());
+  const activeSize = settings.textSize || 'auto';
+  const activeBg = settings.bgColor || 'charcoal';
+  const isCustomBg = activeBg.startsWith('#');
+
+  const choose = (key) => {
+    const updated = saveSettings({ textSize: key });
+    setSettings(updated);
+  };
+
+  const useAutomaticTextSize = () => {
+    const updated = resetSetting('textSize');
+    setSettings(updated);
+  };
+
+  const chooseBg = (key) => {
+    const updated = saveSettings({ bgColor: key });
+    setSettings(updated);
+  };
+
+  const chooseCustomBg = (hex) => {
+    const updated = saveSettings({ bgColor: hex });
+    setSettings(updated);
+  };
+
+  const resetBg = () => {
+    const updated = resetSetting('bgColor');
+    setSettings(updated);
+  };
+
+  return (
+    <div>
+      <div className="box">
+        <div className="box-title">SETTINGS</div>
+
+        <div className="section-heading">TEXT SIZE</div>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Everything in the app scales with this, not just text -- buttons, tables, spacing.
+          On a phone this defaults to Compact automatically; pick a size below to override that.
+        </p>
+        <div className="cta-row">
+          {Object.entries(TEXT_SIZES).map(([key, { label }]) => (
+            <button
+              key={key}
+              className={activeSize === key ? 'nav-btn active' : 'nav-btn'}
+              onClick={() => choose(key)}
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            className={activeSize === 'auto' ? 'nav-btn active' : 'nav-btn'}
+            onClick={useAutomaticTextSize}
+          >
+            Automatic
+          </button>
+        </div>
+        <p className="muted" style={{ fontSize: '0.9rem', marginBottom: 0 }}>
+          {activeSize === 'auto'
+            ? 'Currently: Automatic -- Compact on phone-sized screens, Normal otherwise.'
+            : `Currently: ${TEXT_SIZES[activeSize]?.label} -- ${TEXT_SIZES[activeSize]?.hint}`}
+        </p>
+      </div>
+
+      <div className="box">
+        <div className="section-heading">BACKGROUND COLOR</div>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Recolors the whole app -- frame, boxes, and buttons -- around whichever color you
+          pick. Gold accents and text stay the same either way.
+        </p>
+        <div className="cta-row" style={{ alignItems: 'center' }}>
+          {Object.entries(BG_COLORS).map(([key, { label, base }]) => (
+            <button
+              key={key}
+              className={!isCustomBg && activeBg === key ? 'nav-btn active' : 'nav-btn'}
+              onClick={() => chooseBg(key)}
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  display: 'inline-block',
+                  width: '0.9rem',
+                  height: '0.9rem',
+                  borderRadius: '50%',
+                  background: base,
+                  border: '1px solid rgba(255,255,255,0.35)',
+                }}
+              />
+              {label}
+            </button>
+          ))}
+          <label
+            className={isCustomBg ? 'nav-btn active' : 'nav-btn'}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}
+          >
+            Custom
+            <input
+              type="color"
+              value={isCustomBg ? activeBg : '#262b4a'}
+              onChange={(e) => chooseCustomBg(e.target.value)}
+              style={{ width: '1.5rem', height: '1.5rem', padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
+            />
+          </label>
+        </div>
+        <p className="muted" style={{ fontSize: '0.9rem', marginBottom: 0 }}>
+          Currently: {isCustomBg ? `Custom (${activeBg})` : BG_COLORS[activeBg]?.label}
+          {activeBg !== 'charcoal' && (
+            <> &middot; <button onClick={resetBg} style={{ font: 'inherit', color: 'var(--gold)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textDecoration: 'underline' }}>Reset to Charcoal</button></>
+          )}
+        </p>
+      </div>
+
+      <div className="box">
+        <div className="box-title">ABOUT THESE SETTINGS</div>
+        <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
+          Text size and background color are saved on this device only (not part of your league save),
+          so your phone and computer can each use whatever looks best on their own screen. Autosave
+          is a game setting, so it applies wherever you play.
+        </p>
+      </div>
+
+      <WatchRacesPanel />
+      <AutosavePanel />
+
+      <ExportLeaguePanel />
+    </div>
+  );
+}

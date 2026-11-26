@@ -1,0 +1,123 @@
+import React, { useState } from 'react';
+import { api } from '../../api/client';
+import { useApiData, useSeriesInfo } from '../../api/useApiData';
+import { Loading, ErrorBox, EmptyState } from '../../components/Common';
+import { DriverNameLink } from '../../components/DriverCardModal';
+import { useNameCardModals } from '../../components/useNameCardModals';
+import RaceResultSummary from '../../components/RaceResultSummary';
+import { CupWinnersTable, LowerWinnersTable, LowerRaceResultBox } from './RaceWinnerLookup';
+
+const typeLabel = (t) => (t || '').replace('_', ' ');
+
+const SECTIONS = [
+  { key: 'short_track', label: 'SHORT TRACK' },
+  { key: 'dirt_track', label: 'DIRT TRACK' },
+  { key: 'intermediate', label: 'INTERMEDIATE' },
+  { key: 'superspeedway', label: 'SUPERSPEEDWAY' },
+  { key: 'road_course', label: 'ROAD COURSE' },
+  { key: 'street_race', label: 'STREET RACE' },
+];
+
+function Leaders({ leaders, openDriver }) {
+  if (!leaders || leaders.length === 0) return <span className="muted">—</span>;
+  return leaders.map((name, i) => (
+    <span key={name}>{i > 0 && ', '}<DriverNameLink name={name} onOpen={openDriver} /></span>
+  ));
+}
+
+function TrackDetail({ track, onBack, openDriver }) {
+  const { data, error, loading, refetch } = useApiData(() => api.historyTrackDetail(track), [track]);
+  const [openRace, setOpenRace] = useState(null);
+  const [openLower, setOpenLower] = useState(null);
+  const series = useSeriesInfo();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data) return null;
+  const sections = ['cup', ...series.lower].map((key) => ({ key, label: series.name(key).toUpperCase() }));
+  return (
+    <div className="box">
+      <div className="box-title">{data.track.toUpperCase()}</div>
+      <div className="cta-row" style={{ marginTop: 0 }}>
+        <button className="cta secondary" onClick={onBack}>ALL TRACKS</button>
+      </div>
+      <div className="stat-strip">
+        <div><span className="label">TYPE</span><span className="value" style={{ textTransform: 'capitalize' }}>{typeLabel(data.type) || '—'}</span></div>
+        <div><span className="label">MOST CUP WINS</span><span className="value"><Leaders leaders={data.leaders} openDriver={openDriver} /></span></div>
+        <div><span className="label">WINS</span><span className="value">{data.wins || '—'}</span></div>
+      </div>
+      {openRace && (
+        <RaceResultSummary raceIndex={openRace.index} year={openRace.year} onClose={() => setOpenRace(null)} />
+      )}
+      {openLower && (
+        <LowerRaceResultBox series={openLower.series_key} year={openLower.year} raceIndex={openLower.race_index}
+          openDriver={openDriver} onClose={() => setOpenLower(null)} />
+      )}
+      {sections.map(({ key, label }) => (
+        <div key={key}>
+          <div className="section-heading">{label}</div>
+          {data[key].length === 0
+            ? <EmptyState>No {label.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())} races at {data.track} yet.</EmptyState>
+            : key === 'cup'
+              ? <CupWinnersTable rows={data.cup} openDriver={openDriver} onOpenRace={(n, year) => setOpenRace({ index: n - 1, year })} />
+              : <LowerWinnersTable rows={data[key]} openDriver={openDriver} onOpenRace={(r) => { setOpenRace(null); setOpenLower(r); window.scrollTo(0, 0); }} />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default function TrackHistory() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyTracks(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  const [track, setTrack] = useState(null);
+  const [filter, setFilter] = useState('');
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+
+  if (track) {
+    return (
+      <>
+        <TrackDetail track={track} onBack={() => setTrack(null)} openDriver={openDriver} />
+        <Modals />
+      </>
+    );
+  }
+  const q = filter.trim().toLowerCase();
+  const rows = (data || []).filter((t) => !q || t.track.toLowerCase().includes(q));
+  const known = new Set(SECTIONS.map((s) => s.key));
+  const sections = [
+    ...SECTIONS,
+    { key: '__other', label: 'OTHER' },
+  ].map((s) => ({
+    ...s,
+    tracks: rows.filter((t) => (s.key === '__other' ? !known.has(t.category) : t.category === s.key)),
+  })).filter((s) => s.tracks.length > 0);
+  return (
+    <div className="box">
+      <div className="box-title">TRACK HISTORY</div>
+      <input type="text" placeholder="Filter tracks..." value={filter} onChange={(e) => setFilter(e.target.value)}
+        style={{ width: '100%', marginBottom: '0.75rem' }} />
+      {sections.map((s) => (
+        <div key={s.key} className="track-section">
+          <div className="section-heading section-heading-lg">{s.label}</div>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th style={{ width: '32%' }}>Track</th><th>Most Wins</th><th style={{ width: '4.5rem' }}>Wins</th></tr></thead>
+              <tbody>
+                {s.tracks.map((t) => (
+                  <tr key={t.track}>
+                    <td><button className="driver-name-link" onClick={() => setTrack(t.track)}>{t.track}</button></td>
+                    <td><Leaders leaders={t.leaders} openDriver={openDriver} /></td>
+                    <td>{t.wins || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
+      {rows.length === 0 && <EmptyState>No tracks match that filter.</EmptyState>}
+      <Modals />
+    </div>
+  );
+}

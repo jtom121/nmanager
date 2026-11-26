@@ -1,0 +1,1467 @@
+import React, { useState } from 'react';
+import { api } from '../../api/client';
+import { useApiData } from '../../api/useApiData';
+import { Loading, ErrorBox, EmptyState } from '../../components/Common';
+import { DriverNameLink } from '../../components/DriverCardModal';
+import { TeamNameLink } from '../../components/TeamCardModal';
+import { useNameCardModals } from '../../components/useNameCardModals';
+import HighlightedText from '../../components/HighlightedText';
+import NumberBadge from '../../components/NumberBadge';
+import { ordinal } from '../../format';
+import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSort';
+import RaceResultSummary, { RaceEventsModal } from '../../components/RaceResultSummary';
+
+const MISC_TABS = [
+  // Win-related records
+  'First-Time Winners',
+  'Win Streaks',
+  'Winless Streaks',
+  'Iron Man Streaks',
+  'Crown Jewels',
+  'Grand Slams',
+  'Weekend Sweeps',
+  '1-2 Finishes',
+  'Regular Season Champs',
+  'Points Leaders',
+  'Pole Awards',
+  'Most Dominant Races',
+  // On-track incidents/drama
+  'Photo Finishes',
+  'Flips',
+  'Injuries',
+  'Suspensions',
+  'Disqualifications',
+  'Post-Race Fights',
+  // Roster movement
+  'Transfers',
+  'Families',
+  'Female Drivers',
+  // League
+  'Rookie of the Year',
+  'Rookie Classes',
+  'Schedule Changes',
+  // Exhibition races
+  'All-Star Winners',
+  'Clash Winners',
+  'Duel Winners',
+  // Last
+  'Razzies',
+];
+
+// A car-number icon cell for the Misc. Stats tables.
+function NumberCell({ number, colors, alt, driver }) {
+  if (number == null || number === '' || number === '?') return <td>—</td>;
+  return <td><NumberBadge number={number} colors={colors} alt={alt} driverName={driver} size="sm" /></td>;
+}
+
+// Number icon + clickable driver name together in one cell.
+function DriverWithNumber({ driver, number, colors, alt, openDriver }) {
+  if (!driver) return <>—</>;
+  return (
+    <span style={{ whiteSpace: 'nowrap' }}>
+      {number != null && number !== '' && (
+        <span style={{ marginRight: '0.35rem' }}>
+          <NumberBadge number={number} colors={colors} alt={alt} driverName={driver} size="sm" />
+        </span>
+      )}
+      <DriverNameLink name={driver} onOpen={openDriver} />
+    </span>
+  );
+}
+
+// A Cup race's full results in a pop-up, for lists of things that happened
+// in a given race: clicking the row opens it (clicks on a driver or team
+// name inside the row still open that instead).
+function useRaceResults() {
+  const [race, setRace] = useState(null);
+  const rowProps = (year, raceIndex) => (year != null && raceIndex != null && raceIndex >= 0
+    ? {
+        className: 'clickable-row',
+        title: 'View the full results',
+        onClick: (e) => { if (!e.target.closest('button, a')) setRace({ year, raceIndex }); },
+      }
+    : {});
+  const RaceModal = () => (race ? (
+    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setRace(null); }}>
+      <div className="modal-card wide">
+        <button className="modal-close" onClick={() => setRace(null)} aria-label="Close">X</button>
+        <RaceResultSummary raceIndex={race.raceIndex} year={race.year} defaultShowFull onClose={() => setRace(null)} />
+        <div className="cta-row">
+          <button className="cta secondary" onClick={() => setRace(null)}>CLOSE</button>
+        </div>
+      </div>
+    </div>
+  ) : null);
+  return { rowProps, RaceModal };
+}
+
+// Merges a row's own class name with the clickable-row props.
+function withRowClass(props, className) {
+  if (!className) return props;
+  return { ...props, className: [className, props.className].filter(Boolean).join(' ') };
+}
+
+function Flips() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscFlips(), []);
+  const [dir, setDir] = useYearSort();
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No flips have been recorded yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Rolls</th></tr></thead>
+          <tbody>
+            {sortByYear(data, dir).map((f, idx) => (
+              <tr key={idx} {...rowProps(f.year, f.race_number - 1)}>
+                <td>{f.year}</td>
+                <td>{f.race_number ?? '—'}</td>
+                <td>{f.race_name || f.track}</td>
+                <NumberCell number={f.number} colors={f.number_colors} alt={f.number_colors_alt} driver={f.driver} />
+                <td><DriverNameLink name={f.driver} onOpen={openDriver} /></td>
+                <td>{f.rolls}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+// Cup races where one driver led more than 67% of the laps.
+function MostDominantRaces() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscDominantRaces(), []);
+  const [dir, setDir] = useYearSort();
+  const [byPercent, setByPercent] = useState(false);
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No driver has led more than 67% of a race yet.</EmptyState>;
+  const rows = byPercent
+    ? [...data].sort((a, b) => b.percent - a.percent || b.laps_led - a.laps_led || a.year - b.year || a.race_number - b.race_number)
+    : sortByYear(data, dir);
+  return (
+    <div>
+      <p className="muted" style={{ marginTop: 0 }}>Every race where one driver led more than 67% of the laps.</p>
+      <div className="year-sort-row" style={{ gap: '0.5rem' }}>
+        <button className={`year-sort-btn${byPercent ? '' : ' active'}`} onClick={() => (byPercent ? setByPercent(false) : setDir(dir === 'desc' ? 'asc' : 'desc'))}>
+          {byPercent ? 'Sort by Year' : (dir === 'desc' ? 'Newest First' : 'Oldest First')}
+        </button>
+        <button className={`year-sort-btn${byPercent ? ' active' : ''}`} onClick={() => setByPercent(true)}>Sort by %</button>
+      </div>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Laps Led</th><th>%</th><th>Finish</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={`${r.year}-${r.race_number}-${r.driver}`} {...rowProps(r.year, r.race_index)}>
+                <td>{r.year}</td>
+                <td>{r.race_number}</td>
+                <td>{r.race_name}</td>
+                <NumberCell number={r.number} colors={r.number_colors} alt={r.number_colors_alt} driver={r.driver} />
+                <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                <td>{r.laps_led} / {r.race_laps}</td>
+                <td>{r.percent.toFixed(1)}%</td>
+                <td title={r.status && r.status !== 'Running' ? r.status : undefined}>{r.finish != null ? ordinal(r.finish) : '—'}{r.status && r.status.startsWith('DNF') ? ' (DNF)' : ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function PhotoFinishes() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscPhotoFinishes(), []);
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, Modals } = useNameCardModals();
+  const [dir, setDir] = useYearSort();
+  const [sortMode, setSortMode] = useState('chronological');
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No photo finishes have been recorded yet.</EmptyState>;
+  const secs = (m) => (typeof m === 'number' ? `${m.toFixed(3)}s` : '—');
+  // Closest = smallest margin between the winner and second place.
+  const rows = sortMode === 'closest'
+    ? [...data].sort((a, b) => (a.margin ?? 999) - (b.margin ?? 999))
+    : sortByYear(data, dir);
+  const anyThird = data.some((f) => f.three_wide && f.third);
+  return (
+    <div>
+      <div className="cta-row" style={{ marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+        <button className={`nav-btn${sortMode === 'chronological' ? ' active' : ''}`} onClick={() => setSortMode('chronological')}>
+          SORT CHRONOLOGICALLY
+        </button>
+        <button className={`nav-btn${sortMode === 'closest' ? ' active' : ''}`} onClick={() => setSortMode('closest')}>
+          SORT BY CLOSEST
+        </button>
+      </div>
+      {sortMode === 'chronological' && <YearSortToggle dir={dir} onChange={setDir} />}
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Year</th><th>Race #</th><th>Race</th><th>Winner</th><th>2nd</th><th>Margin</th>
+              {anyThird && <><th>3rd</th><th>Margin</th></>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((f, idx) => (
+              <tr key={idx} {...rowProps(f.year, f.race_number - 1)}>
+                <td>{f.year}</td>
+                <td>{f.race_number ?? '—'}</td>
+                <td>{f.race_name || f.track}</td>
+                <td><DriverWithNumber driver={f.winner} number={f.winner_number} colors={f.winner_number_colors} alt={f.winner_number_colors_alt} openDriver={openDriver} /></td>
+                <td><DriverWithNumber driver={f.runner_up} number={f.runner_up_number} colors={f.runner_up_number_colors} alt={f.runner_up_number_colors_alt} openDriver={openDriver} /></td>
+                <td>{secs(f.margin)}</td>
+                {anyThird && (f.three_wide && f.third
+                  ? <>
+                      <td><DriverWithNumber driver={f.third} number={f.third_number} colors={f.third_number_colors} alt={f.third_number_colors_alt} openDriver={openDriver} /></td>
+                      <td>{secs(f.third_margin)}</td>
+                    </>
+                  : <><td>—</td><td>—</td></>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function Injuries() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscInjuries(), []);
+  const [dir, setDir] = useYearSort();
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No driver injuries have been recorded yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Out For</th><th>Substitute</th></tr></thead>
+          <tbody>
+            {sortByYear(data, dir).map((i, idx) => (
+              <tr key={idx} {...rowProps(i.year, i.race_index)}>
+                <td>{i.year}</td>
+                <td>{i.race_index != null ? i.race_index + 1 : '—'}</td>
+                <td>{i.race}</td>
+                <NumberCell number={i.number} colors={i.number_colors} driver={i.driver} />
+                <td><DriverNameLink name={i.driver} onOpen={openDriver} /></td>
+                <td>{i.team ? <TeamNameLink name={i.team} onOpen={openTeam} /> : '—'}</td>
+                <td>{i.career_ending ? <strong>Career-ending</strong> : `${i.races_missed} race${i.races_missed !== 1 ? 's' : ''}`}</td>
+                <td>{i.substitute && i.substitute !== 'TBD' ? <DriverNameLink name={i.substitute} onOpen={openDriver} /> : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function Suspensions() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscSuspensions(), []);
+  const [dir, setDir] = useYearSort();
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No driver suspensions have been recorded yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Length</th><th>Reason</th></tr></thead>
+          <tbody>
+            {sortByYear(data, dir).map((s, idx) => (
+              <tr key={idx} {...rowProps(s.year, s.race_index)}>
+                <td>{s.year}</td>
+                <td>{s.race_index != null ? s.race_index + 1 : '—'}</td>
+                <td>{s.race}</td>
+                <NumberCell number={s.number} colors={s.number_colors} driver={s.driver} />
+                <td><DriverNameLink name={s.driver} onOpen={openDriver} /></td>
+                <td>{s.team ? <TeamNameLink name={s.team} onOpen={openTeam} /> : '—'}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{s.races} race{s.races !== 1 ? 's' : ''}</td>
+                <td>
+                  {s.reason}
+                  {s.victim ? <> (incident with <DriverNameLink name={s.victim} onOpen={openDriver} />)</> : ''}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function WinStreaks() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscWinStreaks(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No winning streaks of 2+ races have been recorded yet.</EmptyState>;
+  return (
+    <div>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>#</th><th>Driver</th><th>Wins in a Row</th><th>From</th><th>Through</th></tr></thead>
+          <tbody>
+            {data.map((s, idx) => (
+              <tr key={idx}>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  {(s.numbers || []).length === 0 ? '—' : s.numbers.map((n) => (
+                    <span key={n.number} style={{ marginRight: '0.25rem' }}>
+                      <NumberBadge number={n.number} colors={n.number_colors} driverName={s.driver} size="sm" />
+                    </span>
+                  ))}
+                </td>
+                <td><DriverNameLink name={s.driver} onOpen={openDriver} /></td>
+                <td>{s.length}</td>
+                <td>{s.start_year} &middot; Race {s.start_race_number} &middot; {s.start_race_name}</td>
+                <td>{s.end_year} &middot; Race {s.end_race_number} &middot; {s.end_race_name}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Modals />
+    </div>
+  );
+}
+
+function IronManStreaks() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscIronManStreaks(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data) return null;
+  const years = (r) => `${r.from}–${r.active ? 'present' : r.through}`;
+  return (
+    <div>
+      <div className="section-heading">ALL-TIME STREAKS</div>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>#</th><th>Driver</th><th>Consecutive Starts</th><th>Years</th></tr></thead>
+          <tbody>
+            {data.all_time.map((r, i) => (
+              <tr key={r.driver}>
+                <td className="pos-num">{i + 1}</td>
+                <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                <td>{r.races}</td>
+                <td>{years(r)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="section-heading" style={{ marginTop: '1.25rem' }}>ACTIVE STREAKS</div>
+      {data.active.length === 0 ? <EmptyState>No active streaks.</EmptyState> : (
+        <div className="table-scroll">
+          <table>
+            <thead><tr><th>#</th><th>Driver</th><th>Consecutive Starts</th><th>Since</th></tr></thead>
+            <tbody>
+              {data.active.map((r, i) => (
+                <tr key={r.driver}>
+                  <td className="pos-num">{i + 1}</td>
+                  <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                  <td>{r.races}</td>
+                  <td>{r.from}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <Modals />
+    </div>
+  );
+}
+
+function RookiesOfTheYear() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscRookiesOfTheYear(), []);
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No Rookie of the Year has been crowned yet.</EmptyState>;
+  return (
+    <div>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Team</th><th>Pos</th><th>Pts</th><th>Wins</th><th>T5</th><th>T10</th></tr></thead>
+          <tbody>
+            {data.map((r) => (
+              <tr key={r.year}>
+                <td>{r.year}</td>
+                <td>{r.number != null && r.number !== '' ? <NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /> : '—'}</td>
+                <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                <td>{r.team ? <TeamNameLink name={r.team} onOpen={openTeam} /> : '—'}</td>
+                <td className="pos-num">{r.position ?? '—'}</td>
+                <td>{r.points ?? '—'}</td>
+                <td>{r.wins}</td>
+                <td>{r.top5}</td>
+                <td>{r.top10}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Modals />
+    </div>
+  );
+}
+
+function WinlessStreaks() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscWinlessStreaks(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No active previous winners have a winless streak yet.</EmptyState>;
+  return (
+    <div>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>#</th><th>Driver</th><th>Races Since Win</th><th>Last Win</th></tr></thead>
+          <tbody>
+            {data.map((s, idx) => (
+              <tr key={idx}>
+                <NumberCell number={s.number} colors={s.number_colors} driver={s.driver} />
+                <td><DriverNameLink name={s.driver} onOpen={openDriver} /></td>
+                <td>{s.races_since_win}</td>
+                <td>{s.last_win_year} &middot; Race {s.last_win_race_number} &middot; {s.last_win_race_name}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Modals />
+    </div>
+  );
+}
+
+function Transfers() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscTransfers(), []);
+  const [dir, setDir] = useYearSort();
+  const { data: knownNames } = useApiData(() => api.knownDriverNames(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No charter transfers or manufacturer changes have been recorded yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      {sortByYear(data, dir).map((yearBlock) => (
+        <div key={yearBlock.year}>
+          <div className="section-heading">{yearBlock.year}</div>
+          {yearBlock.charter_transfers.length > 0 && (
+            <div>
+              <strong>Charter Transfers:</strong>
+              <ul className="list-clean">
+                {yearBlock.charter_transfers.map((t, idx) => (
+                  <li key={idx}>
+                    <HighlightedText text={t} knownNames={knownNames || []} onOpenDriver={openDriver} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {yearBlock.manufacturer_changes.length > 0 && (
+            <div>
+              <strong>Manufacturer Changes:</strong>
+              <ul className="list-clean">
+                {yearBlock.manufacturer_changes.map((t, idx) => (
+                  <li key={idx}>
+                    <HighlightedText text={t} knownNames={knownNames || []} onOpenDriver={openDriver} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      ))}
+      <Modals />
+    </div>
+  );
+}
+
+function FirstTimeWinners() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscFirstTimeWinners(), []);
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  const [sortMode, setSortMode] = useState('chronological');
+  const [dir, setDir] = useYearSort();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No first-time winners have been recorded in this save yet.</EmptyState>;
+
+  // The API already returns these oldest-to-newest (chronological).
+  const sorted = sortMode === 'chronological' ? sortByYear(data, dir) : [...data];
+  if (sortMode === 'earliest') {
+    sorted.sort((a, b) => (a.start_number ?? Infinity) - (b.start_number ?? Infinity));
+  } else if (sortMode === 'latest') {
+    sorted.sort((a, b) => (b.start_number ?? -Infinity) - (a.start_number ?? -Infinity));
+  }
+
+  return (
+    <div>
+      <div className="cta-row" style={{ marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+        <button className={`nav-btn${sortMode === 'chronological' ? ' active' : ''}`} onClick={() => setSortMode('chronological')}>
+          SORT CHRONOLOGICALLY
+        </button>
+        <button className={`nav-btn${sortMode === 'earliest' ? ' active' : ''}`} onClick={() => setSortMode('earliest')}>
+          SORT BY EARLIEST
+        </button>
+        <button className={`nav-btn${sortMode === 'latest' ? ' active' : ''}`} onClick={() => setSortMode('latest')}>
+          SORT BY LATEST
+        </button>
+      </div>
+      {sortMode === 'chronological' && <YearSortToggle dir={dir} onChange={setDir} />}
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Career Start</th></tr></thead>
+          <tbody>
+            {sorted.map((w, idx) => (
+              <tr key={idx} {...rowProps(w.year, w.race_number - 1)}>
+                <td>{w.year}</td>
+                <td>{w.race_number}</td>
+                <td>{w.race_name}</td>
+                <NumberCell number={w.number} colors={w.number_colors} driver={w.driver} />
+                <td><DriverNameLink name={w.driver} onOpen={openDriver} /></td>
+                <td>{w.team ? <TeamNameLink name={w.team} onOpen={openTeam} /> : '—'}</td>
+                <td>{w.start_number ? ordinal(w.start_number) : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function WeekendSweeps() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscWeekendSweeps(), []);
+  const [dir, setDir] = useYearSort();
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) {
+    return <EmptyState>No weekend sweeps yet -- no driver has won races in more than one series in the same weekend.</EmptyState>;
+  }
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr><th>#</th><th>Driver</th><th>Year</th><th>Week</th><th>Track</th><th>Series</th></tr>
+          </thead>
+          <tbody>
+            {sortByYear(data, dir).map((s) => (
+              <tr key={`${s.year}-${s.week}-${s.driver}`} {...withRowClass(s.series.includes('Cup') ? rowProps(s.year, s.week - 1) : {}, s.series_count >= 3 ? 'lead-row' : '')}>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  {s.numbers.map((n) => (
+                    <span key={n.series} title={`${n.series} Series`} style={{ marginRight: '0.25rem' }}>
+                      <NumberBadge number={n.number} colors={n.number_colors} driverName={s.driver} size="sm" />
+                    </span>
+                  ))}
+                </td>
+                <td><DriverNameLink name={s.driver} onOpen={openDriver} /></td>
+                <td>{s.year}</td>
+                <td>{s.week}</td>
+                <td>{s.track}</td>
+                <td>{s.series.join(', ')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function Disqualifications() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscDisqualifications(), []);
+  const [dir, setDir] = useYearSort();
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) {
+    return <EmptyState>No cars have been disqualified in post-race inspection yet.</EmptyState>;
+  }
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr><th>Year</th><th>Race #</th><th>Race</th><th>Car #</th><th>Driver</th><th>Team</th><th>Finished</th><th>Penalty</th></tr>
+          </thead>
+          <tbody>
+            {sortByYear(data, dir).map((d, i) => (
+              <tr key={`${d.year}-${d.race_number}-${d.driver}-${i}`} {...withRowClass(rowProps(d.year, d.race_number - 1), d.won_race ? 'lead-row' : '')}>
+                <td>{d.year}</td>
+                <td>{d.race_number}</td>
+                <td>{d.race}</td>
+                <td><NumberBadge number={d.number} colors={d.number_colors} driverName={d.driver} size="sm" /></td>
+                <td><DriverNameLink name={d.driver} onOpen={openDriver} /></td>
+                <td><TeamNameLink name={d.team} onOpen={openTeam} /></td>
+                <td>{d.finished ? ordinal(d.finished) : '—'}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{d.points_penalty ? `-${d.points_penalty} pts` : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function PostRaceFights() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscPostRaceFights(), []);
+  const [dir, setDir] = useYearSort();
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) {
+    return <EmptyState>No post-race fights yet.</EmptyState>;
+  }
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr><th>Year</th><th>Race #</th><th>Race</th><th>Drivers</th><th>What Happened</th></tr>
+          </thead>
+          <tbody>
+            {sortByYear(data, dir).map((f, i) => (
+              <tr key={`${f.year}-${f.race_number}-${i}`} {...rowProps(f.year, f.race_number - 1)}>
+                <td>{f.year}</td>
+                <td>{f.race_number}</td>
+                <td>{f.race}</td>
+                <td>
+                  {f.drivers.map((d) => (
+                    <div key={d.driver} style={{ whiteSpace: 'nowrap', marginBottom: '0.2rem' }}>
+                      <span style={{ marginRight: '0.35rem' }}>
+                        <NumberBadge number={d.number} colors={d.number_colors} driverName={d.driver} size="sm" />
+                      </span>
+                      <DriverNameLink name={d.driver} onOpen={openDriver} />
+                    </div>
+                  ))}
+                </td>
+                <td>{f.text}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function PlaceCell({ place, openDriver }) {
+  if (!place) return <td>—</td>;
+  return (
+    <td style={{ whiteSpace: 'nowrap' }}>
+      <span style={{ marginRight: '0.35rem' }}>
+        <NumberBadge number={place.number} colors={place.number_colors} driverName={place.driver} size="sm" />
+      </span>
+      <DriverNameLink name={place.driver} onOpen={openDriver} />
+    </td>
+  );
+}
+
+function FinishesTable({ rows, showThird, openDriver, openTeam, emptyText, rowProps = () => ({}) }) {
+  if (!rows || rows.length === 0) return <EmptyState>{emptyText}</EmptyState>;
+  return (
+    <div className="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Year</th><th>Race #</th><th>Race</th><th>Team</th><th>1st Place</th><th>2nd Place</th>
+            {showThird && <th>3rd Place</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={`${r.year}-${r.race_number}`} {...rowProps(r.year, r.race_number - 1)}>
+              <td>{r.year}</td>
+              <td>{r.race_number}</td>
+              <td>{r.race}</td>
+              <td><TeamNameLink name={r.team} onOpen={openTeam} /></td>
+              <PlaceCell place={r.first} openDriver={openDriver} />
+              <PlaceCell place={r.second} openDriver={openDriver} />
+              {showThird && <PlaceCell place={r.third} openDriver={openDriver} />}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function OneTwoFinishes() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscOneTwoFinishes(), []);
+  const [dir, setDir] = useYearSort();
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="box-title">1-2-3 FINISHES</div>
+      <FinishesTable rows={sortByYear(data?.one_two_three, dir)} showThird openDriver={openDriver} openTeam={openTeam} rowProps={rowProps}
+        emptyText="No team has swept the top three in a race yet." />
+      <div className="box-title" style={{ marginTop: '1.5rem' }}>1-2 FINISHES</div>
+      <FinishesTable rows={sortByYear(data?.one_two, dir)} openDriver={openDriver} openTeam={openTeam} rowProps={rowProps}
+        emptyText="No team has finished 1-2 in a race yet." />
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function GrandSlams() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscGrandSlams(), []);
+  const [dir, setDir] = useYearSort();
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No Grand Slams (pole, both stages, the win, most laps led and fastest lap, same weekend) recorded yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th></tr></thead>
+          <tbody>
+            {sortByYear(data, dir).map((g, idx) => (
+              <tr key={idx} {...rowProps(g.year, g.race_number - 1)}>
+                <td>{g.year}</td>
+                <td>{g.race_number}</td>
+                <td>{g.race_name}</td>
+                <NumberCell number={g.number} colors={g.number_colors} driver={g.driver} />
+                <td><DriverNameLink name={g.driver} onOpen={openDriver} /></td>
+                <td>{g.team ? <TeamNameLink name={g.team} onOpen={openTeam} /> : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+// Each Cup season's pole leader; click a season for all its poles.
+function PoleAwards() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscPoleAwards(), []);
+  const [dir, setDir] = useYearSort();
+  const [season, setSeason] = useState(null);
+  const { rowProps, RaceModal } = useRaceResults();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No Cup poles have been won yet.</EmptyState>;
+  const open = season != null ? data.find((y) => y.year === season) : null;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Poles</th></tr></thead>
+          <tbody>
+            {sortByYear(data, dir).map((y) => (
+              <tr key={y.year} className="clickable-row" title={`View every ${y.year} pole`}
+                onClick={(e) => { if (!e.target.closest('button, a')) setSeason(y.year); }}>
+                <td>{y.year}{!y.complete && <span className="muted"> (in progress)</span>}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  {y.leaders.map((l) => (
+                    <div key={l.driver} style={{ marginBottom: '0.2rem' }}>
+                      <NumberBadge number={l.number} colors={l.number_colors} driverName={l.driver} size="sm" />
+                    </div>
+                  ))}
+                </td>
+                <td>
+                  {y.leaders.map((l) => (
+                    <div key={l.driver} style={{ marginBottom: '0.2rem' }}><DriverNameLink name={l.driver} onOpen={openDriver} /></div>
+                  ))}
+                </td>
+                <td style={{ whiteSpace: 'nowrap' }}>{y.poles}<span className="muted"> of {y.races}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {open && (
+        <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setSeason(null); }}>
+          <div className="modal-card">
+            <button className="modal-close" onClick={() => setSeason(null)} aria-label="Close">X</button>
+            <div className="section-heading" style={{ marginTop: 0 }}>{open.year} POLE WINNERS</div>
+            <div className="table-scroll">
+              <table>
+                <thead><tr><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th></tr></thead>
+                <tbody>
+                  {open.pole_list.map((p) => (
+                    <tr key={p.race_number} {...rowProps(open.year, p.race_index)}>
+                      <td>{p.race_number}</td>
+                      <td>{p.race_name}</td>
+                      <NumberCell number={p.number} colors={p.number_colors} driver={p.driver} />
+                      <td><DriverNameLink name={p.driver} onOpen={openDriver} /></td>
+                      <td>{p.team ? <TeamNameLink name={p.team} onOpen={openTeam} /> : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="cta-row">
+              <button className="cta secondary" onClick={() => setSeason(null)}>CLOSE</button>
+            </div>
+          </div>
+        </div>
+      )}
+      <RaceModal />
+      <Modals />
+    </div>
+  );
+}
+
+function Families() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscFamilies(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No multi-member racing families found yet.</EmptyState>;
+  return (
+    <div>
+      {data.map((family, idx) => (
+        <div className="box" key={idx} style={{ marginBottom: '0.75rem' }}>
+          <div className="section-heading" style={{ marginTop: 0 }}>{family.family_name}</div>
+          <p className="muted" style={{ marginTop: 0, marginBottom: '0.5rem' }}>
+            Combined: {family.total_wins} wins &middot; {family.total_top5} top-5s &middot; {family.total_top10} top-10s &middot;{' '}
+            {family.total_starts} starts &middot; {family.total_championships} championship{family.total_championships === 1 ? '' : 's'}
+          </p>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr><th>Driver</th><th>#</th><th>Wins</th><th>T5</th><th>T10</th><th>Starts</th><th>Titles</th></tr>
+              </thead>
+              <tbody>
+                {family.members.map((m) => (
+                  <tr key={m.name}>
+                    <td>
+                      <DriverNameLink name={m.name} onOpen={openDriver} />
+                      {m.active && <span className="tag" style={{ marginLeft: '0.3125rem' }}>ACTIVE</span>}
+                      {m.prospect && <span className="tag" style={{ marginLeft: '0.3125rem' }}>PROSPECT</span>}
+                    </td>
+                    <td><NumberBadge number={m.number} colors={m.number_colors} driverName={m.name} size="sm" /></td>
+                    <td>{m.wins}</td>
+                    <td>{m.top5}</td>
+                    <td>{m.top10}</td>
+                    <td>{m.starts}</td>
+                    <td>{m.championships}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
+      <Modals />
+    </div>
+  );
+}
+
+function FemaleDrivers() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscFemaleDrivers(), []);
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No female drivers have raced in the Cup Series yet.</EmptyState>;
+  return (
+    <div className="table-scroll">
+      <table>
+        <thead>
+          <tr><th>#</th><th>Driver</th><th>Team</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th><th>Poles</th><th>Titles</th></tr>
+        </thead>
+        <tbody>
+          {data.map((d) => (
+            <tr key={d.name}>
+              <td><NumberBadge number={d.number} colors={d.number_colors} driverName={d.name} size="sm" /></td>
+              <td><DriverNameLink name={d.name} onOpen={openDriver} /></td>
+              <td>{d.is_active && d.team !== 'Free Agent' ? <TeamNameLink name={d.team} onOpen={openTeam} /> : d.team}</td>
+              <td>{d.starts}</td>
+              <td>{d.wins}</td>
+              <td>{d.top5}</td>
+              <td>{d.top10}</td>
+              <td>{d.poles ?? 0}</td>
+              <td>{d.championships}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <Modals />
+    </div>
+  );
+}
+
+function RegularSeasonChamps() {
+  const { data, error, loading } = useApiData(() => api.historyRegularSeasonChamps(), []);
+  const [dir, setDir] = useYearSort();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} />;
+  if (!data || data.length === 0) return <EmptyState>No regular season champions recorded yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+      <table>
+        <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Team</th><th>Wins</th><th>Pts</th><th>Finish</th></tr></thead>
+        <tbody>
+          {sortByYear(data, dir).map(r => (
+            <tr key={r.year}>
+              <td>{r.year}</td>
+              <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
+              <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+              <td><TeamNameLink name={r.team} onOpen={openTeam} /></td>
+              <td>{r.wins}</td>
+              <td>{r.points}</td>
+              <td>{r.final_position ? ordinal(r.final_position) : '--'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <Modals />
+      </div>
+    </div>
+  );
+}
+
+// "1-4, 9, 12-36" from [1, 2, 3, 4, 9, 12, ..., 36].
+function raceRanges(races) {
+  const parts = [];
+  let start = null;
+  let prev = null;
+  for (const { race_number: n } of races) {
+    if (start === null) { start = prev = n; continue; }
+    if (n === prev + 1) { prev = n; continue; }
+    parts.push(start === prev ? `${start}` : `${start}–${prev}`);
+    start = prev = n;
+  }
+  if (start !== null) parts.push(start === prev ? `${start}` : `${start}–${prev}`);
+  return parts.join(', ');
+}
+
+function PointsLeaders() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscPointsLeaders(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  const [dir, setDir] = useYearSort();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No races have been run yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      {sortByYear(data, dir).map((season) => (
+        <div key={season.year}>
+          <div className="section-heading">{season.year}{season.in_progress ? ' (in progress)' : ''}</div>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>#</th><th>Driver</th><th>Races Led</th><th>Races</th></tr></thead>
+              <tbody>
+                {season.leaders.map((l) => (
+                  <tr key={l.driver} className={l.led_after_last_race ? 'lead-row' : ''}>
+                    <td><NumberBadge number={l.number} colors={l.number_colors} driverName={l.driver} size="sm" /></td>
+                    <td><DriverNameLink name={l.driver} onOpen={openDriver} /></td>
+                    <td>{l.races_led}</td>
+                    <td title={l.races.map((r) => `Race ${r.race_number}: ${r.race_name}`).join('\n')}>{raceRanges(l.races)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
+      <Modals />
+    </div>
+  );
+}
+
+function CrownJewels() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscCrownJewels(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  const [dir, setDir] = useYearSort();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data) return null;
+  const n = data.races.length;
+  const name = (r) => (r.linkable ? <DriverNameLink name={r.driver} onOpen={openDriver} /> : r.driver);
+  const wonList = (won) => (
+    <ul className="list-clean" style={{ margin: '0.25rem 0 0' }}>
+      {won.map((w) => <li key={w.race} style={{ padding: '0.15rem 0' }}>{w.label} Winner</li>)}
+    </ul>
+  );
+  return (
+    <div>
+      <div className="section-heading">ALL {n} CROWN JEWELS</div>
+      {data.complete.length === 0
+        ? <p className="muted">Nobody yet.</p>
+        : (
+          <>
+            <YearSortToggle dir={dir} onChange={setDir} />
+            <div className="table-scroll">
+              <table>
+                <thead><tr><th style={{ width: '6rem' }}>Completed</th><th style={{ width: '12rem' }}>Driver</th><th>Crown Jewel Wins</th></tr></thead>
+                <tbody>
+                  {sortByYear(data.complete, dir).map((r) => (
+                    <tr key={r.driver}>
+                      <td style={{ verticalAlign: 'top' }}>{r.year}</td>
+                      <td style={{ verticalAlign: 'top' }}>{name(r)}</td>
+                      <td>{wonList(r.won)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      <div className="section-heading" style={{ marginTop: '1.25rem' }}>ACTIVE DRIVERS ONE AWAY ({n - 1}/{n})</div>
+      {data.one_away.length === 0
+        ? <p className="muted">No active drivers are one crown jewel away.</p>
+        : (
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th style={{ width: '3.5rem' }}>#</th><th style={{ width: '12rem' }}>Driver</th><th>Crown Jewel Wins</th><th style={{ width: '10rem' }}>Still Needs</th></tr></thead>
+              <tbody>
+                {data.one_away.map((r) => (
+                  <tr key={r.driver}>
+                    <td style={{ verticalAlign: 'top' }}>{r.number != null ? <NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /> : '—'}</td>
+                    <td style={{ verticalAlign: 'top' }}>{name(r)}</td>
+                    <td>{wonList(r.won)}</td>
+                    <td style={{ verticalAlign: 'top' }}><strong>{r.missing.join(', ')}</strong></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      <Modals />
+    </div>
+  );
+}
+
+function Razzies() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscRazzies(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No Razzies yet.</EmptyState>;
+  return (
+    <div>
+      {data.map((list) => (
+        <div key={list.title} style={{ marginBottom: '1.25rem' }}>
+          <div className="section-heading">{list.title.toUpperCase()}</div>
+          {list.rows.length === 0
+            ? <p className="muted" style={{ margin: '0 0 0.75rem' }}>Nobody yet.</p>
+            : (
+              <div className="table-scroll">
+                <table>
+                  <thead><tr><th style={{ width: '3rem' }}>Rank</th><th style={{ width: '3.5rem' }}>#</th><th>Driver</th><th style={{ width: '7rem' }}>{list.label}</th></tr></thead>
+                  <tbody>
+                    {list.rows.map((r, i) => (
+                      <tr key={r.driver}>
+                        <td className="pos-num">{i + 1}</td>
+                        <td>{r.number != null ? <NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /> : '—'}</td>
+                        <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                        <td>{typeof r.value === 'number' && !Number.isInteger(r.value) ? r.value.toFixed(1) : r.value}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+        </div>
+      ))}
+      <Modals />
+    </div>
+  );
+}
+
+function RookieClasses() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscRookieClasses(), []);
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  const [dir, setDir] = useYearSort();
+  const [sortMode, setSortMode] = useState('chronological');
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No rookie classes yet.</EmptyState>;
+  const classes = sortMode === 'chronological'
+    ? sortByYear(data, dir)
+    : data.filter((c) => c.class_rank != null)
+      .sort((a, b) => (sortMode === 'greatest' ? a.class_rank - b.class_rank : b.class_rank - a.class_rank));
+  const modeBtn = (key, label) => (
+    <button className={`nav-btn${sortMode === key ? ' active' : ''}`} onClick={() => setSortMode(key)}>{label}</button>
+  );
+  return (
+    <div>
+      <div className="cta-row" style={{ marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+        {modeBtn('chronological', 'SORT CHRONOLOGICALLY')}
+        {modeBtn('greatest', 'GREATEST CLASSES')}
+        {modeBtn('weakest', 'WEAKEST CLASSES')}
+      </div>
+      {sortMode === 'chronological' && <YearSortToggle dir={dir} onChange={setDir} />}
+      {classes.map((c) => (
+        <div key={c.year} style={{ marginBottom: '1.25rem' }}>
+          <div className="section-heading">
+            {sortMode !== 'chronological' && `#${c.class_rank} · `}{c.year} ROOKIE CLASS{c.in_progress ? ' (IN PROGRESS)' : ''}
+          </div>
+          <div className="muted" style={{ margin: '0 0 0.4rem' }}>
+            {c.size} {c.size === 1 ? 'rookie' : 'rookies'} · {c.totals.championships} {c.totals.championships === 1 ? 'title' : 'titles'} · {c.totals.wins} wins · {c.totals.top5} top 5s · {c.totals.top10} top 10s
+          </div>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr><th>#</th><th>Driver</th><th>Rookie Team</th><th>Starts</th><th>Wins</th><th>Top 5</th><th>Top 10</th><th>Titles</th><th>Avg Fin</th></tr>
+              </thead>
+              <tbody>
+                {c.drivers.map((d) => (
+                  <tr key={d.driver}>
+                    <td>{d.number ? <NumberBadge number={d.number} colors={d.number_colors} driverName={d.driver} size="sm" /> : '—'}</td>
+                    <td><DriverNameLink name={d.driver} onOpen={openDriver} /></td>
+                    <td>{d.team ? <TeamNameLink name={d.team} onOpen={openTeam} /> : '—'}</td>
+                    <td>{d.starts}</td>
+                    <td>{d.wins}</td>
+                    <td>{d.top5}</td>
+                    <td>{d.top10}</td>
+                    <td>{d.championships}</td>
+                    <td>{d.avg_finish != null ? Number(d.avg_finish).toFixed(1) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
+      <Modals />
+    </div>
+  );
+}
+
+function ScheduleChanges() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscScheduleChanges(), []);
+  const [dir, setDir] = useYearSort();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No offseason schedule changes yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      {sortByYear(data, dir).map((season) => (
+        <div key={season.year} style={{ marginBottom: '1.25rem' }}>
+          <div className="section-heading">{season.year}</div>
+          {season.changes.length === 0
+            ? <p className="muted" style={{ margin: '0 0 0.75rem' }}>No changes.</p>
+            : (
+              <ul className="list-clean">
+                {season.changes.map((c, i) => (
+                  <li key={i}>{c.kind && <strong>{c.kind}: </strong>}{c.detail}</li>
+                ))}
+              </ul>
+            )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Pop-up with one year's full results for an exhibition race (All-Star
+// Race + Open, The Clash, or both Duels), opened by clicking a year.
+export function ExhibitionResultsModal({ kind, year, onClose, openDriver, autoEventsSection = null }) {
+  const { data, error, loading } = useApiData(() => api.historyExhibitionResults(kind, year), [kind, year]);
+  // The section whose Race Events are open (by index); NASCAR Classics opens
+  // one straight away.
+  const [eventsFor, setEventsFor] = useState(autoEventsSection);
+  // Opened to watch a race (NASCAR Classics): the results stay hidden until
+  // its Race Events are closed.
+  const [watching, setWatching] = useState(autoEventsSection != null);
+  const eventsSection = data && eventsFor != null ? data.sections[eventsFor] : null;
+  if (watching && eventsSection && (eventsSection.race_events || []).length > 0) {
+    return (
+      <RaceEventsModal title={`${year} ${eventsSection.title}`.toUpperCase()} trackType={eventsSection.track_type} events={eventsSection.race_events}
+        rows={eventsSection.rows} scheduledLaps={eventsSection.laps} onClose={() => { setEventsFor(null); setWatching(false); }} />
+    );
+  }
+  return (
+    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal-card">
+        <button className="modal-close" onClick={onClose} aria-label="Close">X</button>
+        <div>
+          <div className="section-heading">{data ? data.title : `${year}`}</div>
+          {loading && <Loading />}
+          {error && <ErrorBox error={error} />}
+          {eventsSection && (eventsSection.race_events || []).length > 0 && (
+            <RaceEventsModal title={`${year} ${eventsSection.title}`.toUpperCase()} trackType={eventsSection.track_type} events={eventsSection.race_events}
+              rows={eventsSection.rows} scheduledLaps={eventsSection.laps} onClose={() => setEventsFor(null)} />
+          )}
+          {data && data.sections.map((section, sectionIndex) => (
+            <div key={section.title}>
+              <div className="section-heading">{section.title}</div>
+              {section.note && <p className="muted" style={{ marginTop: 0 }}>{section.note}</p>}
+              {(section.race_events || []).length > 0 && (
+                <div className="cta-row" style={{ marginTop: 0, marginBottom: '0.5rem' }}>
+                  <button className="cta secondary" onClick={() => setEventsFor(sectionIndex)}>RACE EVENTS</button>
+                </div>
+              )}
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Pos</th><th>#</th><th>Driver</th>
+                      {section.kind === 'clash' && <th>Team</th>}
+                      {section.kind === 'duel' && !section.note && <th>Pts</th>}
+                      {(section.kind === 'duel' || section.kind === 'open') && !section.note && <th></th>}
+                      {section.kind !== 'duel' && section.rows.some((r) => r.status) && <th>Status</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {section.rows.map((r) => (
+                      <tr key={`${r.position}-${r.driver}`} className={r.position === 1 ? 'lead-row' : ''}>
+                        <td className="pos-num">{r.position}</td>
+                        <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} alt={r.number_colors_alt} size="sm" /></td>
+                        <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                        {section.kind === 'clash' && <td>{r.team}</td>}
+                        {section.kind === 'duel' && !section.note && <td>{r.duel_points || ''}</td>}
+                        {section.kind === 'duel' && !section.note && (
+                          <td>
+                            {r.status && r.status.startsWith('DNF') && <span className="tag dnf" title={r.status}>DNF</span>}{' '}
+                            {r.entry_status === 'open' && r.transfer_status === 'transferred' && <span className="tag win">TRANSFERRED</span>}
+                            {r.entry_status === 'open' && r.transfer_status === 'dnq' && <span className="tag dnq">DNQ</span>}
+                          </td>
+                        )}
+                        {section.kind === 'open' && <td>{r.tag && <span className={`tag${r.tag === 'TRANSFERRED' ? ' win' : ''}`}>{r.tag}</span>}</td>}
+                        {section.kind !== 'duel' && section.rows.some((x) => x.status) && <td className="muted">{r.status || '—'}</td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// The Year cell on the exhibition-winner tables: click for that race's results.
+function YearResultsButton({ year, onOpen }) {
+  return (
+    <button className="driver-name-link" onClick={() => onOpen(year)} title={`View the ${year} results`}>
+      {year}
+    </button>
+  );
+}
+
+function AllStarWinners() {
+  const { data, error, loading } = useApiData(() => api.historyAllstarWinners(), []);
+  const [dir, setDir] = useYearSort();
+  const { openDriver, Modals } = useNameCardModals();
+  const [resultsYear, setResultsYear] = useState(null);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} />;
+  if (!data || data.length === 0) return <EmptyState>No All-Star races completed yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+      <table>
+        <thead><tr><th>Year</th><th>Winner</th><th>Open Winner</th><th>Track</th></tr></thead>
+        <tbody>
+          {sortByYear(data, dir).map(r => (
+            <tr key={r.year}>
+              <td><YearResultsButton year={r.year} onOpen={setResultsYear} /></td>
+              <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /> <DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+              <td>{r.open_driver
+                ? <><NumberBadge number={r.open_number} colors={r.open_number_colors} driverName={r.open_driver} size="sm" /> <DriverNameLink name={r.open_driver} onOpen={openDriver} /></>
+                : '—'}</td>
+              <td>{r.track}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      </div>
+      {resultsYear && <ExhibitionResultsModal kind="allstar" year={resultsYear} onClose={() => setResultsYear(null)} openDriver={openDriver} />}
+      <Modals />
+    </div>
+  );
+}
+
+function ClashWinners() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyClashWinners(), []);
+  const [dir, setDir] = useYearSort();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  const [resultsYear, setResultsYear] = useState(null);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No Clash races completed yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+      <table>
+        <thead><tr><th>Year</th><th>Winner</th><th>Team</th><th>Field</th></tr></thead>
+        <tbody>
+          {sortByYear(data, dir).map(r => (
+            <tr key={r.year}>
+              <td><YearResultsButton year={r.year} onOpen={setResultsYear} /></td>
+              <td>
+                <NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" />{' '}
+                <DriverNameLink name={r.driver} onOpen={openDriver} />
+              </td>
+              <td>{r.team ? <TeamNameLink name={r.team} onOpen={openTeam} /> : null}</td>
+              <td>{r.field_size ? `${r.field_size} cars` : ''}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {resultsYear && <ExhibitionResultsModal kind="clash" year={resultsYear} onClose={() => setResultsYear(null)} openDriver={openDriver} />}
+      <Modals />
+      </div>
+    </div>
+  );
+}
+
+function DuelWinners() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyDuelWinners(), []);
+  const [dir, setDir] = useYearSort();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  const [resultsYear, setResultsYear] = useState(null);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No Duel races completed yet.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+      <table>
+        <thead><tr><th>Year</th><th>Duel 1 Winner</th><th>Duel 2 Winner</th></tr></thead>
+        <tbody>
+          {sortByYear(data, dir).map(r => (
+            <tr key={r.year}>
+              <td><YearResultsButton year={r.year} onOpen={setResultsYear} /></td>
+              <td>
+                {r.duel1_driver ? (
+                  <>
+                    <NumberBadge number={r.duel1_number} colors={r.duel1_number_colors} driverName={r.duel1_driver} size="sm" />{' '}
+                    <DriverNameLink name={r.duel1_driver} onOpen={openDriver} />
+                    {r.duel1_team ? <> (<TeamNameLink name={r.duel1_team} onOpen={openTeam} />)</> : ''}
+                  </>
+                ) : <span className="muted">—</span>}
+              </td>
+              <td>
+                {r.duel2_driver ? (
+                  <>
+                    <NumberBadge number={r.duel2_number} colors={r.duel2_number_colors} driverName={r.duel2_driver} size="sm" />{' '}
+                    <DriverNameLink name={r.duel2_driver} onOpen={openDriver} />
+                    {r.duel2_team ? <> (<TeamNameLink name={r.duel2_team} onOpen={openTeam} />)</> : ''}
+                  </>
+                ) : <span className="muted">—</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {resultsYear && <ExhibitionResultsModal kind="duel" year={resultsYear} onClose={() => setResultsYear(null)} openDriver={openDriver} />}
+      <Modals />
+      </div>
+    </div>
+  );
+}
+
+const MISC_COMPONENTS = {
+  'Flips': Flips,
+  'Photo Finishes': PhotoFinishes,
+  'Injuries': Injuries,
+  'Suspensions': Suspensions,
+  'Win Streaks': WinStreaks,
+  'Winless Streaks': WinlessStreaks,
+  'Iron Man Streaks': IronManStreaks,
+  'Rookie of the Year': RookiesOfTheYear,
+  'Transfers': Transfers,
+  'First-Time Winners': FirstTimeWinners,
+  'Grand Slams': GrandSlams,
+  'Weekend Sweeps': WeekendSweeps,
+  '1-2 Finishes': OneTwoFinishes,
+  'Disqualifications': Disqualifications,
+  'Post-Race Fights': PostRaceFights,
+  'Families': Families,
+  'Female Drivers': FemaleDrivers,
+  'Regular Season Champs': RegularSeasonChamps,
+  'Points Leaders': PointsLeaders,
+  'Pole Awards': PoleAwards,
+  'Most Dominant Races': MostDominantRaces,
+  'Rookie Classes': RookieClasses,
+  'Crown Jewels': CrownJewels,
+  'Razzies': Razzies,
+  'Schedule Changes': ScheduleChanges,
+  'All-Star Winners': AllStarWinners,
+  'Clash Winners': ClashWinners,
+  'Duel Winners': DuelWinners,
+};
+
+export default function MiscStats() {
+  const [tab, setTab] = useState(MISC_TABS[0]);
+  const Component = MISC_COMPONENTS[tab];
+
+  return (
+    <div className="box">
+      <div className="box-title">MISC. STATS</div>
+      <label style={{ display: 'block', marginBottom: '0.875rem' }}>
+        <span className="muted" style={{ display: 'block', fontSize: '0.85rem', marginBottom: '0.25rem' }}>Category</span>
+        <select value={tab} onChange={(e) => setTab(e.target.value)} style={{ width: '100%' }}>
+          {MISC_TABS.map((t) => (
+            <option key={t} value={t}>{t}</option>
+          ))}
+        </select>
+      </label>
+      <Component />
+    </div>
+  );
+}

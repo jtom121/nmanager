@@ -1,0 +1,257 @@
+"""
+Save-slot storage for NManager, backed by a local SQLite file.
+
+Each save slot stores one full game state (the JSON-serialized dict produced
+by state.serialize_for_json) under a user-chosen name. Saving to an existing
+name overwrites it. Saving is normally manual; the optional autosave (an
+app setting, see get_app_setting()/set_app_setting()) writes a separate
+"(Autosave)" slot after each completed season -- see main.py.
+"""
+
+import json
+import os
+import zlib
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+try:
+    import sqlite3
+except ImportError:  # the browser version (Pyodide) has no SQLite -- see below
+    sqlite3 = None
+
+DB_PATH = Path(__file__).resolve().parent.parent / "nmanager_saves.db"
+
+# ---------------------------------------------------------------------------
+# File storage (the browser version)
+# ---------------------------------------------------------------------------
+# In the browser the game keeps its saves as plain files in a folder that
+# lives in the browser's permanent storage (see browser_runtime.py), instead
+# of a SQLite database. browser_runtime sets FILE_STORAGE_DIR; every
+# function below uses the files when it's set. Each save is its JSON,
+# zlib-compressed; index.json lists them (name/year/race/date) so the Load
+# Game list never opens the saves themselves.
+FILE_STORAGE_DIR: Optional[str] = None
+
+
+def _files_on():
+    return FILE_STORAGE_DIR is not None
+
+
+def _saves_dir():
+    return os.path.join(FILE_STORAGE_DIR, "saves")
+
+
+def _save_file(slot_name: str):
+    return os.path.join(_saves_dir(), slot_name.encode("utf-8").hex() + ".json.z")
+
+
+def _read_json_file(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _write_file(path, data: bytes):
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def _index_path():
+    return os.path.join(_saves_dir(), "index.json")
+
+
+def _read_index():
+    return _read_json_file(_index_path(), {})
+
+
+def _write_index(index):
+    _write_file(_index_path(), json.dumps(index).encode("utf-8"))
+
+
+def _settings_path():
+    return os.path.join(FILE_STORAGE_DIR, "settings.json")
+
+
+def get_connection():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    if _files_on():
+        os.makedirs(_saves_dir(), exist_ok=True)
+        return
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS saves (
+            slot_name TEXT PRIMARY KEY,
+            state_json TEXT NOT NULL,
+            current_year INTEGER,
+            current_race INTEGER,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    # The Load Game list reads only this small index (name/year/race/date).
+    # Reading those columns from `saves` itself means SQLite walks through
+    # every save's whole multi-megabyte state_json to reach them (they come
+    # after it in each row), which made the list take seconds or more.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS save_index (
+            slot_name TEXT PRIMARY KEY,
+            current_year INTEGER,
+            current_race INTEGER,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    # Saves made before the index existed are added once (the only time
+    # their full rows are read for this), and stale entries dropped.
+    conn.execute(
+        "INSERT INTO save_index (slot_name, current_year, current_race, updated_at) "
+        "SELECT slot_name, current_year, current_race, updated_at FROM saves "
+        "WHERE slot_name NOT IN (SELECT slot_name FROM save_index)"
+    )
+    conn.execute("DELETE FROM save_index WHERE slot_name NOT IN (SELECT slot_name FROM saves)")
+    # App-wide preferences (not tied to any one league), e.g. autosave.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_app_setting(key: str, default=None):
+    if _files_on():
+        return _read_json_file(_settings_path(), {}).get(key, default)
+    conn = get_connection()
+    conn.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    conn.close()
+    if row is None:
+        return default
+    return json.loads(row["value"])
+
+
+def set_app_setting(key: str, value):
+    if _files_on():
+        settings = _read_json_file(_settings_path(), {})
+        settings[key] = value
+        _write_file(_settings_path(), json.dumps(settings).encode("utf-8"))
+        return
+    conn = get_connection()
+    conn.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, json.dumps(value)),
+    )
+    conn.commit()
+    conn.close()
+
+
+def save_game(slot_name: str, state_dict: dict, current_year: int, current_race: int):
+    updated_at = datetime.now(timezone.utc).isoformat()
+    if _files_on():
+        os.makedirs(_saves_dir(), exist_ok=True)
+        data = zlib.compress(json.dumps(state_dict, separators=(",", ":")).encode("utf-8"), 3)
+        _write_file(_save_file(slot_name), data)
+        index = _read_index()
+        index[slot_name] = {"current_year": current_year, "current_race": current_race, "updated_at": updated_at}
+        _write_index(index)
+        return
+    conn = get_connection()
+    conn.execute(
+        """
+        INSERT INTO saves (slot_name, state_json, current_year, current_race, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(slot_name) DO UPDATE SET
+            state_json=excluded.state_json,
+            current_year=excluded.current_year,
+            current_race=excluded.current_race,
+            updated_at=excluded.updated_at
+        """,
+        (
+            slot_name,
+            json.dumps(state_dict),
+            current_year,
+            current_race,
+            updated_at,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO save_index (slot_name, current_year, current_race, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(slot_name) DO UPDATE SET
+            current_year=excluded.current_year,
+            current_race=excluded.current_race,
+            updated_at=excluded.updated_at
+        """,
+        (slot_name, current_year, current_race, updated_at),
+    )
+    conn.commit()
+    conn.close()
+
+
+def load_game(slot_name: str) -> Optional[dict]:
+    if _files_on():
+        try:
+            with open(_save_file(slot_name), "rb") as f:
+                return json.loads(zlib.decompress(f.read()).decode("utf-8"))
+        except OSError:
+            return None
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT state_json FROM saves WHERE slot_name = ?", (slot_name,)
+    ).fetchone()
+    conn.close()
+    if row is None:
+        return None
+    return json.loads(row["state_json"])
+
+
+def list_saves() -> list[dict]:
+    if _files_on():
+        rows = [{"slot_name": name, **info} for name, info in _read_index().items()]
+        return sorted(rows, key=lambda r: r.get("updated_at") or "", reverse=True)
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT slot_name, current_year, current_race, updated_at FROM save_index "
+        "ORDER BY updated_at DESC"
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def delete_save(slot_name: str) -> bool:
+    if _files_on():
+        index = _read_index()
+        existed = slot_name in index or os.path.exists(_save_file(slot_name))
+        index.pop(slot_name, None)
+        _write_index(index)
+        try:
+            os.remove(_save_file(slot_name))
+        except OSError:
+            pass
+        return existed
+    conn = get_connection()
+    cur = conn.execute("DELETE FROM saves WHERE slot_name = ?", (slot_name,))
+    conn.execute("DELETE FROM save_index WHERE slot_name = ?", (slot_name,))
+    conn.commit()
+    deleted = cur.rowcount > 0
+    conn.close()
+    return deleted

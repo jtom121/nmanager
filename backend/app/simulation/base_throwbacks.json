@@ -1,0 +1,3242 @@
+[
+ {
+  "number": "0",
+  "year": 1995,
+  "driver": "Delma Cowart",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#38571a",
+   "text": "#38571a"
+  }
+ },
+ {
+  "number": "00",
+  "year": 1998,
+  "driver": "Buckshot Jones",
+  "colors": {
+   "bg": "#adadad",
+   "border": "#004d65",
+   "text": "#004d65"
+  }
+ },
+ {
+  "number": "0",
+  "year": 2003,
+  "driver": "Jack Sprague",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "00",
+  "year": 2007,
+  "driver": "David Reutimann",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#e22400",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "00",
+  "year": 2008,
+  "driver": "Michael McDowell",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#012f7b",
+   "text": "#ff4e00"
+  }
+ },
+ {
+  "number": "00",
+  "year": 2020,
+  "driver": "Quin Houff",
+  "colors": {
+   "bg": "#ffd977",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "1",
+  "year": 1979,
+  "driver": "Donnie Allison",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#b51a00",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "1",
+  "year": 1991,
+  "driver": "Rick Mast",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#7a4a00",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "01",
+  "year": 2001,
+  "driver": "Jason Leffler",
+  "colors": {
+   "bg": "#000000",
+   "border": "#da5100",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "1",
+  "year": 2001,
+  "driver": "Steve Park",
+  "colors": {
+   "bg": "#ffab01",
+   "border": "#000000",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "01",
+  "year": 2007,
+  "driver": "Mark Martin",
+  "colors": {
+   "bg": "#000000",
+   "border": "#6f5600",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "1",
+  "year": 2007,
+  "driver": "Martin Truex Jr.",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ff5900",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "01",
+  "year": 2008,
+  "driver": "Regan Smith",
+  "colors": {
+   "bg": "#000000",
+   "border": "#1a3fa0",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "1",
+  "year": 2010,
+  "driver": "Jamie McMurray",
+  "colors": {
+   "bg": "#ff6a00",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "1",
+  "year": 2019,
+  "driver": "Kurt Busch",
+  "colors": {
+   "bg": "#000000",
+   "border": "#00b500",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "1",
+  "year": 2022,
+  "driver": "Ross Chastain",
+  "colors": {
+   "bg": "#831100",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "2",
+  "year": 1979,
+  "driver": "Dale Earnhardt",
+  "colors": {
+   "bg": "#016e8f",
+   "border": "#fecb3e",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "2",
+  "year": 1982,
+  "driver": "Tim Richmond",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#ffab01",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "2",
+  "year": 1991,
+  "driver": "Rusty Wallace",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ffab01",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "2",
+  "year": 2000,
+  "driver": "Rusty Wallace",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "02",
+  "year": 2002,
+  "driver": "Ryan Newman",
+  "colors": {
+   "bg": "#000000",
+   "border": "#0056d6",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "2",
+  "year": 2006,
+  "driver": "Kurt Busch",
+  "colors": {
+   "bg": "#0056d6",
+   "border": "#b51a00",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "2",
+  "year": 2012,
+  "driver": "Brad Keselowski",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#a67b01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "2",
+  "year": 2014,
+  "driver": "Brad Keselowski",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#012f7b",
+   "text": "#012f7b"
+  }
+ },
+ {
+  "number": "2",
+  "year": 2022,
+  "driver": "Austin Cindric",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#831100",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "3",
+  "year": 1982,
+  "driver": "Ricky Rudd",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#1a3fa0",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "3",
+  "year": 1984,
+  "driver": "Dale Earnhardt",
+  "colors": {
+   "bg": "#fde500",
+   "border": "#012f7b",
+   "text": "#012f7b"
+  }
+ },
+ {
+  "number": "3",
+  "year": 1984,
+  "driver": "Dale Earnhardt",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#fdc700",
+   "text": "#fdc700"
+  }
+ },
+ {
+  "number": "3",
+  "year": 1990,
+  "driver": "Dale Earnhardt",
+  "colors": {
+   "bg": "#000000",
+   "border": "#b51a00",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "3",
+  "year": 1995,
+  "driver": "Dale Earnhardt",
+  "colors": {
+   "bg": "#adadad",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "3",
+  "year": 1997,
+  "driver": "Dale Earnhardt",
+  "colors": {
+   "bg": "#ff6a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "3",
+  "year": 2002,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#008cb4",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "3",
+  "year": 2020,
+  "driver": "Austin Dillon",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ea3700",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "4",
+  "year": 1960,
+  "driver": "Rex White",
+  "colors": {
+   "bg": "#a96800",
+   "border": "#ffc777",
+   "text": "#831100"
+  }
+ },
+ {
+  "number": "4",
+  "year": 1970,
+  "driver": "Big John Sears",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "4",
+  "year": 1994,
+  "driver": "Sterling Marlin",
+  "colors": {
+   "bg": "#ffab01",
+   "border": "#000000",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "4",
+  "year": 2007,
+  "driver": "Ward Burton",
+  "colors": {
+   "bg": "#000000",
+   "border": "#da5100",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "4",
+  "year": 2011,
+  "driver": "Kasey Kahne",
+  "colors": {
+   "bg": "#00003e",
+   "border": "#e22400",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "4",
+  "year": 2014,
+  "driver": "Kevin Harvick",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#785800",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "4",
+  "year": 2016,
+  "driver": "Kevin Harvick",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ffffff",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "4",
+  "year": 2020,
+  "driver": "Kevin Harvick",
+  "colors": {
+   "bg": "#0094d4",
+   "border": "#004d65",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "5",
+  "year": 1984,
+  "driver": "Geoff Bodine",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "5",
+  "year": 1991,
+  "driver": "Ricky Rudd",
+  "colors": {
+   "bg": "#ef5800",
+   "border": "#fdc700",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "5",
+  "year": 1995,
+  "driver": "Terry Labonte",
+  "colors": {
+   "bg": "#fdc700",
+   "border": "#024d00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "5",
+  "year": 2003,
+  "driver": "Terry Labonte",
+  "colors": {
+   "bg": "#da5100",
+   "border": "#012f7b",
+   "text": "#f5ec00"
+  }
+ },
+ {
+  "number": "5",
+  "year": 2006,
+  "driver": "Kyle Busch",
+  "colors": {
+   "bg": "#02004d",
+   "border": "#fefb41",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "5",
+  "year": 2010,
+  "driver": "Mark Martin",
+  "colors": {
+   "bg": "#00c929",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "5",
+  "year": 2014,
+  "driver": "Kasey Kahne",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "6",
+  "year": 1952,
+  "driver": "Marshall Teague",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#feb43f",
+   "text": "#feb43f"
+  }
+ },
+ {
+  "number": "6",
+  "year": 1966,
+  "driver": "David Pearson",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "6",
+  "year": 1986,
+  "driver": "Richard Petty",
+  "colors": {
+   "bg": "#76bb40",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "6",
+  "year": 1990,
+  "driver": "Mark Martin",
+  "colors": {
+   "bg": "#5c0701",
+   "border": "#785800",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "6",
+  "year": 1998,
+  "driver": "Mark Martin",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#1a3fa0",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "6",
+  "year": 2004,
+  "driver": "Mark Martin",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#adadad",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "6",
+  "year": 2011,
+  "driver": "David Ragan",
+  "colors": {
+   "bg": "#fdc700",
+   "border": "#502800",
+   "text": "#502800"
+  }
+ },
+ {
+  "number": "6",
+  "year": 2020,
+  "driver": "Ryan Newman",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#0056d6",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "6",
+  "year": 2022,
+  "driver": "Brad Keselowski",
+  "colors": {
+   "bg": "#0056d6",
+   "border": "#000000",
+   "text": "#c2c2c2"
+  }
+ },
+ {
+  "number": "7",
+  "year": 1985,
+  "driver": "Kyle Petty",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#00421b",
+   "text": "#cc4400"
+  }
+ },
+ {
+  "number": "7",
+  "year": 1988,
+  "driver": "Alan Kulwicki",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "7",
+  "year": 1992,
+  "driver": "Alan Kulwicki",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#fc5000",
+   "text": "#432000"
+  }
+ },
+ {
+  "number": "7",
+  "year": 1999,
+  "driver": "Michael Waltrip",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#1a3fa0",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "07",
+  "year": 2006,
+  "driver": "Clint Bowyer",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "7",
+  "year": 2011,
+  "driver": "Robby Gordon",
+  "colors": {
+   "bg": "#ff5100",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "7",
+  "year": 2015,
+  "driver": "Alex Bowman",
+  "colors": {
+   "bg": "#016e8f",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "7",
+  "year": 2018,
+  "driver": "Danica Patrick",
+  "colors": {
+   "bg": "#00aa00",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "8",
+  "year": 1956,
+  "driver": "Ralph Earnhardt",
+  "colors": {
+   "bg": "#ffd9a8",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "8",
+  "year": 1993,
+  "driver": "Sterling Marlin",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "8",
+  "year": 2000,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "8",
+  "year": 2004,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "8",
+  "year": 2006,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "8",
+  "year": 2006,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#000000",
+   "border": "#e22400",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "8",
+  "year": 2023,
+  "driver": "Kyle Busch",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ffc749",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "8",
+  "year": 2026,
+  "driver": "Kyle Busch",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#e22400",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "9",
+  "year": 1988,
+  "driver": "Bill Elliott",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#012f7b",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "9",
+  "year": 2001,
+  "driver": "Bill Elliott",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#831100",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "9",
+  "year": 2006,
+  "driver": "Kasey Kahne",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "09",
+  "year": 2009,
+  "driver": "Brad Keselowski",
+  "colors": {
+   "bg": "#000000",
+   "border": "#e22400",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "9",
+  "year": 2011,
+  "driver": "Marcos Ambrose",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "9",
+  "year": 2019,
+  "driver": "Chase Elliott",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "9",
+  "year": 2020,
+  "driver": "Chase Elliott",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#ffab01",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "10",
+  "year": 1990,
+  "driver": "Derrike Cope",
+  "colors": {
+   "bg": "#ff7572",
+   "border": "#ffffff",
+   "text": "#006691"
+  }
+ },
+ {
+  "number": "10",
+  "year": 1994,
+  "driver": "Ricky Rudd",
+  "colors": {
+   "bg": "#d73b00",
+   "border": "#000675",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "10",
+  "year": 2002,
+  "driver": "Johnny Benson",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#e22400",
+   "text": "#0042a9"
+  }
+ },
+ {
+  "number": "10",
+  "year": 2013,
+  "driver": "Danica Patrick",
+  "colors": {
+   "bg": "#00fe00",
+   "border": "#000000",
+   "text": "#fc5200"
+  }
+ },
+ {
+  "number": "10",
+  "year": 2017,
+  "driver": "Danica Patrick",
+  "colors": {
+   "bg": "#00c3d7",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "10",
+  "year": 2018,
+  "driver": "Aric Almirola",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ffffff",
+   "text": "#d19d01"
+  }
+ },
+ {
+  "number": "11",
+  "year": 1965,
+  "driver": "Ned Jarrett",
+  "colors": {
+   "bg": "#52d6fc",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "11",
+  "year": 1967,
+  "driver": "Mario Andretti",
+  "colors": {
+   "bg": "#016e8f",
+   "border": "#a67b01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "11",
+  "year": 1979,
+  "driver": "Cale Yarborough",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#a67b01",
+   "text": "#a67b01"
+  }
+ },
+ {
+  "number": "11",
+  "year": 1982,
+  "driver": "Darrell Waltrip",
+  "colors": {
+   "bg": "#004b13",
+   "border": "#b51a00",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "11",
+  "year": 1992,
+  "driver": "Bill Elliott",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "11",
+  "year": 2005,
+  "driver": "Jason Leffler",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#610094",
+   "text": "#ed4200"
+  }
+ },
+ {
+  "number": "11",
+  "year": 2014,
+  "driver": "Denny Hamlin",
+  "colors": {
+   "bg": "#000000",
+   "border": "#7a219e",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "11",
+  "year": 2020,
+  "driver": "Denny Hamlin",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#f63d00",
+   "text": "#61187c"
+  }
+ },
+ {
+  "number": "12",
+  "year": 1984,
+  "driver": "Neil Bonnett",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#785800"
+  }
+ },
+ {
+  "number": "12",
+  "year": 1988,
+  "driver": "Bobby Allison",
+  "colors": {
+   "bg": "#a67b01",
+   "border": "#011d57",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "12",
+  "year": 1998,
+  "driver": "Jeremy Mayfield",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#012f7b",
+   "text": "#012f7b"
+  }
+ },
+ {
+  "number": "12",
+  "year": 2003,
+  "driver": "Ryan Newman",
+  "colors": {
+   "bg": "#000000",
+   "border": "#0056d6",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "12",
+  "year": 2008,
+  "driver": "Ryan Newman",
+  "colors": {
+   "bg": "#0061fe",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "13",
+  "year": 2010,
+  "driver": "Max Papis",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#b51a00",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "13",
+  "year": 2012,
+  "driver": "Casey Mears",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#0042a9",
+   "text": "#669d34"
+  }
+ },
+ {
+  "number": "14",
+  "year": 1972,
+  "driver": "A.J. Foyt",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "14",
+  "year": 2006,
+  "driver": "Sterling Marlin",
+  "colors": {
+   "bg": "#007711",
+   "border": "#ffab01",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "14",
+  "year": 2009,
+  "driver": "Tony Stewart",
+  "colors": {
+   "bg": "#5c0701",
+   "border": "#d6d6d6",
+   "text": "#d6d6d6"
+  }
+ },
+ {
+  "number": "14",
+  "year": 2011,
+  "driver": "Tony Stewart",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "14",
+  "year": 2018,
+  "driver": "Clint Bowyer",
+  "colors": {
+   "bg": "#000000",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "15",
+  "year": 1978,
+  "driver": "Bobby Allison",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#0056d6",
+   "text": "#0056d6"
+  }
+ },
+ {
+  "number": "15",
+  "year": 1982,
+  "driver": "Dale Earnhardt",
+  "colors": {
+   "bg": "#fefb41",
+   "border": "#012f7b",
+   "text": "#012f7b"
+  }
+ },
+ {
+  "number": "15",
+  "year": 1984,
+  "driver": "Ricky Rudd",
+  "colors": {
+   "bg": "#fff76b",
+   "border": "#0042a9",
+   "text": "#0042a9"
+  }
+ },
+ {
+  "number": "15",
+  "year": 2001,
+  "driver": "Michael Waltrip",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "15",
+  "year": 2007,
+  "driver": "Paul Menard",
+  "colors": {
+   "bg": "#fefb41",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "15",
+  "year": 2012,
+  "driver": "Clint Bowyer",
+  "colors": {
+   "bg": "#000000",
+   "border": "#e22400",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "16",
+  "year": 1972,
+  "driver": "Mark Donohue",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#0042a9",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "16",
+  "year": 2003,
+  "driver": "Greg Biffle",
+  "colors": {
+   "bg": "#cf1b00",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "16",
+  "year": 2008,
+  "driver": "Greg Biffle",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#fefb41",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "16",
+  "year": 2021,
+  "driver": "A.J. Allmendinger",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#474747",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "17",
+  "year": 1968,
+  "driver": "David Pearson",
+  "colors": {
+   "bg": "#00548c",
+   "border": "#a67b01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "17",
+  "year": 1987,
+  "driver": "Darrell Waltrip",
+  "colors": {
+   "bg": "#dc5100",
+   "border": "#001263",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "17",
+  "year": 2003,
+  "driver": "Matt Kenseth",
+  "colors": {
+   "bg": "#ffab01",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "17",
+  "year": 2012,
+  "driver": "Matt Kenseth",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#ffab01",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "17",
+  "year": 2022,
+  "driver": "Chris Buescher",
+  "colors": {
+   "bg": "#000000",
+   "border": "#1a3fa0",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "18",
+  "year": 1985,
+  "driver": "Tommy Ellis",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#b51a00",
+   "text": "#d19d01"
+  }
+ },
+ {
+  "number": "18",
+  "year": 1992,
+  "driver": "Dale Jarrett",
+  "colors": {
+   "bg": "#106e00",
+   "border": "#000000",
+   "text": "#ff4015"
+  }
+ },
+ {
+  "number": "18",
+  "year": 2000,
+  "driver": "Bobby Labonte",
+  "colors": {
+   "bg": "#669d34",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "18",
+  "year": 2008,
+  "driver": "Kyle Busch",
+  "colors": {
+   "bg": "#fdc700",
+   "border": "#e22400",
+   "text": "#0056d6"
+  }
+ },
+ {
+  "number": "18",
+  "year": 2013,
+  "driver": "Kyle Busch",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#00a80a",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "18",
+  "year": 2015,
+  "driver": "Kyle Busch",
+  "colors": {
+   "bg": "#00fa23",
+   "border": "#0056d6",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "18",
+  "year": 2018,
+  "driver": "Kyle Busch",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "19",
+  "year": 2001,
+  "driver": "Casey Atwood",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#00e102",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "19",
+  "year": 2004,
+  "driver": "Jeremy Mayfield",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#831100",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "19",
+  "year": 2009,
+  "driver": "Elliott Sadler",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "19",
+  "year": 2016,
+  "driver": "Carl Edwards",
+  "colors": {
+   "bg": "#ff6a00",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "19",
+  "year": 2024,
+  "driver": "Martin Truex Jr.",
+  "colors": {
+   "bg": "#000000",
+   "border": "#fe4300",
+   "text": "#fe4300"
+  }
+ },
+ {
+  "number": "20",
+  "year": 2002,
+  "driver": "Tony Stewart",
+  "colors": {
+   "bg": "#ff6a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "20",
+  "year": 2007,
+  "driver": "Tony Stewart",
+  "colors": {
+   "bg": "#ff6a00",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "20",
+  "year": 2015,
+  "driver": "Matt Kenseth",
+  "colors": {
+   "bg": "#fdc700",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "20",
+  "year": 2020,
+  "driver": "Erik Jones",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "21",
+  "year": 1962,
+  "driver": "Marvin Panch",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "21",
+  "year": 1966,
+  "driver": "Cale Yarborough",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#a67b01"
+  }
+ },
+ {
+  "number": "21",
+  "year": 1971,
+  "driver": "A.J. Foyt",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "21",
+  "year": 1980,
+  "driver": "Neil Bonnett",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#a67b01"
+  }
+ },
+ {
+  "number": "21",
+  "year": 1983,
+  "driver": "Buddy Baker",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#011d57",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "21",
+  "year": 2011,
+  "driver": "Trevor Bayne",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#a67b01"
+  }
+ },
+ {
+  "number": "22",
+  "year": 1949,
+  "driver": "Red Byron",
+  "colors": {
+   "bg": "#333333",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "22",
+  "year": 1962,
+  "driver": "Fireball Roberts",
+  "colors": {
+   "bg": "#000f31",
+   "border": "#785800",
+   "text": "#785800"
+  }
+ },
+ {
+  "number": "22",
+  "year": 1983,
+  "driver": "Bobby Allison",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "22",
+  "year": 2002,
+  "driver": "Ward Burton",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ffab01",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "22",
+  "year": 2011,
+  "driver": "Kurt Busch",
+  "colors": {
+   "bg": "#ffab01",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "22",
+  "year": 2018,
+  "driver": "Joey Logano",
+  "colors": {
+   "bg": "#ffab01",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "23",
+  "year": 2014,
+  "driver": "Alex Bowman",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#5c0701",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "23",
+  "year": 2021,
+  "driver": "Bubba Wallace",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#fdc700",
+   "text": "#fdc700"
+  }
+ },
+ {
+  "number": "24",
+  "year": 1997,
+  "driver": "Jeff Gordon",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#fefb41",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "24",
+  "year": 1998,
+  "driver": "Jeff Gordon",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#e22400",
+   "text": "#f5ec00"
+  }
+ },
+ {
+  "number": "24",
+  "year": 2007,
+  "driver": "Jeff Gordon",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#0042a9",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "24",
+  "year": 2014,
+  "driver": "Jeff Gordon",
+  "colors": {
+   "bg": "#831100",
+   "border": "#ffffff",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "24",
+  "year": 2014,
+  "driver": "Jeff Gordon",
+  "colors": {
+   "bg": "#000000",
+   "border": "#b51a00",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "24",
+  "year": 2015,
+  "driver": "Jeff Gordon",
+  "colors": {
+   "bg": "#999999",
+   "border": "#831100",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "24",
+  "year": 2016,
+  "driver": "Chase Elliott",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "24",
+  "year": 2018,
+  "driver": "William Byron",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#e22400",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "25",
+  "year": 1986,
+  "driver": "Tim Richmond",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#a67b01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "25",
+  "year": 1988,
+  "driver": "Ken Schrader",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "25",
+  "year": 2007,
+  "driver": "Casey Mears",
+  "colors": {
+   "bg": "#9e9a75",
+   "border": "#fefb41",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "26",
+  "year": 1962,
+  "driver": "Earl Brooks",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "26",
+  "year": 1963,
+  "driver": "Junior Johnson",
+  "colors": {
+   "bg": "#ffd977",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "26",
+  "year": 1990,
+  "driver": "Brett Bodine",
+  "colors": {
+   "bg": "#009a37",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "26",
+  "year": 2000,
+  "driver": "Jimmy Spencer",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "26",
+  "year": 2006,
+  "driver": "Ricky Bobby",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#e22400",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "26",
+  "year": 2007,
+  "driver": "Jamie McMurray",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#ffab01",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "27",
+  "year": 1960,
+  "driver": "Junior Johnson",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "27",
+  "year": 1979,
+  "driver": "Benny Parsons",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#1a3fa0",
+   "text": "#1a3fa0"
+  }
+ },
+ {
+  "number": "27",
+  "year": 1981,
+  "driver": "Cale Yarborough",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#016e8f",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "27",
+  "year": 1984,
+  "driver": "Tim Richmond",
+  "colors": {
+   "bg": "#ff4015",
+   "border": "#785800",
+   "text": "#785800"
+  }
+ },
+ {
+  "number": "27",
+  "year": 1986,
+  "driver": "Rusty Wallace",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#785800",
+   "text": "#785800"
+  }
+ },
+ {
+  "number": "27",
+  "year": 1988,
+  "driver": "Rusty Wallace",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#006602",
+   "text": "#006602"
+  }
+ },
+ {
+  "number": "27",
+  "year": 2011,
+  "driver": "Paul Menard",
+  "colors": {
+   "bg": "#fefb41",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "28",
+  "year": 1963,
+  "driver": "Fred Lorenzen",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#1a3fa0",
+   "text": "#1a3fa0"
+  }
+ },
+ {
+  "number": "28",
+  "year": 1979,
+  "driver": "Buddy Baker",
+  "colors": {
+   "bg": "#000000",
+   "border": "#999999",
+   "text": "#999999"
+  }
+ },
+ {
+  "number": "28",
+  "year": 1985,
+  "driver": "Cale Yarborough",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "28",
+  "year": 1988,
+  "driver": "Davey Allison",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#831100",
+   "text": "#785800"
+  }
+ },
+ {
+  "number": "28",
+  "year": 1992,
+  "driver": "Davey Allison",
+  "colors": {
+   "bg": "#000000",
+   "border": "#fdc700",
+   "text": "#ff4015"
+  }
+ },
+ {
+  "number": "28",
+  "year": 1994,
+  "driver": "Ernie Irvan",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ff4015",
+   "text": "#ff4015"
+  }
+ },
+ {
+  "number": "28",
+  "year": 1998,
+  "driver": "Kenny Irwin Jr.",
+  "colors": {
+   "bg": "#000000",
+   "border": "#fecb3e",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "28",
+  "year": 2002,
+  "driver": "Ricky Rudd",
+  "colors": {
+   "bg": "#000000",
+   "border": "#fefb41",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "29",
+  "year": 1961,
+  "driver": "Nelson Stacy",
+  "colors": {
+   "bg": "#fff76b",
+   "border": "#fff76b",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "29",
+  "year": 1964,
+  "driver": "Dick Hutcherson",
+  "colors": {
+   "bg": "#a67b01",
+   "border": "#563d00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "29",
+  "year": 2001,
+  "driver": "Kevin Harvick",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#000000",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "29",
+  "year": 2006,
+  "driver": "Kevin Harvick",
+  "colors": {
+   "bg": "#999999",
+   "border": "#000000",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "29",
+  "year": 2006,
+  "driver": "Kevin Harvick",
+  "colors": {
+   "bg": "#ff6a00",
+   "border": "#fdc700",
+   "text": "#fdc700"
+  }
+ },
+ {
+  "number": "29",
+  "year": 2010,
+  "driver": "Kevin Harvick",
+  "colors": {
+   "bg": "#ffab01",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "29",
+  "year": 2011,
+  "driver": "Kevin Harvick",
+  "colors": {
+   "bg": "#000000",
+   "border": "#b51a00",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "30",
+  "year": 1987,
+  "driver": "Michael Waltrip",
+  "colors": {
+   "bg": "#ffab01",
+   "border": "#000000",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "30",
+  "year": 2002,
+  "driver": "Jeff Green",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "31",
+  "year": 1993,
+  "driver": "Neil Bonnett",
+  "colors": {
+   "bg": "#000000",
+   "border": "#e22400",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "31",
+  "year": 1997,
+  "driver": "Mike Skinner",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#fecb3e",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "31",
+  "year": 2006,
+  "driver": "Jeff Burton",
+  "colors": {
+   "bg": "#da5100",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "31",
+  "year": 2014,
+  "driver": "Ryan Newman",
+  "colors": {
+   "bg": "#ffab01",
+   "border": "#000000",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "32",
+  "year": 2003,
+  "driver": "Ricky Craven",
+  "colors": {
+   "bg": "#fc5700",
+   "border": "#fdc700",
+   "text": "#011d57"
+  }
+ },
+ {
+  "number": "32",
+  "year": 2016,
+  "driver": "Matt DiBenedetto",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#000000",
+   "text": "#ff6a00"
+  }
+ },
+ {
+  "number": "33",
+  "year": 1991,
+  "driver": "Harry Gant",
+  "colors": {
+   "bg": "#004825",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "33",
+  "year": 2009,
+  "driver": "Clint Bowyer",
+  "colors": {
+   "bg": "#fdc700",
+   "border": "#b51a00",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "34",
+  "year": 1964,
+  "driver": "Wendell Scott",
+  "colors": {
+   "bg": "#52d6fc",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "34",
+  "year": 2013,
+  "driver": "David Ragan",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#011d57",
+   "text": "#da5100"
+  }
+ },
+ {
+  "number": "34",
+  "year": 2016,
+  "driver": "Chris Buescher",
+  "colors": {
+   "bg": "#ffab01",
+   "border": "#b51a00",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "35",
+  "year": 1998,
+  "driver": "Todd Bodine",
+  "colors": {
+   "bg": "#da5100",
+   "border": "#263e0f",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "36",
+  "year": 1998,
+  "driver": "Ernie Irvan",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#0056d6",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "36",
+  "year": 2002,
+  "driver": "Ken Schrader",
+  "colors": {
+   "bg": "#fdc700",
+   "border": "#1a3fa0",
+   "text": "#1a3fa0"
+  }
+ },
+ {
+  "number": "36",
+  "year": 2007,
+  "driver": "Jeremy Mayfield",
+  "colors": {
+   "bg": "#00cc00",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "36",
+  "year": 2012,
+  "driver": "Dave Blaney",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#ffffff",
+   "text": "#333333"
+  }
+ },
+ {
+  "number": "37",
+  "year": 2002,
+  "driver": "Jeff Purvis",
+  "colors": {
+   "bg": "#669d34",
+   "border": "#0042a9",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "38",
+  "year": 2004,
+  "driver": "Elliott Sadler",
+  "colors": {
+   "bg": "#fdc700",
+   "border": "#e22400",
+   "text": "#0056d6"
+  }
+ },
+ {
+  "number": "39",
+  "year": 2009,
+  "driver": "Ryan Newman",
+  "colors": {
+   "bg": "#000000",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "40",
+  "year": 1970,
+  "driver": "Pete Hamilton",
+  "colors": {
+   "bg": "#00a1d8",
+   "border": "#004d65",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "40",
+  "year": 2002,
+  "driver": "Sterling Marlin",
+  "colors": {
+   "bg": "#999999",
+   "border": "#5c5c5c",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "41",
+  "year": 1966,
+  "driver": "Curtis Turner",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#e22400",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "41",
+  "year": 2002,
+  "driver": "Jimmy Spencer",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "41",
+  "year": 2017,
+  "driver": "Kurt Busch",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "41",
+  "year": 2023,
+  "driver": "Ryan Preece",
+  "colors": {
+   "bg": "#b92d5d",
+   "border": "#008cb4",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "42",
+  "year": 1954,
+  "driver": "Lee Petty",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#016e8f",
+   "text": "#016e8f"
+  }
+ },
+ {
+  "number": "42",
+  "year": 1970,
+  "driver": "Marty Robbins",
+  "colors": {
+   "bg": "#e63b7a",
+   "border": "#ffab01",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "42",
+  "year": 1979,
+  "driver": "Kyle Petty",
+  "colors": {
+   "bg": "#00a1d8",
+   "border": "#ff4015",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "42",
+  "year": 1992,
+  "driver": "Kyle Petty",
+  "colors": {
+   "bg": "#000000",
+   "border": "#01b900",
+   "text": "#fdc700"
+  }
+ },
+ {
+  "number": "42",
+  "year": 2007,
+  "driver": "Juan Pablo Montoya",
+  "colors": {
+   "bg": "#000000",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "42",
+  "year": 2016,
+  "driver": "Kyle Larson",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "43",
+  "year": 1959,
+  "driver": "Richard Petty",
+  "colors": {
+   "bg": "#00a1d8",
+   "border": "#00a1d8",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "43",
+  "year": 1967,
+  "driver": "Richard Petty",
+  "colors": {
+   "bg": "#74a7ff",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "43",
+  "year": 1973,
+  "driver": "Richard Petty",
+  "colors": {
+   "bg": "#00a1d8",
+   "border": "#e22400",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "43",
+  "year": 1982,
+  "driver": "Richard Petty",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#00a1d8",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "43",
+  "year": 1984,
+  "driver": "Richard Petty",
+  "colors": {
+   "bg": "#00a1d8",
+   "border": "#e22400",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "43",
+  "year": 2006,
+  "driver": "Bobby Labonte",
+  "colors": {
+   "bg": "#fcd500",
+   "border": "#b51a00",
+   "text": "#0094bc"
+  }
+ },
+ {
+  "number": "43",
+  "year": 2020,
+  "driver": "Bubba Wallace",
+  "colors": {
+   "bg": "#161616",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "44",
+  "year": 1984,
+  "driver": "Terry Labonte",
+  "colors": {
+   "bg": "#3a87fe",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "44",
+  "year": 1999,
+  "driver": "Kyle Petty",
+  "colors": {
+   "bg": "#0061fe",
+   "border": "#ea6100",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "44",
+  "year": 2007,
+  "driver": "Dale Jarrett",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#502700",
+   "text": "#da5100"
+  }
+ },
+ {
+  "number": "44",
+  "year": 2016,
+  "driver": "Brian Scott",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "44",
+  "year": 2022,
+  "driver": "Greg Biffle",
+  "colors": {
+   "bg": "#333333",
+   "border": "#a67b01",
+   "text": "#a67b01"
+  }
+ },
+ {
+  "number": "45",
+  "year": 2000,
+  "driver": "Adam Petty",
+  "colors": {
+   "bg": "#000000",
+   "border": "#e22400",
+   "text": "#adadad"
+  }
+ },
+ {
+  "number": "45",
+  "year": 2000,
+  "driver": "Adam Petty",
+  "colors": {
+   "bg": "#0baf00",
+   "border": "#660081",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "46",
+  "year": 1990,
+  "driver": "Cole Trickle",
+  "colors": {
+   "bg": "#fecb3e",
+   "border": "#38571a",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "46",
+  "year": 2002,
+  "driver": "Frank Kimmel",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#fecb3e",
+   "text": "#fecb3e"
+  }
+ },
+ {
+  "number": "46",
+  "year": 2015,
+  "driver": "Michael Annett",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "47",
+  "year": 1949,
+  "driver": "Fonty Flock",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "47",
+  "year": 1964,
+  "driver": "A.J. Foyt",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "47",
+  "year": 2014,
+  "driver": "A.J. Allmendinger",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#012f7b",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "47",
+  "year": 2023,
+  "driver": "Ricky Stenhouse Jr.",
+  "colors": {
+   "bg": "#0056d6",
+   "border": "#011d57",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "48",
+  "year": 2001,
+  "driver": "Jimmie Johnson",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "48",
+  "year": 2002,
+  "driver": "Jimmie Johnson",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#adadad",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "48",
+  "year": 2006,
+  "driver": "Jimmie Johnson",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#000000",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "48",
+  "year": 2007,
+  "driver": "Jimmie Johnson",
+  "colors": {
+   "bg": "#999999",
+   "border": "#000000",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "48",
+  "year": 2010,
+  "driver": "Jimmie Johnson",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#ffffff",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "48",
+  "year": 2012,
+  "driver": "Jimmie Johnson",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "48",
+  "year": 2015,
+  "driver": "Jimmie Johnson",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#999999",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "48",
+  "year": 2016,
+  "driver": "Jimmie Johnson",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#999999",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "48",
+  "year": 2020,
+  "driver": "Jimmie Johnson",
+  "colors": {
+   "bg": "#000000",
+   "border": "#e63b7a",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "49",
+  "year": 1965,
+  "driver": "G.C. Spencer",
+  "colors": {
+   "bg": "#831100",
+   "border": "#fecb3e",
+   "text": "#fecb3e"
+  }
+ },
+ {
+  "number": "49",
+  "year": 2002,
+  "driver": "Shawna Robinson",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#000000",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "50",
+  "year": 1998,
+  "driver": "Ricky Craven",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "50",
+  "year": 2012,
+  "driver": "Bill Elliott",
+  "colors": {
+   "bg": "#3a87fe",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "51",
+  "year": 1977,
+  "driver": "A.J. Foyt",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "51",
+  "year": 1990,
+  "driver": "Rowdy Burns",
+  "colors": {
+   "bg": "#333333",
+   "border": "#b51a00",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "51",
+  "year": 2012,
+  "driver": "Kurt Busch",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "54",
+  "year": 2012,
+  "driver": "Kyle Busch",
+  "colors": {
+   "bg": "#000000",
+   "border": "#02d200",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "55",
+  "year": 1957,
+  "driver": "Tiny Lund",
+  "colors": {
+   "bg": "#3a87fe",
+   "border": "#ffffff",
+   "text": "#ff6a00"
+  }
+ },
+ {
+  "number": "55",
+  "year": 1987,
+  "driver": "Phil Parsons",
+  "colors": {
+   "bg": "#00460a",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "55",
+  "year": 2002,
+  "driver": "Bobby Hamilton",
+  "colors": {
+   "bg": "#000a3c",
+   "border": "#fecb3e",
+   "text": "#fecb3e"
+  }
+ },
+ {
+  "number": "55",
+  "year": 2007,
+  "driver": "Michael Waltrip",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#fdc700",
+   "text": "#fdc700"
+  }
+ },
+ {
+  "number": "55",
+  "year": 2012,
+  "driver": "Michael Waltrip",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#0042a9",
+   "text": "#0042a9"
+  }
+ },
+ {
+  "number": "56",
+  "year": 1966,
+  "driver": "Jim Hurtubise",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "56",
+  "year": 2010,
+  "driver": "Martin Truex Jr.",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "57",
+  "year": 1990,
+  "driver": "Jimmy Spencer",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "60",
+  "year": 2007,
+  "driver": "Carl Edwards",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "61",
+  "year": 1973,
+  "driver": "Richie Evans",
+  "colors": {
+   "bg": "#ff6a00",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "62",
+  "year": 2003,
+  "driver": "Brendan Gaughan",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "64",
+  "year": 1969,
+  "driver": "Elmo Langley",
+  "colors": {
+   "bg": "#348800",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "66",
+  "year": 2000,
+  "driver": "Darrell Waltrip",
+  "colors": {
+   "bg": "#ac2500",
+   "border": "#1a3fa0",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "67",
+  "year": 1963,
+  "driver": "Buddy Arrington",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#a67b01",
+   "text": "#a67b01"
+  }
+ },
+ {
+  "number": "68",
+  "year": 1977,
+  "driver": "Janet Guthrie",
+  "colors": {
+   "bg": "#007139",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "68",
+  "year": 1991,
+  "driver": "Bobby Hamilton",
+  "colors": {
+   "bg": "#fff76b",
+   "border": "#b92d5d",
+   "text": "#b92d5d"
+  }
+ },
+ {
+  "number": "70",
+  "year": 1978,
+  "driver": "J.D. McDuffie",
+  "colors": {
+   "bg": "#000000",
+   "border": "#a96800",
+   "text": "#adadad"
+  }
+ },
+ {
+  "number": "71",
+  "year": 1967,
+  "driver": "Bobby Isaac",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "71",
+  "year": 1982,
+  "driver": "Dave Marcis",
+  "colors": {
+   "bg": "#ff4015",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "72",
+  "year": 1973,
+  "driver": "Benny Parsons",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#831100",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "73",
+  "year": 1959,
+  "driver": "Johnny Beauchamp",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "75",
+  "year": 1983,
+  "driver": "Neil Bonnett",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#a67b01"
+  }
+ },
+ {
+  "number": "75",
+  "year": 2016,
+  "driver": "Kyle Busch",
+  "colors": {
+   "bg": "#feb43f",
+   "border": "#472700",
+   "text": "#472700"
+  }
+ },
+ {
+  "number": "77",
+  "year": 2002,
+  "driver": "Dave Blaney",
+  "colors": {
+   "bg": "#fefb41",
+   "border": "#1a3fa0",
+   "text": "#1a3fa0"
+  }
+ },
+ {
+  "number": "77",
+  "year": 2019,
+  "driver": "Justin Haley",
+  "colors": {
+   "bg": "#000000",
+   "border": "#fefb41",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "78",
+  "year": 2011,
+  "driver": "Regan Smith",
+  "colors": {
+   "bg": "#000000",
+   "border": "#000000",
+   "text": "#ff4015"
+  }
+ },
+ {
+  "number": "78",
+  "year": 2016,
+  "driver": "Martin Truex Jr.",
+  "colors": {
+   "bg": "#000000",
+   "border": "#fb4500",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "78",
+  "year": 2016,
+  "driver": "Martin Truex Jr.",
+  "colors": {
+   "bg": "#111111",
+   "border": "#000000",
+   "text": "#ff4015"
+  }
+ },
+ {
+  "number": "81",
+  "year": 2008,
+  "driver": "Jim Johnson",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#999999",
+   "text": "#fefb41"
+  }
+ },
+ {
+  "number": "83",
+  "year": 1988,
+  "driver": "Lake Speed",
+  "colors": {
+   "bg": "#012f7b",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "83",
+  "year": 2007,
+  "driver": "Red Bull Racing",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#e22400",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "84",
+  "year": 1989,
+  "driver": "Dick Trickle",
+  "colors": {
+   "bg": "#a67b01",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "86",
+  "year": 1961,
+  "driver": "Buck Baker",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#000000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "87",
+  "year": 1956,
+  "driver": "Buck Baker",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "88",
+  "year": 1977,
+  "driver": "Darrell Waltrip",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#003d01",
+   "text": "#003d01"
+  }
+ },
+ {
+  "number": "88",
+  "year": 1996,
+  "driver": "Dale Jarrett",
+  "colors": {
+   "bg": "#000000",
+   "border": "#b51a00",
+   "text": "#fecb3e"
+  }
+ },
+ {
+  "number": "88",
+  "year": 2002,
+  "driver": "Dale Jarrett",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#3e2b00",
+   "text": "#3e2b00"
+  }
+ },
+ {
+  "number": "88",
+  "year": 2008,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#005401",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "88",
+  "year": 2011,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#00370a",
+   "border": "#999999",
+   "text": "#ff4015"
+  }
+ },
+ {
+  "number": "88",
+  "year": 2012,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#121212",
+   "border": "#000000",
+   "text": "#01be00"
+  }
+ },
+ {
+  "number": "88",
+  "year": 2014,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#1a3fa0",
+   "text": "#a67b01"
+  }
+ },
+ {
+  "number": "88",
+  "year": 2015,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#ffffff",
+   "text": "#c2c2c2"
+  }
+ },
+ {
+  "number": "88",
+  "year": 2017,
+  "driver": "Dale Earnhardt Jr.",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#000000",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "89",
+  "year": 2005,
+  "driver": "Morgan Shepherd",
+  "colors": {
+   "bg": "#003c06",
+   "border": "#ffab01",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "91",
+  "year": 1952,
+  "driver": "Tim Flock",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "91",
+  "year": 2023,
+  "driver": "Shane van Gisbergen",
+  "colors": {
+   "bg": "#2b0068",
+   "border": "#371a94",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "92",
+  "year": 1951,
+  "driver": "Herb Thomas",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "93",
+  "year": 1999,
+  "driver": "Dave Blaney",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#b51a00",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "94",
+  "year": 1995,
+  "driver": "Bill Elliott",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#ffab01",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "95",
+  "year": 1972,
+  "driver": "Darrell Waltrip",
+  "colors": {
+   "bg": "#ff6a00",
+   "border": "#3a87fe",
+   "text": "#1a3fa0"
+  }
+ },
+ {
+  "number": "95",
+  "year": 2006,
+  "driver": "Lightning McQueen",
+  "colors": {
+   "bg": "#b51a00",
+   "border": "#fdc700",
+   "text": "#fdc700"
+  }
+ },
+ {
+  "number": "96",
+  "year": 1971,
+  "driver": "Ray Elder",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "96",
+  "year": 1978,
+  "driver": "Dale Earnhardt",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#b51a00",
+   "text": "#b51a00"
+  }
+ },
+ {
+  "number": "96",
+  "year": 2006,
+  "driver": "Tony Raines",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#669d34",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "97",
+  "year": 1998,
+  "driver": "Chad Little",
+  "colors": {
+   "bg": "#005801",
+   "border": "#ffab01",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "97",
+  "year": 2004,
+  "driver": "Kurt Busch",
+  "colors": {
+   "bg": "#111111",
+   "border": "#785800",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "97",
+  "year": 2004,
+  "driver": "Kurt Busch",
+  "colors": {
+   "bg": "#011d57",
+   "border": "#ffab01",
+   "text": "#ffab01"
+  }
+ },
+ {
+  "number": "98",
+  "year": 1954,
+  "driver": "Marvin Panch",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#e22400",
+   "text": "#e22400"
+  }
+ },
+ {
+  "number": "99",
+  "year": 1966,
+  "driver": "Paul Goldsmith",
+  "colors": {
+   "bg": "#ffffff",
+   "border": "#8b0000",
+   "text": "#000000"
+  }
+ },
+ {
+  "number": "99",
+  "year": 1998,
+  "driver": "Jeff Burton",
+  "colors": {
+   "bg": "#000000",
+   "border": "#e63b7a",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "99",
+  "year": 2002,
+  "driver": "Jeff Burton",
+  "colors": {
+   "bg": "#0042a9",
+   "border": "#b51a00",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "99",
+  "year": 2008,
+  "driver": "Carl Edwards",
+  "colors": {
+   "bg": "#e22400",
+   "border": "#ffffff",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "99",
+  "year": 2011,
+  "driver": "Carl Edwards",
+  "colors": {
+   "bg": "#000000",
+   "border": "#00a715",
+   "text": "#ffffff"
+  }
+ }
+]

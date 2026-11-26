@@ -1,0 +1,306 @@
+"""
+Runs NManager's backend inside the browser.
+
+The browser version of the game runs this same Python code with Pyodide
+(Python compiled for the web), in a background thread of the page (see
+frontend/public/engine-worker.js). There is no server: every request the
+app makes ("POST /api/race-weekend/run", ...) is handed to handle() here,
+which calls the same main.py function a server would and returns its JSON.
+
+What this file provides:
+  - Small stand-ins for FastAPI and pydantic (main.py only uses route
+    decorators, HTTPException and simple request models), so main.py runs
+    unchanged without those packages.
+  - The router: path/query/body -> the main.py route function's arguments.
+  - Keeping the league in progress: persist_current() writes it (pickled,
+    compressed) to the browser's permanent storage, and start() puts it
+    back, so the game reopens where you left off. Save slots are files in
+    the same storage (db.FILE_STORAGE_DIR).
+"""
+import inspect
+import json
+import os
+import pickle
+import re
+import sys
+import types
+import typing
+import zlib
+from urllib.parse import parse_qs, unquote, urlparse
+
+CURRENT_FILE = "current.pkl.z"
+_routes = []
+_main = None
+_data_dir = None
+
+
+# ---------------------------------------------------------------------------
+# Stand-ins for FastAPI and pydantic
+# ---------------------------------------------------------------------------
+
+class HTTPException(Exception):
+    def __init__(self, status_code=500, detail=None):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+class FastAPI:
+    def __init__(self, *args, **kwargs):
+        self.route_list = []
+
+    def _register(self, method, path):
+        def decorator(fn):
+            self.route_list.append((method, path, fn))
+            return fn
+        return decorator
+
+    def get(self, path, **kwargs):
+        return self._register("GET", path)
+
+    def post(self, path, **kwargs):
+        return self._register("POST", path)
+
+    def put(self, path, **kwargs):
+        return self._register("PUT", path)
+
+    def delete(self, path, **kwargs):
+        return self._register("DELETE", path)
+
+    def patch(self, path, **kwargs):
+        return self._register("PATCH", path)
+
+    def add_middleware(self, *args, **kwargs):
+        pass
+
+    def on_event(self, *args):
+        return lambda fn: fn
+
+    def mount(self, *args, **kwargs):
+        pass
+
+
+class _Unused:
+    def __init__(self, *args, **kwargs):
+        pass
+
+
+def _unwrap_optional(annotation):
+    if typing.get_origin(annotation) is typing.Union:
+        args = [a for a in typing.get_args(annotation) if a is not type(None)]
+        if len(args) == 1:
+            return args[0], True
+    return annotation, False
+
+
+def _coerce(annotation, value):
+    """The few conversions pydantic would make that the app relies on."""
+    base, _optional = _unwrap_optional(annotation)
+    if value is None:
+        return None
+    if base is int and isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
+        return int(value)
+    if base is int and isinstance(value, float) and value.is_integer():
+        return int(value)
+    if base is float and isinstance(value, (int, str)) and not isinstance(value, bool):
+        try:
+            return float(value)
+        except ValueError:
+            return value
+    if base is str and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    if base is bool and isinstance(value, str):
+        return value.lower() in ("1", "true", "yes", "on")
+    return value
+
+
+class BaseModel:
+    """Enough of pydantic.BaseModel for main.py's request bodies."""
+
+    @classmethod
+    def _fields(cls):
+        hints = {}
+        for klass in reversed(cls.__mro__):
+            if klass in (BaseModel, object):
+                continue
+            hints.update(typing.get_type_hints(klass))
+        return hints
+
+    def __init__(self, **data):
+        for name, annotation in self._fields().items():
+            if name in data:
+                value = data[name]
+            elif hasattr(type(self), name):
+                value = getattr(type(self), name)
+            elif _unwrap_optional(annotation)[1]:
+                value = None
+            else:
+                raise HTTPException(status_code=422, detail=f"Missing field: {name}")
+            setattr(self, name, _coerce(annotation, value))
+
+    @classmethod
+    def model_validate(cls, obj):
+        return cls(**(obj or {}))
+
+    def model_dump(self, exclude_none=False, **_ignored):
+        out = {name: getattr(self, name) for name in self._fields()}
+        return {k: v for k, v in out.items() if v is not None} if exclude_none else out
+
+    def dict(self, **kwargs):
+        return self.model_dump(**kwargs)
+
+
+def _install_stand_ins():
+    fastapi = types.ModuleType("fastapi")
+    fastapi.FastAPI = FastAPI
+    fastapi.HTTPException = HTTPException
+    middleware = types.ModuleType("fastapi.middleware")
+    cors = types.ModuleType("fastapi.middleware.cors")
+    cors.CORSMiddleware = _Unused
+    staticfiles = types.ModuleType("fastapi.staticfiles")
+    staticfiles.StaticFiles = _Unused
+    responses = types.ModuleType("fastapi.responses")
+    responses.FileResponse = _Unused
+    pydantic = types.ModuleType("pydantic")
+    pydantic.BaseModel = BaseModel
+    sys.modules.update({
+        "fastapi": fastapi, "fastapi.middleware": middleware, "fastapi.middleware.cors": cors,
+        "fastapi.staticfiles": staticfiles, "fastapi.responses": responses, "pydantic": pydantic,
+    })
+
+
+class _Quiet:
+    """The engine prints a running commentary meant for the old text
+    version; in the browser it would only flood the console."""
+
+    def write(self, text):
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Start-up and requests
+# ---------------------------------------------------------------------------
+
+def start(data_dir, quiet=True):
+    """Load the game. data_dir is a folder in the browser's permanent
+    storage (saves, settings and the league in progress live there)."""
+    global _main, _data_dir
+    _data_dir = data_dir
+    os.makedirs(data_dir, exist_ok=True)
+    _install_stand_ins()
+    if quiet:
+        sys.stdout = _Quiet()
+    from app import db
+    db.FILE_STORAGE_DIR = data_dir
+    from app import main
+    _main = main
+    main.on_startup()
+    _routes.clear()
+    for method, path, fn in main.app.route_list:
+        if not path.startswith("/api/"):
+            continue  # the old version's "serve the built app" route
+        pattern = "^" + re.sub(
+            r"\{(\w+)(:path)?\}",
+            lambda m: f"(?P<{m.group(1)}>.+)" if m.group(2) else f"(?P<{m.group(1)}>[^/]+)",
+            path,
+        ) + "$"
+        _routes.append((method, re.compile(pattern), fn, inspect.signature(fn)))
+    return {"restored": restore_current()}
+
+
+def _json_default(obj):
+    if isinstance(obj, BaseModel):
+        return obj.model_dump()
+    if isinstance(obj, (set, frozenset, tuple)):
+        return list(obj)
+    return str(obj)
+
+
+def _reply(status, body):
+    return '{"status":%d,"body":%s}' % (status, json.dumps(body, default=_json_default, separators=(",", ":")))
+
+
+def handle(method, path, body_text=None):
+    """One request: returns '{"status": <code>, "body": <json>}'."""
+    url = urlparse(path)
+    query = parse_qs(url.query)
+    for route_method, pattern, fn, signature in _routes:
+        if route_method != method:
+            continue
+        match = pattern.match(url.path)
+        if not match:
+            continue
+        try:
+            body = json.loads(body_text) if body_text else None
+            kwargs = {}
+            params = match.groupdict()
+            for name, param in signature.parameters.items():
+                annotation, optional = _unwrap_optional(param.annotation)
+                if name in params:
+                    kwargs[name] = _coerce(annotation, unquote(params[name]))
+                elif name in query:
+                    kwargs[name] = _coerce(annotation, query[name][0])
+                elif inspect.isclass(annotation) and issubclass(annotation, BaseModel):
+                    if body is None and optional:
+                        kwargs[name] = None
+                    else:
+                        kwargs[name] = annotation.model_validate(body if isinstance(body, dict) else {})
+                elif param.default is inspect.Parameter.empty:
+                    kwargs[name] = None
+            return _reply(200, fn(**kwargs))
+        except HTTPException as exc:
+            return _reply(exc.status_code, {"detail": exc.detail})
+        except Exception as exc:  # report it like a server would
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+            return _reply(500, {"detail": f"{type(exc).__name__}: {exc}"})
+    return _reply(404, {"detail": f"Not found: {method} {url.path}"})
+
+
+# ---------------------------------------------------------------------------
+# The league in progress
+# ---------------------------------------------------------------------------
+
+def _current_path():
+    return os.path.join(_data_dir, CURRENT_FILE)
+
+
+def persist_current():
+    """Write the league in progress to storage (or remove the file when
+    there's none). Called by the worker shortly after anything changes."""
+    path = _current_path()
+    if _main.CURRENT_STATE is None:
+        if os.path.exists(path):
+            os.remove(path)
+        return False
+    payload = {"format": 1, "state": _main.CURRENT_STATE, "slot_name": _main.CURRENT_SLOT_NAME}
+    data = zlib.compress(pickle.dumps(payload, pickle.HIGHEST_PROTOCOL), 1)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+    return True
+
+
+def restore_current():
+    """Reopen the league that was in progress, if there is one."""
+    path = _current_path()
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            payload = pickle.loads(zlib.decompress(f.read()))
+        from app.simulation import state
+        state.load_state(payload["state"])
+        _main.CURRENT_STATE = state.dump_state()
+        _main.CURRENT_SLOT_NAME = payload.get("slot_name")
+        return True
+    except Exception:
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        # Keep the unreadable file aside rather than losing it.
+        os.replace(path, path + ".unreadable")
+        return False

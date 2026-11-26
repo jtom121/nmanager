@@ -1,0 +1,477 @@
+import React, { useState } from 'react';
+import { api } from '../api/client';
+import { useApiData } from '../api/useApiData';
+import { Loading, ErrorBox } from './Common';
+import NumberBadge from './NumberBadge';
+import LowerSeriesStatsSections from './LowerSeriesStatsSections';
+import CareerTotalsLine from './CareerTotalsLine';
+import LowerSeriesWinsSections from './LowerSeriesWinsSections';
+import StarRating from './StarRating';
+import { DRIVER_STATS, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField } from '../pages/EditorPage';
+import ConfirmDialog, { isConfirmSkipped } from './ConfirmDialog';
+
+const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
+
+const RATING_ITEMS = [
+  { key: 'skill', label: 'Overall Skill' },
+  { key: 'consistency', label: 'Consistency' },
+  { key: 'aggression', label: 'Aggression' },
+  { key: 'intermediate', label: 'Intermediate' },
+  { key: 'short_track', label: 'Short Track' },
+  { key: 'superspeedway', label: 'Superspeedway' },
+  { key: 'road_course', label: 'Road Course' },
+];
+
+/**
+ * Compact grid of a driver's ratings (skill, consistency, aggression, and
+ * the four track-type ratings). Only rendered when ratings are available --
+ * the backend only computes them for currently-active drivers, so this is
+ * naturally omitted for retired/historical-only lookups.
+ */
+export function DriverRatingsGrid({ ratings }) {
+  if (!ratings) return null;
+  return (
+    <div>
+      <div className="section-heading">RATINGS</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: '0.625rem' }}>
+        {RATING_ITEMS.map(({ key, label }) => (
+          <div key={key} style={{ textAlign: 'center' }}>
+            <div className="muted" style={{ fontSize: '0.85rem' }}>{label}</div>
+            <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>
+              {ratings[key] !== undefined && ratings[key] !== null ? <StarRating value={ratings[key]} /> : '—'}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const PROFILE_RATING_ITEMS = [
+  { key: 'skill', label: 'Overall' },
+  { key: 'consistency', label: 'Consistency' },
+  { key: 'aggression', label: 'Aggression' },
+  { key: 'short_track', label: 'Short Track' },
+  { key: 'intermediate', label: 'Intermediate' },
+  { key: 'superspeedway', label: 'Superspeedway' },
+  { key: 'road_course', label: 'Road Course' },
+];
+
+const NON_TEAM_VALUES = ['Free Agent', 'Retired', 'Retired/Inactive', 'Not active', 'Unsigned', 'Inactive'];
+
+function carText(number, status) {
+  if (number !== null && number !== undefined && number !== '') return status ? `#${number} \u2022 ${status}` : `#${number}`;
+  return status || null;
+}
+
+/**
+ * Top of a driver's page/pop-up: number badge + name, then Biography
+ * (team, manufacturer, car, series, born, home, family) beside Ratings.
+ * Retired drivers have no ratings, so their biography runs full width.
+ */
+export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver }) {
+  const bio = driver.bio || {};
+  const card = driver.card || {};
+  const showRatings = !bio.is_retired && driver.ratings;
+  const teamLabel = bio.is_prospect && bio.seat_status !== 'Injury Substitute' ? 'Affiliated Team' : 'Team';
+  const teamClickable = onOpenTeam && bio.team && !NON_TEAM_VALUES.includes(bio.team);
+  const car = carText(card.car_number, card.car_status);
+  const cupCar = card.cup_number !== null && card.cup_number !== undefined ? carText(card.cup_number, card.cup_status) : null;
+  const born = bio.birth_year ? `${bio.birth_year} (Age ${bio.age})` : (bio.age !== null && bio.age !== undefined ? `Age ${bio.age}` : null);
+
+  // Retired drivers: when they retired and their Hall of Fame class in
+  // place of team, manufacturer, car and series.
+  const careerRows = bio.is_retired
+    ? [
+      ['Retired', bio.retired_year],
+      ['Hall of Fame', bio.hall_of_fame],
+    ]
+    : [
+      [teamLabel, teamClickable
+        ? <button className="driver-name-link" onClick={() => onOpenTeam(bio.team)}>{bio.team}</button>
+        : bio.team],
+      ['Manufacturer', bio.manufacturer && bio.manufacturer !== 'Unknown' ? bio.manufacturer : null],
+      ['Car', car],
+      ['Series', card.series],
+      ['Cup Car', cupCar],
+    ];
+  const rows = [
+    ...careerRows,
+    ['Born', born],
+    ['Home', bio.home],
+    ...(bio.family || []).map((f) => [f.relation, onOpenDriver
+      ? <button className="driver-name-link" onClick={() => onOpenDriver(f.name)}>{f.name}</button>
+      : f.name]),
+  ].filter(([, value]) => value !== null && value !== undefined && value !== '');
+
+  return (
+    <div className="driver-profile">
+      <div className="driver-profile-header">
+        {card.car_number !== null && card.car_number !== undefined && card.car_number !== '' && (
+          <NumberBadge number={card.car_number} colors={card.car_colors} driverName={driver.name} size="xl" />
+        )}
+        <h2 className={bio.is_retired ? 'driver-profile-name inactive' : 'driver-profile-name'}>{driver.name}</h2>
+      </div>
+      <div className={showRatings ? 'driver-profile-grid' : 'driver-profile-grid single'}>
+        <div className="driver-profile-col">
+          <div className="driver-profile-heading">BIOGRAPHY</div>
+          {rows.map(([label, value]) => (
+            <div key={label} className="driver-profile-row"><strong>{label}</strong>: {value}</div>
+          ))}
+        </div>
+        {showRatings && (
+          <div className="driver-profile-col ratings">
+            <div className="driver-profile-heading">RATINGS</div>
+            {PROFILE_RATING_ITEMS.map(({ key, label }) => (
+              <div key={key} className="driver-profile-row">
+                <strong>{label}</strong>:{' '}
+                {driver.ratings[key] !== undefined && driver.ratings[key] !== null ? <StarRating value={driver.ratings[key]} /> : '\u2014'}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Inline edit form shown inside DriverCardModal when the person clicks
+ * EDIT. Same fields/actions as the Editor page's driver row (rename,
+ * ratings, contract/age, move-to-team / free agent / retire for active
+ * drivers, or just rename+ratings+affiliate-team for prospects), just
+ * compact enough to fit in the card without navigating away.
+ */
+function DriverEditPanel({ driverName, isProspect, isRetired, initial, onSaved, onCancel }) {
+  const { data: teams } = useApiData(() => api.editorTeams(), []);
+  const { data: nameLists } = useApiData(() => api.editorNameLists(), []);
+  const [edits, setEdits] = useState({});
+  const [moveTeam, setMoveTeam] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [showRandomizeConfirm, setShowRandomizeConfirm] = useState(false);
+  const merged = { ...initial, ...edits };
+
+  const act = async (fn) => {
+    setBusy(true); setError(null);
+    try { await fn(); onSaved(); }
+    catch (e) { setError(e?.detail || e?.message || 'Error'); setBusy(false); }
+  };
+
+  const handleRandomizeRatingsClick = () => {
+    if (isConfirmSkipped(RANDOMIZE_RATINGS_SKIP_KEY)) {
+      randomizeDriverRatings(setEdits);
+    } else {
+      setShowRandomizeConfirm(true);
+    }
+  };
+
+  return (
+    <div>
+      <div className="section-heading">EDIT {isRetired ? 'RETIRED DRIVER' : isProspect ? 'PROSPECT' : 'DRIVER'}</div>
+      {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+
+      <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.375rem' }}>
+        Name:<br />
+        <input type="text" value={merged.new_name ?? driverName} style={{ width: '100%' }}
+          onChange={(e) => setEdits((p) => ({ ...p, new_name: e.target.value }))} />
+      </label>
+      <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
+        <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '2px 8px' }}
+          onClick={() => randomizeDriverName(setEdits, merged.gender || 'male', nameLists)}>
+          🔀 RANDOMIZE NAME
+        </button>
+        <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '2px 8px' }}
+          onClick={handleRandomizeRatingsClick}>
+          🎲 RANDOMIZE RATINGS
+        </button>
+      </div>
+      <ConfirmDialog
+        open={showRandomizeConfirm}
+        message={`Are you sure you want to randomize ratings for ${driverName}?`}
+        skipStorageKey={RANDOMIZE_RATINGS_SKIP_KEY}
+        onConfirm={() => { randomizeDriverRatings(setEdits); setShowRandomizeConfirm(false); }}
+        onCancel={() => setShowRandomizeConfirm(false)}
+      />
+
+      {isProspect && (
+        <>
+          <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.5rem' }}>
+            Affiliate Team:<br />
+            <input type="text" defaultValue={initial.team} placeholder="Lower-series team (free text)" style={{ width: '100%' }}
+              onChange={(e) => setEdits((p) => ({ ...p, team: e.target.value }))} />
+          </label>
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>PROMOTE TO CUP</div>
+          <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.5rem' }}>
+            <select value={moveTeam} onChange={(e) => setMoveTeam(e.target.value)} style={{ flex: 1 }}>
+              <option value="">Select team...</option>
+              {(teams || []).map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+            </select>
+            <button className="cta secondary"
+              onClick={() => { if (moveTeam) act(() => api.editorPromoteProspect(driverName, moveTeam)); }}
+              disabled={!moveTeam || busy}>
+              PROMOTE
+            </button>
+          </div>
+        </>
+      )}
+
+      <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.5rem' }}>
+        Gender:<br />
+        <select defaultValue={initial.gender || 'male'} style={{ width: '100%' }}
+          onChange={(e) => setEdits((p) => ({ ...p, gender: e.target.value }))}>
+          <option value="male">Male</option>
+          <option value="female">Female</option>
+        </select>
+      </label>
+
+      <HomeField initialValue={initial.home} setEdits={setEdits} />
+      <SignatureCelebrationField initialValue={initial.signature_celebration} setEdits={setEdits} />
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.375rem', marginBottom: '0.5rem' }}>
+        {DRIVER_STATS.map(({ key, label, min, max }) => (
+          <label key={key} style={{ fontSize: '1.0rem' }}>
+            {label}: <input type="number" min={min} max={max} value={merged[key] ?? 70}
+              style={{ width: '3.75rem' }}
+              onChange={(e) => setEdits((p) => ({ ...p, [key]: e.target.value }))} />
+          </label>
+        ))}
+        <label style={{ fontSize: '1.0rem' }}>
+          {isProspect ? 'Development Yrs' : 'Contract Yrs'}: <input type="number" min={0} max={5} value={merged.contract_years ?? 1}
+            style={{ width: '3.75rem' }}
+            onChange={(e) => setEdits((p) => ({ ...p, contract_years: e.target.value }))} />
+        </label>
+        <label style={{ fontSize: '1.0rem' }}>
+          Age: <input type="number" min={16} max={60} value={merged.age ?? 25}
+            style={{ width: '3.75rem' }}
+            onChange={(e) => setEdits((p) => ({ ...p, age: e.target.value }))} />
+        </label>
+      </div>
+
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>FAMILY</div>
+      <div style={{ marginBottom: '0.5rem' }}>
+        <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.25rem' }}>
+          Parent(s): <input type="text" defaultValue={initial.father || ''} placeholder="Driver name, or blank for none"
+            style={{ width: '13.75rem' }}
+            onChange={(e) => setEdits((p) => ({ ...p, father: e.target.value }))} />
+        </label>
+        <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.25rem' }}>
+          Sibling(s): <input type="text" defaultValue={(initial.brothers || []).join(', ')} placeholder="Comma-separated driver names"
+            style={{ width: '100%' }}
+            onChange={(e) => setEdits((p) => ({ ...p, brothers: e.target.value }))} />
+        </label>
+        {initial.sons && initial.sons.length > 0 && (
+          <p className="muted" style={{ fontSize: '0.9rem', margin: '4px 0 0' }}>
+            Sons: {initial.sons.join(', ')} <span style={{ fontStyle: 'italic' }}>(set via that driver's own Parent(s) field)</span>
+          </p>
+        )}
+      </div>
+
+      <div className="cta-row" style={{ marginBottom: '0.625rem' }}>
+        <button className="cta secondary" onClick={() => act(() => api.editorUpdateDriver(driverName, edits))} disabled={busy}>SAVE CHANGES</button>
+        <button className="cta secondary" onClick={onCancel} disabled={busy}>CANCEL</button>
+      </div>
+
+      {isRetired && (
+        <div className="cta-row">
+          <button className="cta secondary" onClick={() => act(() => api.editorUpdateDriver(driverName, { unretire: true }))} disabled={busy}>
+            UNRETIRE
+          </button>
+        </div>
+      )}
+
+      {!isProspect && !isRetired && (
+        <>
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>MOVE TO TEAM</div>
+          <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.5rem' }}>
+            <select value={moveTeam} onChange={(e) => setMoveTeam(e.target.value)} style={{ flex: 1 }}>
+              <option value="">Select team...</option>
+              {(teams || []).map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+            </select>
+            <button className="cta secondary" onClick={() => { if (moveTeam) act(() => api.editorMoveDriver(driverName, moveTeam)); }} disabled={!moveTeam || busy}>MOVE</button>
+          </div>
+          <div className="cta-row">
+            <button className="cta secondary" onClick={() => act(() => api.editorUpdateDriver(driverName, { make_free_agent: true }))} disabled={busy}>MAKE FREE AGENT</button>
+            <button className="cta danger" onClick={() => act(() => api.editorUpdateDriver(driverName, { retire: true }))} disabled={busy}>RETIRE</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Lightweight popup card showing a driver's bio, career totals, year-by-year
+ * stats, and accomplishments -- the same data as History > Driver Lookup,
+ * without navigating away from whatever page triggered it. Render
+ * conditionally: <DriverCardModal driverName={x} onClose={...} /> only
+ * when driverName is non-null.
+ */
+export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpenDriver }) {
+  const { data: driver, error, loading, refetch } = useApiData(
+    () => api.historyDriver(driverName),
+    [driverName]
+  );
+  const [editing, setEditing] = useState(false);
+
+  const handleOverlayClick = (e) => {
+    if (e.target === e.currentTarget) onClose();
+  };
+
+  // bio.editable: false only for a name with no driver record (free agents
+  // and other unseated drivers are editable too).
+  const editable = driver && (driver.bio.editable ?? driver.bio.seat_status !== 'Not active');
+
+  return (
+    <div className="modal-overlay" onClick={handleOverlayClick}>
+      <div className="modal-card driver-card">
+        <button className="modal-close" onClick={onClose} aria-label="Close">X</button>
+
+        {loading && <Loading />}
+        {error && <ErrorBox error={error} onRetry={refetch} />}
+
+        {driver && editing && (
+          <DriverEditPanel
+            driverName={driver.name}
+            isProspect={!!driver.bio.is_prospect}
+            isRetired={!!driver.bio.is_retired}
+            initial={{
+              ...driver.ratings,
+              age: driver.bio.age,
+              contract_years: driver.bio.contract_years,
+              team: driver.bio.team,
+              gender: driver.bio.gender,
+              home: driver.bio.home,
+              signature_celebration: driver.bio.signature_celebration || '',
+              father: (driver.bio.family || []).find((f) => f.relation === 'Father' || f.relation === 'Mother')?.name || '',
+              brothers: (driver.bio.family || []).filter((f) => f.relation === 'Brother' || f.relation === 'Sister').map((f) => f.name),
+              sons: (driver.bio.family || []).filter((f) => f.relation === 'Son' || f.relation === 'Daughter').map((f) => f.name),
+            }}
+            onSaved={onClose}
+            onCancel={() => setEditing(false)}
+          />
+        )}
+
+        {driver && !editing && (
+          <div>
+            <DriverProfileTop driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver} />
+
+            {(driver.yearly_stats.length > 0 || (driver.career_totals?.starts || 0) > 0) && (
+              <div>
+                <div className="section-heading">CUP SERIES STATS</div>
+                <CareerTotalsLine totals={driver.career_totals} />
+                {driver.yearly_stats.length > 0 && (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Year</th><th>Team</th><th>#</th><th>Pts</th><th>Starts</th>
+                        <th>Wins</th><th>T5</th><th>T10</th>{driver.stages_enabled !== false && <th>Stages</th>}<th>AVG</th><th>Pos</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {driver.yearly_stats.map((y) => (
+                        <tr key={y.year}>
+                          <td>{y.year}{y.in_progress ? '*' : ''}</td>
+                          <td>{y.team}</td>
+                          <td><NumberBadge number={y.number} colors={y.number_colors} size="sm" /></td>
+                          <td>{y.points ? y.points : '—'}</td>
+                          <td>{y.starts}</td>
+                          <td>{y.wins}</td>
+                          <td>{y.top5}</td>
+                          <td>{y.top10}</td>
+                          {driver.stages_enabled !== false && <td>{y.stage_wins ?? 0}</td>}
+                          <td>{typeof y.avg_finish === 'number' ? y.avg_finish.toFixed(1) : '--'}</td>
+                          <td className="pos-num">{y.standings_position}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {driver.yearly_stats.some((y) => y.in_progress) && (
+                    <p className="muted" style={{ fontSize: '0.85rem', margin: '0.25rem 0 0' }}>* season in progress</p>
+                  )}
+                </div>
+                )}
+              </div>
+            )}
+
+            <LowerSeriesStatsSections rows={driver.other_series_yearly_stats} totals={driver.other_series_career_totals} />
+
+            {(driver.accomplishments.length > 0 || driver.career_wins.length > 0) && (
+              <div>
+                <div className="section-heading">ACCOMPLISHMENTS</div>
+                {driver.accomplishments.length > 0 && (
+                  <ul className="list-clean">
+                    {driver.accomplishments.map((a, idx) => <li key={idx}>{a}</li>)}
+                  </ul>
+                )}
+
+                {driver.career_wins.length > 0 && (
+                  <div>
+                    <div className="section-heading" style={{ fontSize: '1.1rem' }}>CUP SERIES WINS ({driver.career_wins.length})</div>
+                    <ul className="list-clean">
+                      {driver.career_wins.map((w, idx) => (
+                        <li key={idx}>{w.year} — {w.race_name || w.track}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {driver.other_wins && driver.other_wins.length > 0 && (
+              <div>
+                <div className="section-heading">EXHIBITION WINS ({driver.other_wins.length})</div>
+                <ul className="list-clean">
+                  {driver.other_wins.map((w, idx) => (
+                    <li key={idx}>{w.year} — {w.event}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <LowerSeriesWinsSections driver={driver} />
+
+            {driver.history_events && driver.history_events.length > 0 && (
+              <div>
+                <div className="section-heading">DRIVER HISTORY</div>
+                <ul className="list-clean">
+                  {driver.history_events.map((e, idx) => (
+                    <li key={idx}>
+                      {e.year}{e.race_number ? ` (Race ${e.race_number})` : ''} — {e.text}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="cta-row">
+          {editable && !editing && (
+            <button className="cta secondary" onClick={() => setEditing(true)}>EDIT</button>
+          )}
+          <button className="cta secondary" onClick={onClose}>CLOSE</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Clickable driver name button that opens the DriverCardModal when clicked.
+ */
+// Drivers to show in yellow as Chase drivers (set by a race weekend page
+// during a Chase; empty everywhere else).
+export const ChaseDriversContext = React.createContext(null);
+
+export function DriverNameLink({ name, onOpen, children }) {
+  const chaseDrivers = React.useContext(ChaseDriversContext);
+  if (!name) return null;
+  const chase = chaseDrivers && chaseDrivers.has(name);
+  return (
+    <button className={chase ? 'driver-name-link chase-driver' : 'driver-name-link'} onClick={() => onOpen(name)}>
+      {children ?? name}
+    </button>
+  );
+}

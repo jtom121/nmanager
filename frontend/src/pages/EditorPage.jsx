@@ -1,0 +1,1304 @@
+import React, { useState } from 'react';
+import { api } from '../api/client';
+import { useApiData } from '../api/useApiData';
+import { Loading, ErrorBox } from '../components/Common';
+import NumberBadge from '../components/NumberBadge';
+import ConfirmDialog, { isConfirmSkipped } from '../components/ConfirmDialog';
+import { NumberColorPicker } from './MyTeamPage';
+import { numberOr } from '../format';
+import ThrowbackLab from './ThrowbackLab';
+
+const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
+
+const TABS = ['Drivers', 'Teams', 'Schedule', 'Tracks', 'Silly Season', 'Throwback Lab'];
+const MANUFACTURERS = ['Chevrolet', 'Ford', 'Toyota', 'Honda', 'Nissan', 'Subaru', 'Dodge', 'BMW', 'Audi', 'Kia', 'Mazda', 'Volkswagen', 'Acura', 'Volvo', 'Hyundai'];
+
+export const DRIVER_STATS = [
+  { key: 'skill', label: 'Skill', min: 40, max: 99 },
+  { key: 'consistency', label: 'Consistency', min: 40, max: 99 },
+  { key: 'aggression', label: 'Aggression', min: 40, max: 99 },
+  { key: 'intermediate', label: 'Intermediate', min: 40, max: 120 },
+  { key: 'short_track', label: 'Short Track', min: 40, max: 120 },
+  { key: 'superspeedway', label: 'Superspeedway', min: 40, max: 120 },
+  { key: 'road_course', label: 'Road Course', min: 40, max: 150 },
+];
+
+// Small built-in fallback, used only if the /api/editor/name-lists fetch
+// hasn't resolved yet (or fails) -- normally overridden by the real,
+// much larger pool generate_prospects() actually draws from (see
+// api_editor_name_lists()), so a manually randomized name has the same
+// variety as a genuinely freshly generated prospect.
+const FALLBACK_MALE_FIRST_NAMES = ['Aaron', 'Blake', 'Caleb', 'Dalton', 'Ethan', 'Gavin', 'Hunter', 'Isaac', 'Jaxon', 'Kyle', 'Logan', 'Mason', 'Nolan', 'Owen', 'Parker', 'Riley', 'Sawyer', 'Tanner', 'Wyatt', 'Zane'];
+const FALLBACK_FEMALE_FIRST_NAMES = ['Ava', 'Brooke', 'Chloe', 'Delaney', 'Ella', 'Faith', 'Grace', 'Harper', 'Isla', 'Jenna', 'Kylie', 'Lauren', 'Mia', 'Natalie', 'Olivia', 'Paige', 'Quinn', 'Reagan', 'Sadie', 'Zoe'];
+const FALLBACK_LAST_NAMES = ['Anderson', 'Bailey', 'Carter', 'Dawson', 'Ellison', 'Foster', 'Gibson', 'Hartley', 'Ingram', 'Jennings', 'Kessler', 'Lambert', 'Mercer', 'Nichols', 'Osborn', 'Pierce', 'Quinlan', 'Reeves', 'Sinclair', 'Turner', 'Underwood', 'Vance', 'Whitfield', 'Yates'];
+
+// Rerolls a driver's name -- picks a first name matching the gender
+// currently selected in the edit form (falling back to the driver's
+// existing gender, then male) so it stays consistent with the Gender field
+// right below it, plus a random last name. Never touches ratings/family/
+// anything else, only setEdits' new_name key. nameLists (from
+// api.editorNameLists()) should be the real generation pool; falls back to
+// a small built-in list only if that hasn't loaded yet.
+// Free text that follows "[Winner] celebrates the win" in the Race Events
+// pop-up. Shared by the Editor and the driver pop-up's editor.
+const US_STATES = [
+  'Alabama', 'Alaska', 'Arizona', 'Arkansas', 'California', 'Colorado', 'Connecticut', 'Delaware',
+  'District of Columbia', 'Florida', 'Georgia', 'Hawaii', 'Idaho', 'Illinois', 'Indiana', 'Iowa', 'Kansas',
+  'Kentucky', 'Louisiana', 'Maine', 'Maryland', 'Massachusetts', 'Michigan', 'Minnesota', 'Mississippi',
+  'Missouri', 'Montana', 'Nebraska', 'Nevada', 'New Hampshire', 'New Jersey', 'New Mexico', 'New York',
+  'North Carolina', 'North Dakota', 'Ohio', 'Oklahoma', 'Oregon', 'Pennsylvania', 'Rhode Island',
+  'South Carolina', 'South Dakota', 'Tennessee', 'Texas', 'Utah', 'Vermont', 'Virginia', 'Washington',
+  'West Virginia', 'Wisconsin', 'Wyoming',
+];
+const OUTSIDE_US = '__outside_us__';
+
+/**
+ * A driver's home: a US state ("State, USA"), or a country for anyone
+ * from outside the US. Saved as the "home" edit.
+ */
+export function HomeField({ initialValue, setEdits }) {
+  const initial = String(initialValue || '');
+  const initialState = initial.endsWith(', USA') ? initial.slice(0, -5) : '';
+  const [state, setState] = useState(initialState || (initial ? OUTSIDE_US : ''));
+  const [country, setCountry] = useState(initialState ? '' : initial);
+  const update = (nextState, nextCountry) => {
+    setState(nextState);
+    setCountry(nextCountry);
+    const home = nextState === OUTSIDE_US ? nextCountry.trim() : nextState ? `${nextState}, USA` : '';
+    if (nextState === OUTSIDE_US && !home) return;  // wait for a country
+    setEdits((p) => ({ ...p, home }));
+  };
+  return (
+    <div style={{ marginBottom: '0.5rem' }}>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>HOME</div>
+      <select value={state} style={{ width: '100%' }} onChange={(e) => update(e.target.value, country)}>
+        <option value="">Select a state...</option>
+        {US_STATES.map((name) => <option key={name} value={name}>{name}</option>)}
+        <option value={OUTSIDE_US}>Outside the US...</option>
+      </select>
+      {state === OUTSIDE_US && (
+        <input type="text" value={country} placeholder="Country (e.g. Canada)" style={{ width: '100%', marginTop: '0.375rem' }}
+          onChange={(e) => update(OUTSIDE_US, e.target.value)} />
+      )}
+    </div>
+  );
+}
+
+export function SignatureCelebrationField({ initialValue, setEdits }) {
+  const [help, setHelp] = useState(false);
+  return (
+    <div style={{ marginBottom: '0.5rem' }}>
+      <div className="section-heading" style={{ fontSize: '1.1rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+        SIGNATURE CELEBRATION
+        <button
+          type="button"
+          className="help-dot"
+          aria-label="What is a signature celebration?"
+          title="Whatever you type here comes after '[Winner] celebrates the win' in the Race Events."
+          onClick={() => setHelp((h) => !h)}
+        >?</button>
+      </div>
+      {help && (
+        <p className="muted" style={{ fontSize: '0.9rem', margin: '0 0 0.35rem' }}>
+          Whatever you type here comes after "[Winner] celebrates the win" in the Race Events every time this
+          driver wins. For example, "by climbing the fence." Leave it blank for no signature celebration.
+        </p>
+      )}
+      <input type="text" defaultValue={initialValue || ''} placeholder="e.g. by climbing the fence."
+        style={{ width: '100%' }}
+        onChange={(e) => setEdits((p) => ({ ...p, signature_celebration: e.target.value }))} />
+    </div>
+  );
+}
+
+export function randomizeDriverName(setEdits, gender, nameLists) {
+  const maleNames = nameLists?.male_first_names?.length ? nameLists.male_first_names : FALLBACK_MALE_FIRST_NAMES;
+  const femaleNames = nameLists?.female_first_names?.length ? nameLists.female_first_names : FALLBACK_FEMALE_FIRST_NAMES;
+  const lastNames = nameLists?.last_names?.length ? nameLists.last_names : FALLBACK_LAST_NAMES;
+  const firstNames = gender === 'female' ? femaleNames : maleNames;
+  const usedNames = new Set(nameLists?.used_names || []);
+
+  // Retry until landing on a name nobody else currently has (active
+  // driver, prospect, retired driver, or anyone with historical stats --
+  // see api_editor_name_lists()) -- two different drivers ending up with
+  // the same name would be confusing everywhere names are shown (news,
+  // standings, family links, etc). The pool is tens of thousands of
+  // combinations, so a collision on the first try is already rare; this
+  // just guarantees it never happens. Capped so a pathologically
+  // exhausted pool can't hang the button -- falls back to whatever the
+  // last attempt produced.
+  let name;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const first = firstNames[Math.floor(Math.random() * firstNames.length)];
+    const last = lastNames[Math.floor(Math.random() * lastNames.length)];
+    name = `${first} ${last}`;
+    if (!usedNames.has(name)) break;
+  }
+  setEdits((p) => ({ ...p, new_name: name }));
+}
+
+// Rerolls a driver's ratings from scratch. Mirrors the backend's own
+// generate_prospects() spread (skill +/- 10-15 for most tracks, +/- 20-25
+// for road course, clamped 60-120/60-150) so a "randomized" driver feels
+// like a freshly generated one rather than following different rules.
+export function randomizeDriverRatings(setEdits) {
+  const randInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+  const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+  const skill = randInt(40, 99);
+  setEdits((p) => ({
+    ...p,
+    skill,
+    consistency: randInt(40, 99),
+    aggression: randInt(40, 99),
+    intermediate: clamp(skill + randInt(-10, 15), 60, 120),
+    short_track: clamp(skill + randInt(-10, 15), 60, 120),
+    superspeedway: clamp(skill + randInt(-10, 15), 60, 120),
+    road_course: clamp(skill + randInt(-20, 25), 60, 150),
+  }));
+}
+
+function DriverRow({ driver, teams, nameLists, onRefresh }) {
+  const [expanded, setExpanded] = useState(false);
+  const [edits, setEdits] = useState({});
+  const [moveTeam, setMoveTeam] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [success, setSuccess] = useState(null);
+  const [showRandomizeConfirm, setShowRandomizeConfirm] = useState(false);
+  const merged = { ...driver, ...edits };
+
+  const act = async (fn) => {
+    setBusy(true); setError(null); setSuccess(null);
+    try { await fn(); setSuccess('Saved.'); onRefresh(); }
+    catch (e) { setError(e?.detail || e?.message || 'Error'); }
+    finally { setBusy(false); }
+  };
+
+  const handleRandomizeRatingsClick = () => {
+    if (isConfirmSkipped(RANDOMIZE_RATINGS_SKIP_KEY)) {
+      randomizeDriverRatings(setEdits);
+    } else {
+      setShowRandomizeConfirm(true);
+    }
+  };
+
+  return (
+    <div style={{ borderBottom: '1px solid var(--panel-light)', paddingBottom: '0.5rem', marginBottom: '0.5rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }} onClick={() => setExpanded(!expanded)}>
+        {driver.is_prospect
+          ? <span className="tag">PROSPECT</span>
+          : <span className="pos-num">#{driver.number}</span>}
+        <span style={{ flex: 1 }}><strong>{driver.name}</strong> <span className="muted">{driver.team}</span></span>
+        <span className="muted" style={{ fontSize: '1.0rem' }}>Skill {driver.skill}</span>
+        <span className="nav-btn" style={{ padding: '2px 8px', fontSize: '1.2rem' }}>{expanded ? '▲' : '▼'}</span>
+      </div>
+      {expanded && (
+        <div style={{ marginTop: '0.625rem', padding: '0 8px' }}>
+          {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+          {success && <p style={{ color: 'var(--green)', margin: '4px 0' }}>{success}</p>}
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>RENAME</div>
+          <input type="text" value={merged.new_name ?? driver.name} style={{ width: '100%', marginBottom: '0.375rem' }}
+            onChange={(e) => setEdits((p) => ({ ...p, new_name: e.target.value }))} />
+          <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
+            <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '2px 8px' }}
+              onClick={() => randomizeDriverName(setEdits, merged.gender || 'male', nameLists)}>
+              🔀 RANDOMIZE NAME
+            </button>
+            <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '2px 8px' }}
+              onClick={handleRandomizeRatingsClick}>
+              🎲 RANDOMIZE RATINGS
+            </button>
+          </div>
+          <ConfirmDialog
+            open={showRandomizeConfirm}
+            message={`Are you sure you want to randomize ratings for ${driver.name}?`}
+            skipStorageKey={RANDOMIZE_RATINGS_SKIP_KEY}
+            onConfirm={() => { randomizeDriverRatings(setEdits); setShowRandomizeConfirm(false); }}
+            onCancel={() => setShowRandomizeConfirm(false)}
+          />
+          {driver.is_prospect && (
+            <>
+              <div className="section-heading" style={{ fontSize: '1.1rem' }}>AFFILIATE TEAM</div>
+              <input type="text" defaultValue={driver.team} placeholder="Lower-series team (free text)"
+                style={{ width: '100%', marginBottom: '0.5rem' }}
+                onChange={(e) => setEdits((p) => ({ ...p, team: e.target.value }))} />
+              <div className="section-heading" style={{ fontSize: '1.1rem' }}>PROMOTE TO CUP</div>
+              <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.5rem' }}>
+                <select value={moveTeam} onChange={(e) => setMoveTeam(e.target.value)} style={{ flex: 1 }}>
+                  <option value="">Select team...</option>
+                  {teams.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+                </select>
+                <button className="cta secondary"
+                  onClick={() => { if (moveTeam) act(() => api.editorPromoteProspect(driver.name, moveTeam)); }}
+                  disabled={!moveTeam || busy}>
+                  PROMOTE
+                </button>
+              </div>
+            </>
+          )}
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>GENDER</div>
+          <select defaultValue={driver.gender || 'male'} style={{ width: '100%', marginBottom: '0.5rem' }}
+            onChange={(e) => setEdits((p) => ({ ...p, gender: e.target.value }))}>
+            <option value="male">Male</option>
+            <option value="female">Female</option>
+          </select>
+          <HomeField initialValue={driver.home} setEdits={setEdits} />
+          <SignatureCelebrationField initialValue={driver.signature_celebration} setEdits={setEdits} />
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>RATINGS</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.375rem', marginBottom: '0.5rem' }}>
+            {DRIVER_STATS.map(({ key, label, min, max }) => (
+              <label key={key} style={{ fontSize: '1.0rem' }}>
+                {label}: <input type="number" min={min} max={max} value={merged[key] ?? 70}
+                  style={{ width: '3.75rem' }}
+                  onChange={(e) => setEdits((p) => ({ ...p, [key]: e.target.value }))} />
+              </label>
+            ))}
+            <label style={{ fontSize: '1.0rem' }}>
+              {driver.is_prospect ? 'Development Yrs' : 'Contract Yrs'}: <input type="number" min={0} max={5} value={merged.contract_years ?? 1}
+                style={{ width: '3.75rem' }}
+                onChange={(e) => setEdits((p) => ({ ...p, contract_years: e.target.value }))} />
+            </label>
+            <label style={{ fontSize: '1.0rem' }}>
+              Age: <input type="number" min={16} max={60} value={merged.age ?? 25}
+                style={{ width: '3.75rem' }}
+                onChange={(e) => setEdits((p) => ({ ...p, age: e.target.value }))} />
+            </label>
+          </div>
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>FAMILY</div>
+          <div style={{ marginBottom: '0.5rem' }}>
+            <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.25rem' }}>
+              Parent(s): <input type="text" defaultValue={driver.father || ''} placeholder="Driver name, or blank for none"
+                style={{ width: '13.75rem' }}
+                onChange={(e) => setEdits((p) => ({ ...p, father: e.target.value }))} />
+            </label>
+            <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.25rem' }}>
+              Sibling(s): <input type="text" defaultValue={(driver.brothers || []).join(', ')} placeholder="Comma-separated driver names"
+                style={{ width: '20rem' }}
+                onChange={(e) => setEdits((p) => ({ ...p, brothers: e.target.value }))} />
+            </label>
+            {driver.sons && driver.sons.length > 0 && (
+              <p className="muted" style={{ fontSize: '0.9rem', margin: '4px 0 0' }}>
+                Sons: {driver.sons.join(', ')} <span style={{ fontStyle: 'italic' }}>(set via that driver's own Parent(s) field)</span>
+              </p>
+            )}
+          </div>
+          {driver.lower_series && (
+            <>
+              <div className="section-heading" style={{ fontSize: '1.1rem' }}>
+                {driver.lower_series.toUpperCase()} CAR NUMBER
+              </div>
+              <p className="muted" style={{ fontSize: '0.9rem', marginTop: 0 }}>
+                Leave blank to use their real-world number (if known) or an auto-assigned one.
+              </p>
+              <input type="text" inputMode="numeric" defaultValue={driver.lower_series_number ?? ''}
+                placeholder="e.g. 07" style={{ width: '6.25rem', marginBottom: '0.5rem' }}
+                onChange={(e) => setEdits((p) => ({ ...p, lower_series_number: e.target.value }))} />
+              <NumberColorPicker
+                carNumber={numberOr(merged.lower_series_number, numberOr(driver.lower_series_number, '45'))}
+                colors={merged.lower_series_number_colors || driver.lower_series_number_colors}
+                onChange={(preset) => setEdits((p) => ({ ...p, lower_series_number_colors: preset }))}
+              />
+            </>
+          )}
+          <div className="cta-row" style={{ marginBottom: '0.5rem' }}>
+            <button className="cta secondary" onClick={() => act(() => api.editorUpdateDriver(driver.name, edits))} disabled={busy}>SAVE CHANGES</button>
+          </div>
+          {driver.is_retired && (
+            <div className="cta-row">
+              <button className="cta secondary" onClick={() => act(() => api.editorUpdateDriver(driver.name, { unretire: true }))} disabled={busy}>
+                UNRETIRE
+              </button>
+            </div>
+          )}
+          {!driver.is_prospect && !driver.is_retired && (
+            <>
+              <div className="section-heading" style={{ fontSize: '1.1rem' }}>MOVE TO TEAM</div>
+              <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.5rem' }}>
+                <select value={moveTeam} onChange={(e) => setMoveTeam(e.target.value)} style={{ flex: 1 }}>
+                  <option value="">Select team...</option>
+                  {teams.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+                </select>
+                <button className="cta secondary" onClick={() => { if (moveTeam) act(() => api.editorMoveDriver(driver.name, moveTeam)); }} disabled={!moveTeam || busy}>MOVE</button>
+              </div>
+              <div className="cta-row">
+                <button className="cta secondary" onClick={() => act(() => api.editorUpdateDriver(driver.name, { make_free_agent: true }))} disabled={busy}>MAKE FREE AGENT</button>
+                {!driver.is_player && (
+                  <button className="cta danger" onClick={() => act(() => api.editorUpdateDriver(driver.name, { retire: true }))} disabled={busy}>RETIRE</button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DriverEditor() {
+  const { data: drivers, error, loading, refetch } = useApiData(() => api.editorDrivers(), []);
+  const { data: teams } = useApiData(() => api.editorTeams(), []);
+  const { data: nameLists } = useApiData(() => api.editorNameLists(), []);
+  const [search, setSearch] = useState('');
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  const filtered = (drivers || []).filter((d) =>
+    d.name.toLowerCase().includes(search.toLowerCase()) || d.team.toLowerCase().includes(search.toLowerCase())
+  );
+  return (
+    <div className="box">
+      <div className="box-title">DRIVER EDITOR</div>
+      <input type="text" placeholder="Search by name or team..." value={search}
+        onChange={(e) => setSearch(e.target.value)} style={{ width: '100%', marginBottom: '0.75rem' }} />
+      {filtered.map((d) => <DriverRow key={d.name} driver={d} teams={teams || []} nameLists={nameLists} onRefresh={refetch} />)}
+    </div>
+  );
+}
+
+/**
+ * The editable fields for a team (name/short name/rating/manufacturer plus
+ * per-seat number/charter/colors) -- shared between the standalone Editor
+ * page's TeamRow and TeamCardModal's inline edit panel so the two don't
+ * drift out of sync with each other.
+ */
+// A team's active cars (an inactive seat is just the placeholder for its
+// next car, with no driver).
+function activeSeats(team) {
+  return (team?.seats || []).filter((s) => s.active !== false);
+}
+
+// A car number as the backend stores it: "00"/"08" keep the leading zero,
+// anything else is its plain integer text.
+function numberKey(raw) {
+  const text = String(raw ?? '').trim();
+  if (/^0\d+$/.test(text)) return text;
+  const n = parseInt(text, 10);
+  return Number.isNaN(n) ? text : String(n);
+}
+
+/**
+ * Car numbers a pending team edit would duplicate, as { originalSeatNumber:
+ * message } -- another team's active car (or a number one is about to
+ * switch to), or another of this team's own cars. The backend runs the same
+ * check and refuses the save.
+ */
+export function carNumberConflicts(team, edits, allTeams) {
+  const changed = {};
+  (edits?.seat_updates || []).forEach((u) => {
+    if (u.new_number !== undefined && String(u.new_number).trim() !== '') changed[String(u.number)] = numberKey(u.new_number);
+  });
+  if (!Object.keys(changed).length) return {};
+  const owners = {};
+  (allTeams || []).forEach((t) => {
+    if (t.name === team.name || t.is_closed) return;
+    activeSeats(t).forEach((s) => { const k = numberKey(s.number); if (!(k in owners)) owners[k] = t.name; });
+    (t.reserved_numbers || []).forEach((n) => { const k = numberKey(n); if (!(k in owners)) owners[k] = t.name; });
+  });
+  const conflicts = {};
+  const finals = {};
+  activeSeats(team).forEach((s) => {
+    const current = String(s.number);
+    const final = changed[current] ?? numberKey(current);
+    if (final in finals) {
+      conflicts[current] = `#${final} is also on another of this team's cars.`;
+      conflicts[finals[final]] = conflicts[finals[final]] || `#${final} is also on another of this team's cars.`;
+    }
+    finals[final] = current;
+    if (current in changed && final !== numberKey(current) && final in owners) {
+      conflicts[current] = `#${final} is already used by ${owners[final]}.`;
+    }
+  });
+  return conflicts;
+}
+
+// The team's owners (as shown on its team card): name plus an optional
+// "since" year. A driver racing for the team who is added here becomes its
+// driver-owner, like ticking Owner on his car.
+function TeamOwnersEditor({ team, edits, setEdits }) {
+  const owners = edits.owners ?? (team.owners || []).map((o) => ({ name: o.name || '', since: o.since ?? '' }));
+  const setOwners = (next) => setEdits((p) => ({ ...p, owners: next }));
+  const update = (i, patch) => setOwners(owners.map((o, j) => (j === i ? { ...o, ...patch } : o)));
+  return (
+    <div style={{ marginBottom: '0.5rem' }}>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>OWNERS</div>
+      {owners.length === 0 && <p className="muted" style={{ margin: '0 0 0.375rem' }}>No owners listed.</p>}
+      {owners.map((o, i) => (
+        <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.375rem' }}>
+          <input type="text" value={o.name} placeholder="Owner name" style={{ flex: '1 1 12rem', minWidth: 0 }}
+            onChange={(e) => update(i, { name: e.target.value })} />
+          <label style={{ whiteSpace: 'nowrap' }}>Since:{' '}
+            <input type="text" inputMode="numeric" maxLength={4} value={o.since ?? ''} placeholder="—" style={{ width: '4.5rem' }}
+              onChange={(e) => update(i, { since: e.target.value.replace(/[^0-9]/g, '') })} /></label>
+          <button className="cta secondary" style={{ fontSize: '0.8rem', padding: '2px 8px' }}
+            onClick={() => setOwners(owners.filter((_, j) => j !== i))}>REMOVE</button>
+        </div>
+      ))}
+      <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '3px 10px' }}
+        onClick={() => setOwners([...owners, { name: '', since: '' }])}>ADD OWNER</button>
+    </div>
+  );
+}
+
+export function TeamEditFields({ team, edits, setEdits, charterSystemEnabled = true, onRemoveCar, allTeams }) {
+  const conflicts = carNumberConflicts(team, edits, allTeams);
+  return (
+    <div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.375rem', marginBottom: '0.5rem' }}>
+        <label style={{ fontSize: '1.0rem' }}>Team Name:<br />
+          <input type="text" defaultValue={team.name} style={{ width: '100%' }}
+            onChange={(e) => setEdits((p) => ({ ...p, new_name: e.target.value }))} /></label>
+        <label style={{ fontSize: '1.0rem' }}>Short Name:<br />
+          <input type="text" defaultValue={team.short_name} style={{ width: '100%' }}
+            onChange={(e) => setEdits((p) => ({ ...p, short_name: e.target.value }))} /></label>
+        <label style={{ fontSize: '1.0rem' }}>Car Rating:<br />
+          <input type="number" min={40} max={99} defaultValue={team.car_rating} style={{ width: '100%' }}
+            onChange={(e) => setEdits((p) => ({ ...p, car_rating: e.target.value }))} /></label>
+        <label style={{ fontSize: '1.0rem' }}>Manufacturer:<br />
+          <select defaultValue={team.manufacturer} style={{ width: '100%' }}
+            onChange={(e) => setEdits((p) => ({ ...p, manufacturer: e.target.value }))}>
+            {MANUFACTURERS.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select></label>
+      </div>
+      <TeamOwnersEditor team={team} edits={edits} setEdits={setEdits} />
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>SEATS</div>
+      {activeSeats(team).map((seat, i) => {
+        const seatEdit = (edits.seat_updates || []).find((u) => String(u.number) === String(seat.number));
+        const activeColors = seatEdit?.colors || seat.number_colors;
+        const updateSeat = (patch) => {
+          const updated = [...(edits.seat_updates || [])];
+          const idx = updated.findIndex((u) => String(u.number) === String(seat.number));
+          if (idx >= 0) updated[idx] = { ...updated[idx], ...patch };
+          else updated.push({ number: seat.number, ...patch });
+          setEdits((p) => ({ ...p, seat_updates: updated }));
+        };
+        return (
+          <div key={i} style={{ marginBottom: '0.625rem', paddingBottom: '0.5rem', borderBottom: '1px solid var(--panel-light)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '1.1rem', flexWrap: 'wrap' }}>
+              <NumberBadge number={seat.number} colors={activeColors} size="sm" />
+              <span style={{ flex: 1 }}>{seat.driver || '—'}</span>
+              <label>Car #: <input type="text" inputMode="numeric" pattern="[0-9]*" defaultValue={seat.number} style={{ width: '3.75rem' }}
+                onChange={(e) => updateSeat({ new_number: e.target.value.replace(/[^0-9]/g, '') })} /></label>
+              <label><input type="checkbox" defaultChecked={seat.charter}
+                onChange={(e) => updateSeat({ charter: e.target.checked })} /> {charterSystemEnabled ? 'Chartered' : 'Full-Time'}</label>
+              <label title={!seat.driver ? 'Empty seats cannot be marked as owner' : undefined}>
+                <input type="checkbox" defaultChecked={seat.driver_owner} disabled={!seat.driver}
+                  onChange={(e) => updateSeat({ driver_owner: e.target.checked })} /> Owner</label>
+              {onRemoveCar && (
+                <button className="cta danger" style={{ fontSize: '0.8rem', padding: '2px 8px' }}
+                  onClick={() => onRemoveCar(seat.number)}>
+                  REMOVE
+                </button>
+              )}
+            </div>
+            {conflicts[String(seat.number)] && (
+              <p style={{ color: 'var(--red)', margin: '0.25rem 0 0', fontSize: '0.9rem' }}>
+                {conflicts[String(seat.number)]} Pick a different number to save.
+              </p>
+            )}
+            <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginTop: '0.375rem', alignItems: 'center' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.3125rem', fontSize: '0.85rem' }}>
+                Background
+                <input type="color" value={activeColors?.bg || '#232845'}
+                  onChange={(e) => updateSeat({ colors: { ...activeColors, bg: e.target.value } })} />
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.3125rem', fontSize: '0.85rem' }}>
+                Number
+                <input type="color" value={activeColors?.text || '#ffffff'}
+                  onChange={(e) => updateSeat({ colors: { ...activeColors, text: e.target.value } })} />
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.3125rem', fontSize: '0.85rem' }}>
+                Outline
+                <input type="color" value={activeColors?.border || '#000000'}
+                  onChange={(e) => updateSeat({ colors: { ...activeColors, border: e.target.value } })} />
+              </label>
+              <NumberBadge number={seat.number} colors={activeColors} size="sm" />
+              {seatEdit?.colors && (
+                <button className="cta secondary" style={{ fontSize: '0.8rem', padding: '2px 8px' }}
+                  onClick={() => updateSeat({ colors: undefined })}>
+                  RESET
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      {'development_car_number' in team && (
+        <div style={{ marginTop: '0.25rem' }}>
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>DEVELOPMENT SERIES CAR</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <NumberBadge number={numberOr(edits.development_car_number, team.development_car_number)} size="sm" />
+            <label>Car #: <input key={team.development_car_number} type="text" inputMode="numeric" pattern="[0-9]*"
+              maxLength={2} defaultValue={team.development_car_number ?? ''} style={{ width: '3.75rem' }}
+              onChange={(e) => setEdits((p) => ({ ...p, development_car_number: e.target.value.replace(/[^0-9]/g, '') }))} /></label>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TeamRow({ team, charterSystemEnabled, onRefresh, allTeams }) {
+  const [expanded, setExpanded] = useState(false);
+  const [edits, setEdits] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [success, setSuccess] = useState(null);
+  const [confirmClose, setConfirmClose] = useState(false);
+
+  const save = async () => {
+    setBusy(true); setError(null); setSuccess(null);
+    try {
+      await api.editorUpdateTeam(team.name, edits);
+      // The owners list reloads from the saved team (Owner checkboxes can change it too).
+      setEdits(({ owners, ...rest }) => rest);
+      setSuccess('Saved.'); onRefresh();
+    }
+    catch (e) { setError(e?.detail || e?.message || 'Error'); }
+    finally { setBusy(false); }
+  };
+
+  const closeTeam = async () => {
+    setBusy(true); setError(null);
+    try { await api.editorCloseTeam(team.name); onRefresh(); }
+    catch (e) { setError(e?.detail || e?.message || 'Error'); setBusy(false); }
+  };
+
+  const reopenTeam = async () => {
+    setBusy(true); setError(null);
+    try { await api.editorReopenTeam(team.name); onRefresh(); }
+    catch (e) { setError(e?.detail || e?.message || 'Error'); setBusy(false); }
+  };
+
+  const addCar = async () => {
+    setBusy(true); setError(null); setSuccess(null);
+    try { await api.editorAddCar(team.name); onRefresh(); }
+    catch (e) { setError(e?.detail || e?.message || 'Error'); setBusy(false); }
+  };
+
+  const removeCar = async (seatNumber) => {
+    if (!window.confirm(`Remove car #${seatNumber} from ${team.name}? This can't be undone.`)) return;
+    setBusy(true); setError(null); setSuccess(null);
+    try { await api.editorRemoveCar(team.name, seatNumber); onRefresh(); }
+    catch (e) { setError(e?.detail || e?.message || 'Error'); setBusy(false); }
+  };
+
+  return (
+    <div style={{ borderBottom: '1px solid var(--panel-light)', paddingBottom: '0.5rem', marginBottom: '0.5rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }} onClick={() => setExpanded(!expanded)}>
+        <span style={{ flex: 1 }}>
+          <strong>{team.name}</strong> <span className="muted">"{team.short_name}" · {team.manufacturer} · Rating {team.car_rating}</span>
+          {team.is_closed && <span className="tag" style={{ marginLeft: '0.375rem' }}>CLOSED</span>}
+        </span>
+        <span className="nav-btn" style={{ padding: '2px 8px', fontSize: '1.2rem' }}>{expanded ? '▲' : '▼'}</span>
+      </div>
+      {expanded && (
+        <div style={{ marginTop: '0.625rem', padding: '0 8px' }}>
+          {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+          {success && <p style={{ color: 'var(--green)', margin: '4px 0' }}>{success}</p>}
+          {team.is_closed && (
+            <p className="muted" style={{ marginTop: 0 }}>
+              This team is closed{team.closed_reason ? ` (${team.closed_reason})` : ''}. It's still fully
+              editable, but adding a car requires reopening it first. If a leftover car is stuck on this
+              closed team, use REMOVE below to clean it up.
+            </p>
+          )}
+          <TeamEditFields team={team} edits={edits} setEdits={setEdits} charterSystemEnabled={charterSystemEnabled} onRemoveCar={removeCar} allTeams={allTeams} />
+          <div className="cta-row" style={{ marginBottom: '0.5rem' }}>
+            <button className="cta secondary" disabled={busy || team.is_closed || activeSeats(team).length >= (team.max_cars ?? 4)} onClick={addCar}>
+              ADD CAR
+            </button>
+          </div>
+          {!team.is_closed && activeSeats(team).length >= (team.max_cars ?? 4) && (
+            <p className="muted" style={{ fontSize: '0.85rem', marginTop: 0 }}>Teams are capped at {team.max_cars ?? 4} cars (Commissioner setting).</p>
+          )}
+          <div className="cta-row" style={{ marginBottom: '0.5rem' }}>
+            <button className="cta secondary" onClick={save} disabled={busy || Object.keys(carNumberConflicts(team, edits, allTeams)).length > 0}>SAVE CHANGES</button>
+          </div>
+          <div className="cta-row">
+            {team.is_closed ? (
+              <button className="cta secondary" disabled={busy} onClick={reopenTeam}>REOPEN TEAM</button>
+            ) : !confirmClose ? (
+              <button className="cta danger" disabled={busy} onClick={() => setConfirmClose(true)}>SHUT DOWN TEAM</button>
+            ) : (
+              <>
+                <button className="cta danger" disabled={busy} onClick={closeTeam}>CONFIRM SHUT DOWN</button>
+                <button className="cta secondary" disabled={busy} onClick={() => setConfirmClose(false)}>CANCEL</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CreateTeamForm({ onRefresh }) {
+  const [team, setTeam] = useState({ name: '', manufacturer: 'Chevrolet', car_rating: 75 });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const create = async () => {
+    setBusy(true); setError(null);
+    try {
+      await api.editorCreateTeam(team);
+      setTeam({ name: '', manufacturer: 'Chevrolet', car_rating: 75 });
+      await onRefresh();
+    } catch (e) {
+      setError(e?.detail || e?.message || 'Error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div style={{ marginTop: '0.5rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.375rem', marginBottom: '0.375rem' }}>
+        <label style={{ fontSize: '0.95rem' }}>Team Name:<br />
+          <input type="text" value={team.name} style={{ width: '100%' }}
+            onChange={(e) => setTeam((p) => ({ ...p, name: e.target.value }))} /></label>
+        <label style={{ fontSize: '0.95rem' }}>Manufacturer:<br />
+          <select value={team.manufacturer} style={{ width: '100%' }}
+            onChange={(e) => setTeam((p) => ({ ...p, manufacturer: e.target.value }))}>
+            {MANUFACTURERS.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select></label>
+        <label style={{ fontSize: '0.95rem' }}>Car Rating:<br />
+          <input type="number" min={40} max={99} value={team.car_rating} style={{ width: '100%' }}
+            onChange={(e) => setTeam((p) => ({ ...p, car_rating: parseInt(e.target.value, 10) || 75 }))} /></label>
+      </div>
+      {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+      <button className="cta secondary" disabled={busy || !team.name.trim()} onClick={create}>
+        {busy ? 'CREATING...' : 'CREATE TEAM'}
+      </button>
+    </div>
+  );
+}
+
+function TeamEditor() {
+  const { data: teams, error, loading, refetch } = useApiData(() => api.editorTeams(), []);
+  const { data: commissionerStatus } = useApiData(() => api.commissionerStatus(), []);
+  const [search, setSearch] = useState('');
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  const charterSystemEnabled = commissionerStatus?.charter_system_enabled !== false;
+  const filtered = (teams || []).filter((t) => t.name.toLowerCase().includes(search.toLowerCase()));
+  return (
+    <div className="box">
+      <div className="box-title">TEAM EDITOR</div>
+      <input type="text" placeholder="Search by team name..." value={search}
+        onChange={(e) => setSearch(e.target.value)} style={{ width: '100%', marginBottom: '0.75rem' }} />
+      {filtered.map((t) => <TeamRow key={t.name} team={t} charterSystemEnabled={charterSystemEnabled} onRefresh={refetch} allTeams={teams} />)}
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>START A NEW TEAM</div>
+      <CreateTeamForm onRefresh={refetch} />
+    </div>
+  );
+}
+
+const TRACK_TYPES = [
+  { key: 'superspeedway', label: 'Superspeedway' },
+  { key: 'intermediate', label: 'Intermediate' },
+  { key: 'short_track', label: 'Short Track' },
+  { key: 'road_course', label: 'Road Course' },
+  { key: 'dirt_track', label: 'Dirt Track' },
+];
+const TRACK_TYPE_LABEL = Object.fromEntries(TRACK_TYPES.map((t) => [t.key, t.label]));
+const errText = (err) => err?.detail || err?.message || 'Error';
+
+// ---------------------------------------------------------------------------
+// Schedule tab: one row per week.
+// ---------------------------------------------------------------------------
+
+// Checkbox columns after the series toggles: [key, header, tooltip].
+const WEEK_FLAG_COLUMNS = [
+  ['crown_jewel', 'Crown Jewel', 'A crown-jewel race (counts toward crown-jewel wins). Follows the race.'],
+  ['untouchable', 'Untouchable', 'Never replaced and never changes dates in the offseason. Follows the race.'],
+  ['protected', 'Protected', 'Always stays on the schedule, but can change dates in the offseason. Follows the race.'],
+  ['patriotic', 'Patriotic', 'Patriotic paint schemes this week. Stays with the date.'],
+  ['pink', 'Pink', 'Pink (breast cancer awareness) paint schemes this week. Stays with the date.'],
+  ['throwback', 'Throwback', 'Throwback paint schemes this week. Stays with the date.'],
+];
+const WEEK_FIELDS = ['race_name', 'national', 'truck', 'arca', ...WEEK_FLAG_COLUMNS.map(([k]) => k)];
+const MIN_SAME_TRACK_SPACING = 8;
+
+function weekPayload(w) {
+  return Object.fromEntries(WEEK_FIELDS.map((k) => [k, w[k]]));
+}
+
+function scheduleProblems(weeks, raceIndex, data) {
+  const errors = [];
+  const warnings = [];
+  const counts = {};
+  weeks.forEach((w, i) => {
+    if (counts[w.race_name] !== undefined) errors.push(`${w.race_name} is on the schedule twice (Races ${counts[w.race_name] + 1} and ${i + 1}).`);
+    counts[w.race_name] = i;
+  });
+  const last = weeks[weeks.length - 1];
+  if (last && !last.locked && raceIndex[last.race_name]?.type === 'superspeedway') {
+    errors.push(`${last.race_name} is at a superspeedway, which can't be the last race of the season.`);
+  }
+  const typeOf = (w) => raceIndex[w.race_name]?.type;
+  const dirt = weeks.filter((w) => typeOf(w) === 'dirt_track').length;
+  if (dirt > data.max_dirt_tracks) errors.push(`Only ${data.max_dirt_tracks} dirt track is allowed on the schedule.`);
+  const road = weeks.filter((w) => typeOf(w) === 'road_course').length;
+  if (road > data.max_road_courses) warnings.push(`${road} road courses -- the offseason normally keeps it to ${data.max_road_courses}.`);
+  const byTrack = {};
+  weeks.forEach((w, i) => { const t = raceIndex[w.race_name]?.track; (byTrack[t] = byTrack[t] || []).push(i); });
+  Object.entries(byTrack).forEach(([track, idx]) => {
+    for (let k = 1; k < idx.length; k++) {
+      if (idx[k] - idx[k - 1] < MIN_SAME_TRACK_SPACING) {
+        warnings.push(`${track} races in Races ${idx[k - 1] + 1} and ${idx[k] + 1} -- the offseason keeps the same track at least ${MIN_SAME_TRACK_SPACING} races apart.`);
+      }
+    }
+  });
+  if (weeks.length < 4) errors.push('A season needs at least 4 races.');
+  return { errors, warnings };
+}
+
+function ScheduleEditor() {
+  const { data, error, loading, refetch } = useApiData(() => api.editorSchedule(), []);
+  const [weeks, setWeeks] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+  const [saved, setSaved] = useState(false);
+  const [allstarPick, setAllstarPick] = useState(null);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+
+  const rows = weeks ?? data.weeks;
+  // All-Star Race: runs the weekend of Race `allstar`, before that race.
+  const allstarLow = data.allstar_bounds[0];
+  const allstarHigh = Math.max(allstarLow, Math.min(data.regular_season_races, rows.length));
+  const allstarMin = Math.max(allstarLow, (data.current_race ?? 0) + 1);
+  const allstar = Math.min(allstarPick ?? data.allstar_before_race, allstarHigh);
+  const allstarChanged = allstarPick !== null && allstarPick !== data.allstar_before_race;
+  const tracks = data.tracks;
+  const trackByName = Object.fromEntries(tracks.map((t) => [t.name, t]));
+  const raceIndex = {};
+  tracks.forEach((t) => t.races.forEach((r) => { raceIndex[r.race_name] = { ...r, track: t.name, type: t.type }; }));
+  const used = new Set(rows.map((w) => w.race_name));
+  const dirty = (weeks !== null && JSON.stringify(weeks.map(weekPayload)) !== JSON.stringify(data.weeks.map(weekPayload))) || allstarChanged;
+  const { errors, warnings } = scheduleProblems(rows, raceIndex, data);
+  const lockedCount = data.weeks.filter((w) => w.locked).length;
+
+  const update = (i, patch) => { setSaved(false); setWeeks(rows.map((w, j) => (j === i ? { ...w, ...patch } : w))); };
+  const pickTrack = (i, trackName) => {
+    const track = trackByName[trackName];
+    const free = track.races.find((r) => !used.has(r.race_name)) || track.races[0];
+    // ARCA never races on a street-course weekend.
+    update(i, { race_name: free.race_name, track: trackName, ...(track.street ? { arca: false } : {}) });
+  };
+  const move = (i, dir) => {
+    const j = i + dir;
+    if (j < lockedCount || j >= rows.length) return;
+    const next = [...rows];
+    // Paint-scheme weekends stay with the date; the race (and its own
+    // designations) moves.
+    const weekKeys = ['patriotic', 'pink', 'throwback'];
+    const a = { ...next[i] }; const b = { ...next[j] };
+    weekKeys.forEach((k) => { [a[k], b[k]] = [b[k], a[k]]; });
+    next[i] = b; next[j] = a;
+    setSaved(false); setWeeks(next);
+  };
+  const remove = (i) => { setSaved(false); setWeeks(rows.filter((_, j) => j !== i)); };
+  const addWeek = () => {
+    const race = Object.values(raceIndex).find((r) => !used.has(r.race_name) && r.type !== 'superspeedway' && r.type !== 'dirt_track');
+    if (!race) return;
+    setSaved(false);
+    setWeeks([...rows, {
+      index: rows.length, race_name: race.race_name, track: race.track, national: true, truck: true, arca: false,
+      crown_jewel: false, untouchable: false, protected: false, patriotic: false, pink: false, throwback: false, locked: false,
+    }]);
+  };
+  const save = async () => {
+    setBusy(true); setSaveError(null); setSaved(false);
+    try {
+      await api.editorSaveSchedule(rows.map(weekPayload), data.allstar_locked ? null : allstar);
+      setWeeks(null);
+      setAllstarPick(null);
+      await refetch();
+      setSaved(true);
+    } catch (err) {
+      setSaveError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const check = (i, key, extra = {}) => (
+    <td style={{ textAlign: 'center' }}>
+      <input type="checkbox" checked={!!rows[i][key]} aria-label={`${key} Race ${i + 1}`}
+        onChange={(e) => update(i, { [key]: e.target.checked })} {...extra} />
+    </td>
+  );
+
+  return (
+    <div className="box">
+      <div className="box-title">SCHEDULE EDITOR</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Pick each week's track (and race, for tracks with more than one), which series (National, Truck, ARCA) race that weekend, and its
+        designations. Races already run are locked except for their designations. Paint-scheme weekends stay with
+        the date when you move a race; crown jewel, untouchable and protected follow the race.
+      </p>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
+        <label htmlFor="allstar-week"><strong style={{ color: 'var(--gold)' }}>★ All-Star Race week:</strong></label>
+        <select id="allstar-week" value={allstar} disabled={data.allstar_locked}
+          onChange={(e) => { setSaved(false); setAllstarPick(parseInt(e.target.value, 10)); }}>
+          {Array.from({ length: allstarHigh - allstarLow + 1 }, (_, k) => allstarLow + k).map((n) => (
+            <option key={n} value={n} disabled={!data.allstar_locked && n < allstarMin}>
+              Before Race {n}{rows[n - 1] ? ` — ${rows[n - 1].race_name}` : ''}{n === 13 ? ' (default)' : ''}
+            </option>
+          ))}
+        </select>
+        <span className="muted" style={{ fontSize: '0.85rem' }}>
+          {data.allstar_locked
+            ? "This season's All-Star Race has already run (or its week has passed); it can move again next season."
+            : 'The non-points All-Star weekend (The Open, fan vote, All-Star Race) runs that week, before its points race. It stays on that week every season.'}
+        </span>
+      </div>
+      <div className="table-scroll">
+        <table className="schedule-editor-table">
+          <thead>
+            <tr>
+              <th>#</th><th>Track</th><th>Race</th>
+              <th title="National Series races this weekend">National</th>
+              <th title="Truck Series races this weekend">Truck</th>
+              <th title="ARCA Series races this weekend">ARCA</th>
+              {WEEK_FLAG_COLUMNS.map(([k, label, tip]) => <th key={k} title={tip}>{label}</th>)}
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((w, i) => {
+              const track = trackByName[w.track] || { races: [] };
+              const rowStyle = w.locked ? { opacity: 0.65 } : undefined;
+              return (
+                <React.Fragment key={`${i}-${w.race_name}`}>
+                  {i === allstar - 1 && (
+                    <tr><td colSpan={13} style={{ fontSize: '0.8rem', letterSpacing: '0.08em', paddingTop: '0.5rem', color: 'var(--gold)' }}>★ ALL-STAR RACE (NON-POINTS)</td></tr>
+                  )}
+                  {i === data.regular_season_races && (
+                    <tr><td colSpan={13} className="muted" style={{ fontSize: '0.8rem', letterSpacing: '0.08em', paddingTop: '0.5rem' }}>PLAYOFFS</td></tr>
+                  )}
+                  <tr style={rowStyle}>
+                    <td className="pos-num">{i + 1}</td>
+                    <td>
+                      <select value={w.track} disabled={w.locked} onChange={(e) => pickTrack(i, e.target.value)} style={{ maxWidth: '11rem' }}>
+                        {tracks.map((t) => {
+                          const full = t.name !== w.track && t.races.every((r) => used.has(r.race_name));
+                          return <option key={t.name} value={t.name}>{t.name}{t.street ? ' (street)' : ''}{full ? ' (on schedule)' : ''}</option>;
+                        })}
+                      </select>
+                      <div className="muted" style={{ fontSize: '0.75rem' }}>{TRACK_TYPE_LABEL[raceIndex[w.race_name]?.type] || ''}</div>
+                    </td>
+                    <td>
+                      {track.races.length > 1 && !w.locked ? (
+                        <select value={w.race_name} onChange={(e) => update(i, { race_name: e.target.value })} style={{ maxWidth: '13rem' }}>
+                          {track.races.map((r) => (
+                            <option key={r.race_name} value={r.race_name} disabled={r.race_name !== w.race_name && used.has(r.race_name)}>
+                              {r.race_name}{r.race_name !== w.race_name && used.has(r.race_name) ? ' (on schedule)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span>{w.race_name}</span>
+                      )}
+                      {w.locked && <div className="muted" style={{ fontSize: '0.75rem' }}>{w.completed ? 'Run' : 'This week'}</div>}
+                    </td>
+                    {check(i, 'national', { disabled: w.locked })}
+                    {check(i, 'truck', { disabled: w.locked })}
+                    {check(i, 'arca', { disabled: w.locked || !!track.street, title: track.street ? 'ARCA never races on street-course weekends' : undefined })}
+                    {check(i, 'crown_jewel')}
+                    {check(i, 'untouchable')}
+                    {check(i, 'protected', { disabled: !!w.untouchable, title: w.untouchable ? 'Untouchable races are already locked in place' : undefined })}
+                    {check(i, 'patriotic')}
+                    {check(i, 'pink')}
+                    {check(i, 'throwback')}
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {!w.locked && (
+                        <>
+                          <button className="cta secondary" style={{ padding: '1px 7px' }} disabled={i - 1 < lockedCount} onClick={() => move(i, -1)} aria-label={`Move Race ${i + 1} earlier`}>↑</button>{' '}
+                          <button className="cta secondary" style={{ padding: '1px 7px' }} disabled={i + 1 >= rows.length} onClick={() => move(i, 1)} aria-label={`Move Race ${i + 1} later`}>↓</button>{' '}
+                          <button className="cta danger" style={{ padding: '1px 7px', fontSize: '0.75rem' }} onClick={() => remove(i)}>REMOVE</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                </React.Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {errors.map((m) => <p key={m} style={{ color: 'var(--red)', margin: '4px 0' }}>{m}</p>)}
+      {warnings.map((m) => <p key={m} className="muted" style={{ margin: '4px 0' }}>⚠ {m}</p>)}
+      {saveError && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{saveError}</p>}
+      <div className="cta-row" style={{ marginTop: '0.625rem' }}>
+        <button className="cta" disabled={busy || !dirty || errors.length > 0} onClick={save}>{busy ? 'SAVING...' : 'SAVE SCHEDULE'}</button>
+        <button className="cta secondary" disabled={busy || !dirty} onClick={() => { setWeeks(null); setSaveError(null); }}>UNDO CHANGES</button>
+        <button className="cta secondary" disabled={busy || rows.length >= data.max_weeks} onClick={addWeek}>ADD WEEK</button>
+        {saved && !dirty && <span className="muted" style={{ alignSelf: 'center' }}>Saved.</span>}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tracks tab: every track in the game and the races held there.
+// ---------------------------------------------------------------------------
+
+function LowerSeriesFields({ label, value, onChange }) {
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 5.5rem', gap: '0.375rem' }}>
+      <label style={{ fontSize: '0.9rem' }}>{label} race:<br />
+        <input type="text" value={value?.race_name ?? ''} style={{ width: '100%' }}
+          onChange={(e) => onChange({ ...(value || {}), race_name: e.target.value })} /></label>
+      <label style={{ fontSize: '0.9rem' }}>Laps:<br />
+        <input type="number" min={1} max={1000} value={value?.laps ?? ''} style={{ width: '100%' }}
+          onChange={(e) => onChange({ ...(value || {}), laps: parseInt(e.target.value, 10) || '' })} /></label>
+    </div>
+  );
+}
+
+function CatalogRaceRow({ race, onSaved, street }) {
+  const [edits, setEdits] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const merged = { ...race, ...edits };
+  const save = async () => {
+    setBusy(true); setError(null);
+    try { onSaved(await api.editorUpdateRaceInfo(race.race_name, edits)); setEdits({}); }
+    catch (err) { setError(errText(err)); }
+    finally { setBusy(false); }
+  };
+  const remove = async () => {
+    setBusy(true); setError(null);
+    try { onSaved(await api.editorDeleteCatalogRace(race.race_name)); }
+    catch (err) { setError(errText(err)); setBusy(false); }
+  };
+  return (
+    <div style={{ padding: '0.5rem 0', borderTop: '1px solid var(--panel-light)' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 5.5rem', gap: '0.375rem', marginBottom: '0.375rem' }}>
+        <label style={{ fontSize: '0.9rem' }}>Cup race:<br />
+          <input type="text" value={merged.race_name} style={{ width: '100%' }}
+            onChange={(e) => setEdits((p) => ({ ...p, race_name: e.target.value }))} /></label>
+        <label style={{ fontSize: '0.9rem' }}>Laps:<br />
+          <input type="number" min={1} max={1000} value={merged.laps ?? ''} style={{ width: '100%' }}
+            onChange={(e) => setEdits((p) => ({ ...p, laps: parseInt(e.target.value, 10) || '' }))} /></label>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(15rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
+        <LowerSeriesFields label="National Series" value={merged.national} onChange={(v) => setEdits((p) => ({ ...p, national: v }))} />
+        <LowerSeriesFields label="Truck Series" value={merged.truck} onChange={(v) => setEdits((p) => ({ ...p, truck: v }))} />
+        {street ? (
+          <div className="muted" style={{ fontSize: '0.85rem', alignSelf: 'center' }}>ARCA Series: never races on street courses.</div>
+        ) : (
+          <LowerSeriesFields label="ARCA Series" value={merged.arca} onChange={(v) => setEdits((p) => ({ ...p, arca: v }))} />
+        )}
+      </div>
+      <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 0.375rem' }}>
+        {race.on_schedule.length ? `On this season's schedule: Race ${race.on_schedule.join(', ')}.` : 'Not on this season\'s schedule.'}
+        {race.crown_jewel ? ' Crown jewel.' : ''}
+      </p>
+      {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+      <div className="cta-row">
+        <button className="cta secondary" disabled={busy || Object.keys(edits).length === 0} onClick={save}>{busy ? 'SAVING...' : 'SAVE RACE'}</button>
+        {!confirmDelete ? (
+          <button className="cta danger" disabled={busy || race.on_schedule.length > 0} onClick={() => setConfirmDelete(true)}
+            title={race.on_schedule.length ? 'Take it off the schedule first (Schedule tab)' : undefined}>DELETE RACE</button>
+        ) : (
+          <>
+            <button className="cta danger" disabled={busy} onClick={remove}>CONFIRM DELETE</button>
+            <button className="cta secondary" disabled={busy} onClick={() => setConfirmDelete(false)}>CANCEL</button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AddRaceForm({ track, isNewTrack, onSaved }) {
+  const blank = { track: '', type: 'intermediate', track_length: 1.5, street: false, race_name: '', laps: 300 };
+  const [form, setForm] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const set = (patch) => setForm((p) => ({ ...p, ...patch }));
+  const trackName = isNewTrack ? form.track : track.name;
+  const add = async () => {
+    setBusy(true); setError(null);
+    try {
+      onSaved(await api.editorAddCatalogRace(trackName, {
+        race_name: form.race_name, laps: form.laps, type: form.type, track_length: form.track_length, street: form.street,
+      }));
+      setForm(blank);
+    } catch (err) { setError(errText(err)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div style={{ marginTop: '0.5rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(10rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
+        {isNewTrack && (
+          <>
+            <label style={{ fontSize: '0.9rem' }}>Track name:<br />
+              <input type="text" value={form.track} style={{ width: '100%' }} onChange={(e) => set({ track: e.target.value })} /></label>
+            <label style={{ fontSize: '0.9rem' }}>Type:<br />
+              <select value={form.type} style={{ width: '100%' }} onChange={(e) => set({ type: e.target.value, street: e.target.value === 'road_course' && form.street })}>
+                {TRACK_TYPES.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+              </select></label>
+            <label style={{ fontSize: '0.9rem' }}>Length (mi):<br />
+              <input type="number" step="0.001" min={0.1} max={5} value={form.track_length} style={{ width: '100%' }}
+                onChange={(e) => set({ track_length: parseFloat(e.target.value) || '' })} /></label>
+          </>
+        )}
+        <label style={{ fontSize: '0.9rem' }}>{isNewTrack ? 'First Cup race:' : 'Cup race name:'}<br />
+          <input type="text" value={form.race_name} style={{ width: '100%' }} onChange={(e) => set({ race_name: e.target.value })} /></label>
+        <label style={{ fontSize: '0.9rem' }}>Laps:<br />
+          <input type="number" min={1} max={1000} value={form.laps} style={{ width: '100%' }}
+            onChange={(e) => set({ laps: parseInt(e.target.value, 10) || '' })} /></label>
+      </div>
+      {isNewTrack && form.type === 'road_course' && (
+        <label style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.375rem' }}>
+          <input type="checkbox" checked={form.street} onChange={(e) => set({ street: e.target.checked })} />
+          Street course (rotates through the schedule's street-race week)
+        </label>
+      )}
+      <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 0.375rem' }}>
+        National, Truck and ARCA Series races for it are named automatically; edit them after adding.
+      </p>
+      {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+      <button className="cta secondary" disabled={busy || !trackName.trim() || !form.race_name.trim()} onClick={add}>
+        {busy ? 'ADDING...' : isNewTrack ? 'ADD TRACK' : 'ADD RACE'}
+      </button>
+    </div>
+  );
+}
+
+function TrackCard({ track, onSaved }) {
+  const [open, setOpen] = useState(false);
+  const [edits, setEdits] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const merged = { ...track, ...edits };
+  const save = async () => {
+    setBusy(true); setError(null);
+    try { onSaved(await api.editorUpdateTrackInfo(track.name, edits)); setEdits({}); }
+    catch (err) { setError(errText(err)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div style={{ borderBottom: '1px solid var(--panel-light)', padding: '0.5rem 0' }}>
+      <div className="clickable-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}
+        onClick={() => setOpen((o) => !o)}>
+        <div>
+          <strong>{track.name}</strong>{' '}
+          <span className="muted">
+            {TRACK_TYPE_LABEL[track.type] || track.type}{track.street ? ' (street)' : ''} · {track.track_length} mi ·{' '}
+            {track.road_course?.has_road_course ? `road course ${track.road_course.road_course_length} mi · ` : ''}
+            {track.races.length} race{track.races.length === 1 ? '' : 's'}
+            {track.on_schedule.length ? ` · Race ${track.on_schedule.join(', ')}` : ''}
+          </span>
+        </div>
+        <button className="cta secondary" style={{ padding: '1px 8px' }} aria-label={open ? 'Collapse' : 'Expand'}>{open ? '▲' : '▼'}</button>
+      </div>
+      {open && (
+        <div style={{ padding: '0.5rem 0.5rem 0' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(10rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
+            <label style={{ fontSize: '0.9rem' }}>Track name:<br />
+              <input type="text" value={merged.name} style={{ width: '100%' }} onChange={(e) => setEdits((p) => ({ ...p, name: e.target.value }))} /></label>
+            <label style={{ fontSize: '0.9rem' }}>Type:<br />
+              <select value={merged.type} style={{ width: '100%' }}
+                onChange={(e) => setEdits((p) => ({ ...p, type: e.target.value, ...(e.target.value !== 'road_course' && merged.street ? { street: false } : {}) }))}>
+                {TRACK_TYPES.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+              </select></label>
+            <label style={{ fontSize: '0.9rem' }}>Length (mi):<br />
+              <input type="number" step="0.001" min={0.1} max={5} value={merged.track_length ?? ''} style={{ width: '100%' }}
+                onChange={(e) => setEdits((p) => ({ ...p, track_length: parseFloat(e.target.value) || '' }))} /></label>
+          </div>
+          {merged.type === 'road_course' && (
+            <label style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.375rem' }}>
+              <input type="checkbox" checked={!!merged.street} onChange={(e) => setEdits((p) => ({ ...p, street: e.target.checked }))} />
+              Street course (rotates through the schedule's street-race week)
+            </label>
+          )}
+          {merged.type === 'road_course' && track.type === 'road_course' && (
+            <label style={{ fontSize: '0.9rem', display: 'block', marginBottom: '0.375rem', maxWidth: '22rem' }}>EV Series race:<br />
+              <input type="text" value={edits.ev_race_name ?? track.ev_race_name ?? ''} style={{ width: '100%' }}
+                onChange={(e) => setEdits((p) => ({ ...p, ev_race_name: e.target.value }))} /></label>
+          )}
+          {merged.type === 'short_track' && track.type === 'short_track' && (
+            <label style={{ fontSize: '0.9rem', display: 'block', marginBottom: '0.375rem', maxWidth: '22rem' }}>Junior Series race:<br />
+              <input type="text" value={edits.junior_race_name ?? track.junior_race_name ?? ''} style={{ width: '100%' }}
+                onChange={(e) => setEdits((p) => ({ ...p, junior_race_name: e.target.value }))} /></label>
+          )}
+          {merged.type !== 'road_course' && track.road_course && (() => {
+            // Ovals: an infield road course (the EV Series races it there).
+            const rc = {
+              has_road_course: edits.has_road_course ?? track.road_course.has_road_course,
+              road_course_length: edits.road_course_length ?? track.road_course.road_course_length ?? '',
+              ev_race_name: edits.ev_race_name ?? track.road_course.ev_race_name ?? '',
+            };
+            return (
+              <div style={{ marginBottom: '0.375rem' }}>
+                <label style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.375rem' }}>
+                  <input type="checkbox" checked={!!rc.has_road_course}
+                    onChange={(e) => setEdits((p) => ({ ...p, has_road_course: e.target.checked }))} />
+                  Has road course (the EV Series races it on this track's Cup weekends)
+                </label>
+                {rc.has_road_course && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(10rem, 1fr))', gap: '0.375rem' }}>
+                    <label style={{ fontSize: '0.9rem' }}>Road course length (mi):<br />
+                      <input type="number" step="0.001" min={0.5} max={5} value={rc.road_course_length} style={{ width: '100%' }}
+                        onChange={(e) => setEdits((p) => ({ ...p, road_course_length: parseFloat(e.target.value) || '' }))} /></label>
+                    <label style={{ fontSize: '0.9rem' }}>EV Series race:<br />
+                      <input type="text" value={rc.ev_race_name} style={{ width: '100%' }}
+                        onChange={(e) => setEdits((p) => ({ ...p, ev_race_name: e.target.value }))} /></label>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+          {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+          <div className="cta-row" style={{ marginBottom: '0.5rem' }}>
+            <button className="cta" disabled={busy || Object.keys(edits).length === 0} onClick={save}>{busy ? 'SAVING...' : 'SAVE TRACK'}</button>
+          </div>
+          <div className="section-heading" style={{ fontSize: '1rem' }}>RACES AT {track.name.toUpperCase()}</div>
+          {track.races.map((r) => <CatalogRaceRow key={r.race_name} race={r} street={!!track.street} onSaved={onSaved} />)}
+          <div className="section-heading" style={{ fontSize: '1rem', marginTop: '0.5rem' }}>ADD A RACE HERE</div>
+          <AddRaceForm track={track} onSaved={onSaved} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TracksEditor() {
+  const { data, error, loading, refetch } = useApiData(() => api.editorTrackCatalog(), []);
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [fresh, setFresh] = useState(null);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  const catalog = fresh || data;
+  const q = search.trim().toLowerCase();
+  const tracks = catalog.tracks.filter((t) =>
+    (!typeFilter || t.type === typeFilter)
+    && (!q || t.name.toLowerCase().includes(q) || t.races.some((r) => r.race_name.toLowerCase().includes(q))));
+  return (
+    <div className="box">
+      <div className="box-title">TRACKS EDITOR</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Every track in the game and the races held there. Track details apply to all of its races; put races on the
+        calendar in the Schedule tab.
+      </p>
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+        <input type="text" placeholder="Search tracks or races..." value={search} onChange={(e) => setSearch(e.target.value)} style={{ flex: '1 1 14rem' }} />
+        <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+          <option value="">All types</option>
+          {TRACK_TYPES.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </div>
+      {tracks.length === 0 && <p className="muted">No tracks match.</p>}
+      {tracks.map((t) => <TrackCard key={t.name} track={t} onSaved={setFresh} />)}
+      <div className="section-heading" style={{ fontSize: '1.1rem', marginTop: '0.75rem' }}>ADD A NEW TRACK</div>
+      <AddRaceForm isNewTrack onSaved={setFresh} />
+    </div>
+  );
+}
+
+function SillySeasonEditor() {
+  const { data: driversData, refetch: refetchDrivers } = useApiData(() => api.editorDrivers(), []);
+  const { data: teamsData } = useApiData(() => api.editorTeams(), []);
+  const { data: ssData } = useApiData(() => api.editorSillySeason(), []);
+  const { data: faData, refetch: refetchFAs } = useApiData(() => api.editorFreeAgents(), []);
+  const [selectedDriver, setSelectedDriver] = useState('');
+  const [targetTeam, setTargetTeam] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+
+  if (!ssData?.editable) {
+    return (
+      <div className="box">
+        <div className="box-title">SILLY SEASON EDITOR</div>
+        <p className="muted">Only available after silly season but before the Daytona 500.</p>
+      </div>
+    );
+  }
+
+  const allDrivers = (driversData || []).map((d) => d.name);
+  const allFAs = faData || [];
+
+  const move = async () => {
+    if (!selectedDriver || !targetTeam) return;
+    setBusy(true); setMessage(null);
+    try {
+      await api.editorMoveDriver(selectedDriver, targetTeam);
+      setMessage('Moved ' + selectedDriver + ' to ' + targetTeam + '.');
+      refetchDrivers(); refetchFAs();
+    } catch (e) { setMessage(e?.detail || 'Error'); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div>
+      <div className="box">
+        <div className="box-title">SILLY SEASON EDITOR</div>
+        <p className="muted">Move drivers between teams or to free agency before the season begins.</p>
+        {message && <p style={{ color: 'var(--green)' }}>{message}</p>}
+        <div className="section-heading">MOVE DRIVER</div>
+        <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+          <select value={selectedDriver} onChange={(e) => setSelectedDriver(e.target.value)} style={{ flex: 1, minWidth: '11.25rem' }}>
+            <option value="">Select driver...</option>
+            {[...allDrivers, ...allFAs].sort().map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+          <select value={targetTeam} onChange={(e) => setTargetTeam(e.target.value)} style={{ flex: 1, minWidth: '11.25rem' }}>
+            <option value="">Select team...</option>
+            {(teamsData || []).map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+          </select>
+          <button className="cta secondary" onClick={move} disabled={!selectedDriver || !targetTeam || busy}>MOVE</button>
+        </div>
+      </div>
+      <div className="box">
+        <div className="box-title">CURRENT ROSTERS</div>
+        <div className="table-scroll">
+          <table>
+            <thead><tr><th>Team</th><th>#</th><th>Driver</th><th>Charter</th></tr></thead>
+            <tbody>
+              {(teamsData || []).flatMap((t) =>
+                activeSeats(t).map((s, i) => (
+                  <tr key={t.name + '-' + i}>
+                    {i === 0 && <td rowSpan={activeSeats(t).length}>{t.name}</td>}
+                    <td>#{s.number}</td>
+                    <td>{s.driver || <span className="muted">—</span>}</td>
+                    <td>{s.charter ? '✓' : ''}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {allFAs.length > 0 && (
+        <div className="box">
+          <div className="box-title">FREE AGENTS ({allFAs.length})</div>
+          <ul className="list-clean">{allFAs.map((n) => <li key={n}>{n}</li>)}</ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function EditorPage() {
+  const [tab, setTab] = useState('Drivers');
+  return (
+    <div>
+      <div className="nav-row">
+        {TABS.map((t) => (
+          <button key={t} className={'nav-btn' + (tab === t ? ' active' : '')} onClick={() => setTab(t)}>{t}</button>
+        ))}
+      </div>
+      {tab === 'Drivers' && <DriverEditor />}
+      {tab === 'Teams' && <TeamEditor />}
+      {tab === 'Schedule' && <ScheduleEditor />}
+      {tab === 'Tracks' && <TracksEditor />}
+      {tab === 'Silly Season' && <SillySeasonEditor />}
+      {tab === 'Throwback Lab' && <ThrowbackLab />}
+    </div>
+  );
+}

@@ -1,0 +1,9 @@
+# Things that are made when the game is built or played -- not part of
+# the game's files on GitHub.
+node_modules/
+frontend/dist/
+frontend/.pyodide-cache/
+__pycache__/
+*.pyc
+backend/nmanager_saves.db
+.DS_Store

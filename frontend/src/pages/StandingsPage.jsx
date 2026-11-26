@@ -1,0 +1,643 @@
+import React, { useState } from 'react';
+import { api } from '../api/client';
+import { useApiData, useSeriesInfo } from '../api/useApiData';
+import { Loading, ErrorBox, EmptyState } from '../components/Common';
+import { DriverNameLink } from '../components/DriverCardModal';
+import { TeamNameLink } from '../components/TeamCardModal';
+import { useNameCardModals } from '../components/useNameCardModals';
+import NumberBadge from '../components/NumberBadge';
+
+// ---------------------------------------------------------------------------
+// Tables. Each takes its data as a prop, so the live Standings page and a
+// past season's standings (History -> Series History) render identically.
+// ---------------------------------------------------------------------------
+
+function formatAvg(value) {
+  return typeof value === 'number' ? value.toFixed(1) : (value ?? '--');
+}
+
+// The "Results" / "Statistics" toggle: Results swaps each row's season
+// stats for its finish in every race. The choice carries across tabs (and
+// past seasons) until the page is reloaded.
+let standingsViewChoice = 'stats';
+function useStandingsView(grid) {
+  const [view, setView] = useState(standingsViewChoice);
+  const change = (next) => { standingsViewChoice = next; setView(next); };
+  return [grid ? view : 'stats', change];
+}
+
+function StandingsViewToggle({ grid, view, onChange }) {
+  if (!grid) return null;
+  return (
+    <div className="year-sort-row">
+      <button
+        className="year-sort-btn"
+        onClick={() => onChange(view === 'results' ? 'stats' : 'results')}
+        title={view === 'results' ? 'Show season statistics' : 'Show each finish, race by race'}
+      >
+        {view === 'results' ? 'Statistics' : 'Results'}
+      </button>
+    </div>
+  );
+}
+
+function RaceGridHeaders({ grid }) {
+  return grid.races.map((race) => (
+    <th key={race.race_number} className="finish-grid-cell" title={race.race_name}>R{race.race_number}</th>
+  ));
+}
+
+function FinishCell({ cell, race }) {
+  if (cell == null) {
+    return <td className="finish-grid-cell muted" title={race.completed ? `${race.race_name}: did not race` : race.race_name}>{race.completed ? '–' : ''}</td>;
+  }
+  if (cell === 'DNQ') {
+    return <td className="finish-grid-cell finish-dnq" title={`${race.race_name}: did not qualify`}>DNQ</td>;
+  }
+  const pos = typeof cell === 'object' ? cell.p : cell;
+  const flag = typeof cell === 'object' ? cell.f : null;
+  const cls = flag === 'dq' ? 'finish-dq' : flag === 'dnf' ? 'finish-dnf' : pos === 1 ? 'finish-win' : pos <= 5 ? 'finish-top5' : pos <= 10 ? 'finish-top10' : '';
+  const note = flag === 'dq' ? ' (disqualified)' : flag === 'dnf' ? ' (DNF)' : '';
+  return <td className={`finish-grid-cell ${cls}`} title={`${race.race_name}: P${pos}${note}`}>{pos}</td>;
+}
+
+function RaceGridCells({ grid, rowKey }) {
+  const cells = grid.finishes[rowKey] || [];
+  return grid.races.map((race, i) => <FinishCell key={race.race_number} cell={cells[i]} race={race} />);
+}
+
+function FinishLegend() {
+  return (
+    <p className="muted finish-legend">
+      <span className="finish-win">Win</span> · <span className="finish-top5">Top 5</span> · <span className="finish-top10">Top 10</span> · <span className="finish-dnf">DNF</span> · <span className="finish-dq">DQ</span> · – did not race
+    </p>
+  );
+}
+
+export function ChaseStatsTables({ data, openDriver, openTeam }) {
+  return (
+    <div>
+      <div className="box-title">CHASE STATS</div>
+      <div className="section-heading">CHASE DRIVER STATS</div>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Pos</th><th>#</th><th>Driver</th><th>Team</th>
+              <th>Total Pts</th><th>Chase Pts</th><th>Chase Avg.</th>
+              <th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{data.stages_enabled !== false && <th>Stages</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {data.drivers.map((row, i) => (
+              <tr key={row.driver} className={row.eliminated ? 'chase-eliminated-row' : ''}>
+                <td className="pos-num">{i + 1}</td>
+                <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
+                <td>
+                  <DriverNameLink name={row.driver} onOpen={openDriver} />
+                  {row.chase_label && (
+                    <span
+                      className={`tag chase-seed chase${row.eliminated ? '-eliminated' : ''}`}
+                      style={{ marginLeft: '0.375rem' }}
+                      title="Chase seed"
+                    >
+                      {row.chase_label}
+                    </span>
+                  )}
+                </td>
+                <td><TeamNameLink name={row.team} onOpen={openTeam} /></td>
+                <td>{row.total_points}</td>
+                <td>{row.chase_points}</td>
+                <td>{row.chase_avg_finish ?? '--'}</td>
+                <td>{row.starts}</td>
+                <td>{row.wins}</td>
+                <td>{row.top5}</td>
+                <td>{row.top10}</td>
+                {data.stages_enabled !== false && <td>{row.stage_wins}</td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="section-heading" style={{ marginTop: '1rem' }}>CHASE RACE-BY-RACE FINISHES</div>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Driver</th>
+              {data.races.map((race) => (
+                <th key={race.race_index} title={race.race_name}>R{race.race_number}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {data.drivers.map((row) => (
+              <tr key={row.driver} className={row.eliminated ? 'chase-eliminated-row' : ''}>
+                <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
+                {row.finishes.map((finish, i) => (
+                  <td key={i} className="pos-num">{finish ?? '-'}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export function CupStandingsTable({ data, openDriver, openTeam, past = false }) {
+  const showChaseAvg = data.chase_active && !past;
+  const grid = data.race_grid;
+  const [view, setView] = useStandingsView(grid);
+  const results = view === 'results';
+  return (
+    <div>
+      <div className="box-title">{data.chase_active && !past ? 'STANDINGS — THE CHASE' : 'STANDINGS'}</div>
+      <StandingsViewToggle grid={grid} view={view} onChange={setView} />
+      {!past && !data.chase_active && data.regular_season_races_left > 0 && (
+        <p className="muted">
+          Top 16 in points qualify for the Chase. Regular-season races left: {data.regular_season_races_left}.
+        </p>
+      )}
+      <div className="table-scroll">
+        <table className={results ? 'finish-grid-table' : undefined}>
+          <thead>
+            <tr>
+              <th>Pos</th><th>#</th><th>Driver</th>{!results && <th>Team</th>}
+              <th>Pts</th>
+              {results ? <RaceGridHeaders grid={grid} /> : (<>
+                <th>Avg Fin</th>{showChaseAvg && <th>Chase Avg.</th>}<th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{data.stages_enabled !== false && <th>Stages</th>}<th>Poles</th>
+              </>)}
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row) => {
+              // Live rows carry chase_label; a past season's rows carry
+              // made_chase + regular_season_position (= Chase seed).
+              const seedLabel = past
+                ? (row.made_chase ? String(row.regular_season_position ?? '') : '')
+                : (row.chase_label || '').trim();
+              return (
+                <tr key={row.driver} className={row.position === 1 ? 'lead-row' : ''}>
+                  <td className="pos-num">{row.position}</td>
+                  <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
+                  <td>
+                    <DriverNameLink name={row.driver} onOpen={openDriver} />
+                    {row.rookie && <span className="tag" style={{ marginLeft: '0.3125rem' }}>R</span>}
+                    {seedLabel && (
+                      <span
+                        className={`tag chase-seed chase${row.chase_eliminated ? '-eliminated' : ''}`}
+                        style={{ marginLeft: '0.375rem' }}
+                        title="Chase seed"
+                      >
+                        {seedLabel}
+                      </span>
+                    )}
+                  </td>
+                  {!results && <td><TeamNameLink name={row.team} onOpen={openTeam} /></td>}
+                  <td>{row.points}</td>
+                  {results ? <RaceGridCells grid={grid} rowKey={row.driver} /> : (<>
+                  <td>{formatAvg(row.avg_finish)}</td>
+                  {showChaseAvg && <td>{row.chase_avg_finish ?? '--'}</td>}
+                  <td>{row.starts}</td>
+                  <td>{row.wins}</td>
+                  <td>{row.top5}</td>
+                  <td>{row.top10}</td>
+                  {data.stages_enabled !== false && <td>{row.stage_wins ?? 0}</td>}
+                  <td>{row.poles ?? 0}</td>
+                  </>)}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {results && <FinishLegend />}
+    </div>
+  );
+}
+
+export function NonChaseStandingsTable({ data, openDriver, openTeam, past = false }) {
+  const grid = data.race_grid;
+  const [view, setView] = useStandingsView(grid);
+  const results = view === 'results';
+  return (
+    <div>
+      <div className="box-title">STANDINGS — NO CHASE FORMAT</div>
+      <StandingsViewToggle grid={grid} view={view} onChange={setView} />
+      <div className="table-scroll">
+        <table className={results ? 'finish-grid-table' : undefined}>
+          <thead>
+            <tr>
+              <th>Pos</th><th>#</th><th>Driver</th>{!results && <th>Team</th>}
+              <th>Pts</th>
+              {results ? <RaceGridHeaders grid={grid} /> : (<>
+                <th>Avg Fin</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{data.stages_enabled !== false && <th>Stages</th>}<th>Poles</th>
+              </>)}
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row) => (
+              <tr key={row.driver} className={row.position === 1 ? 'lead-row' : ''}>
+                <td className="pos-num">{row.position}</td>
+                <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
+                <td>
+                  <DriverNameLink name={row.driver} onOpen={openDriver} />
+                  {row.rookie && <span className="tag" style={{ marginLeft: '0.3125rem' }}>R</span>}
+                </td>
+                {!results && <td><TeamNameLink name={row.team} onOpen={openTeam} /></td>}
+                <td>{row.points}</td>
+                {results ? <RaceGridCells grid={grid} rowKey={row.driver} /> : (<>
+                <td>{formatAvg(row.avg_finish)}</td>
+                <td>{row.starts}</td>
+                <td>{row.wins}</td>
+                <td>{row.top5}</td>
+                <td>{row.top10}</td>
+                {data.stages_enabled !== false && <td>{row.stage_wins ?? 0}</td>}
+                <td>{row.poles ?? 0}</td>
+                </>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {results && <FinishLegend />}
+    </div>
+  );
+}
+
+export function OwnerStandingsTable({ data, openDriver, openTeam, past = false }) {
+  const showStages = data.stages_enabled !== false;
+  const chaseName = data.chase_format === 'playoffs' ? 'Playoffs' : 'Chase';
+  const grid = data.race_grid;
+  const [view, setView] = useStandingsView(grid);
+  const results = view === 'results';
+  return (
+    <div>
+      <div className="box-title">{data.chase_active && !past ? `OWNER STANDINGS — THE ${chaseName.toUpperCase()}` : 'OWNER STANDINGS'}</div>
+      <StandingsViewToggle grid={grid} view={view} onChange={setView} />
+      {!past && !data.chase_active && data.chase_enabled && data.regular_season_races_left > 0 && (
+        <p className="muted">
+          Top {data.chase_field_size} in owner points qualify for the {chaseName}. Regular-season races left: {data.regular_season_races_left}.
+        </p>
+      )}
+      <div className="table-scroll">
+        <table className={results ? 'finish-grid-table' : undefined}>
+          <thead>
+            <tr>
+              <th>Pos</th><th>#</th><th>Team</th>{!results && <th>Driver(s)</th>}
+              <th>Pts</th>
+              {results ? <RaceGridHeaders grid={grid} /> : (<>
+                <th>Avg Fin</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}
+              </>)}
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row) => (
+              <tr key={`${row.number}`} className={row.position === 1 ? 'lead-row' : ''}>
+                <td className="pos-num">{row.position}</td>
+                <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.drivers[0]?.driver} size="sm" /></td>
+                <td>
+                  <TeamNameLink name={row.team} onOpen={openTeam} />
+                  {row.chase_seed && (
+                    <span
+                      className={`tag chase-seed chase${row.chase_eliminated ? '-eliminated' : ''}`}
+                      style={{ marginLeft: '0.375rem' }}
+                      title={`${chaseName} seed`}
+                    >
+                      {row.chase_seed}
+                    </span>
+                  )}
+                </td>
+                {!results && <td>
+                  {row.drivers.map((d, i) => (
+                    <span key={d.driver}>
+                      {i > 0 && ', '}
+                      <DriverNameLink name={d.driver} onOpen={openDriver} />
+                      {row.drivers.length > 1 && <span className="muted"> ({d.starts})</span>}
+                    </span>
+                  ))}
+                </td>}
+                <td>{row.points}</td>
+                {results ? <RaceGridCells grid={grid} rowKey={String(row.number)} /> : (<>
+                <td>{formatAvg(row.avg_finish)}</td>
+                <td>{row.starts}</td>
+                <td>{row.wins}</td>
+                <td>{row.top5}</td>
+                <td>{row.top10}</td>
+                {showStages && <td>{row.stage_wins}</td>}
+                </>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {results && <FinishLegend />}
+    </div>
+  );
+}
+
+export function ManufacturerStandingsTable({ rows, openManufacturer }) {
+  return (
+    <div>
+      <div className="box-title">MANUFACTURER STANDINGS</div>
+      <div className="table-scroll">
+      <table>
+        <thead><tr><th>Pos</th><th>Manufacturer</th><th>Wins</th><th>Points</th></tr></thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.manufacturer} className={row.position === 1 ? 'lead-row' : ''}>
+              <td className="pos-num">{row.position}</td>
+              <td>
+                <button className="driver-name-link" onClick={() => openManufacturer(row.manufacturer)}>
+                  {row.manufacturer}
+                </button>
+              </td>
+              <td>{row.wins}</td>
+              <td>{row.points}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      </div>
+    </div>
+  );
+}
+
+export function ROTYTable({ rows, openDriver, openTeam }) {
+  return (
+    <div>
+      <div className="box-title">ROOKIE OF THE YEAR STANDINGS</div>
+      <div className="table-scroll">
+      <table>
+        <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th><th>Pts</th><th>Wins</th><th>T5</th><th>T10</th></tr></thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.driver} className={row.position === 1 ? 'lead-row' : ''}>
+              <td className="pos-num">{row.position}</td>
+              <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
+              <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
+              <td><TeamNameLink name={row.team} onOpen={openTeam} /></td>
+              <td>{row.points}</td>
+              <td>{row.wins}</td>
+              <td>{row.top5}</td>
+              <td>{row.top10}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      </div>
+    </div>
+  );
+}
+
+export function LowerSeriesStandingsTable({ data, openDriver, past = false, noStages = false }) {
+  const rows = data?.rows || [];
+  // Same rule as the Cup standings: shown whenever stages are on (and for
+  // any season where someone actually won a stage). ARCA races have no
+  // stages, so it never shows them.
+  const showStages = !noStages && (data?.stages_enabled !== false || rows.some((row) => row.stage_wins > 0));
+  const showChaseAvg = data?.chase_active && !past;
+  const grid = data?.race_grid;
+  const [view, setView] = useStandingsView(grid);
+  const results = view === 'results';
+  return (
+    <div>
+      <StandingsViewToggle grid={grid} view={view} onChange={setView} />
+      {!past && data.chase_enabled && !data.chase_active && data.regular_season_races_left > 0 && (
+        <p className="muted">
+          The top {data.chase_field_size} full-time drivers in points qualify for the {data.chase_races}-race Chase. Regular-season races left: {data.regular_season_races_left}.
+        </p>
+      )}
+      <div className="table-scroll">
+        <table className={results ? 'finish-grid-table' : undefined}>
+          <thead>
+            <tr>
+              <th>Pos</th><th>#</th><th>Driver</th>
+              <th>Pts</th>
+              {results ? <RaceGridHeaders grid={grid} /> : (<>
+                <th>Avg Fin</th>{showChaseAvg && <th>Chase Avg.</th>}<th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Poles</th>
+              </>)}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <React.Fragment key={row.driver}>
+              <tr className={row.position === 1 ? 'lead-row' : ''}>
+                <td className="pos-num">{row.position}</td>
+                <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
+                <td>
+                  <DriverNameLink name={row.driver} onOpen={openDriver} />
+                  {row.chase_seed && (
+                    <span className={`tag chase-seed chase${row.chase_eliminated ? '-eliminated' : ''}`} style={{ marginLeft: '0.375rem' }} title="Chase seed">{row.chase_seed}</span>
+                  )}
+                </td>
+                <td>{row.full_time || row.scores_points ? row.points : '—'}</td>
+                {results ? <RaceGridCells grid={grid} rowKey={row.driver} /> : (<>
+                <td>{formatAvg(row.avg_finish)}</td>
+                {showChaseAvg && <td>{formatAvg(row.chase_avg_finish)}</td>}
+                <td>{row.starts}</td>
+                <td>{row.wins}</td>
+                <td>{row.top5}</td>
+                <td>{row.top10}</td>
+                {showStages && <td>{row.stage_wins}</td>}
+                <td>{row.poles ?? 0}</td>
+                </>)}
+              </tr>
+              </React.Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {results && <FinishLegend />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Live (current season) tabs: fetch, then render the shared tables.
+// ---------------------------------------------------------------------------
+
+function ChaseStatsPanel() {
+  const { data, error, loading, refetch } = useApiData(() => api.chaseStats(), []);
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error && error.status === 409) return <EmptyState>The Chase has not started yet.</EmptyState>;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data) return null;
+  return (
+    <div>
+      <ChaseStatsTables data={data} openDriver={openDriver} openTeam={openTeam} />
+      <Modals />
+    </div>
+  );
+}
+
+function CupStandingsTab({ openDriver, openTeam }) {
+  const { data, error, loading, refetch } = useApiData(() => api.standings(), []);
+  const { Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.rows.length === 0) return <EmptyState>No standings yet — run a race weekend first.</EmptyState>;
+  return (
+    <div>
+      <CupStandingsTable data={data} openDriver={openDriver} openTeam={openTeam} />
+      <Modals />
+    </div>
+  );
+}
+
+function NonChaseStandingsTab({ openDriver, openTeam }) {
+  const { data, error, loading, refetch } = useApiData(() => api.nonChaseStandings(), []);
+  const { Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.rows.length === 0) return <EmptyState>No standings yet — run a race weekend first.</EmptyState>;
+  return (
+    <div>
+      <NonChaseStandingsTable data={data} openDriver={openDriver} openTeam={openTeam} />
+      <Modals />
+    </div>
+  );
+}
+
+function OwnerStandingsTab({ openDriver, openTeam }) {
+  const { data, error, loading, refetch } = useApiData(() => api.ownerStandings(), []);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.rows.length === 0) return <EmptyState>No owner standings yet — run a race weekend first.</EmptyState>;
+  return <OwnerStandingsTable data={data} openDriver={openDriver} openTeam={openTeam} />;
+}
+
+function ManufacturerStandingsTab() {
+  const { data, error, loading } = useApiData(() => api.manufacturerStandings(), []);
+  const { openManufacturer, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} />;
+  if (!data || data.length === 0) return <EmptyState>No manufacturer data yet.</EmptyState>;
+  return (
+    <div>
+      <ManufacturerStandingsTable rows={data} openManufacturer={openManufacturer} />
+      <Modals />
+    </div>
+  );
+}
+
+function ROTYTab({ openDriver, openTeam }) {
+  const { data, error, loading } = useApiData(() => api.rotyStandings(), []);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} />;
+  if (!data || data.length === 0) return <EmptyState>No rookies in the field this season.</EmptyState>;
+  return <ROTYTable rows={data} openDriver={openDriver} openTeam={openTeam} />;
+}
+
+function LowerSeriesStandingsTab({ series, seriesName, openDriver }) {
+  const { data, error, loading, refetch } = useApiData(() => api.lowerSeriesStandings(series), [series]);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data?.rows?.length) return <EmptyState>No {seriesName} races have run yet this season.</EmptyState>;
+  return <LowerSeriesStandingsTable data={data} openDriver={openDriver} noStages={['arca', 'ev', 'junior'].includes(series)} />;
+}
+
+export default function StandingsPage() {
+  const [tab, setTab] = useState('Cup Series');
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  const series = useSeriesInfo();
+  // A lightweight read of chase_active just to decide whether the Chase
+  // Stats tab button should show at all -- CupStandingsTab does its own
+  // full standings fetch independently, this doesn't replace that.
+  const { data: standingsData } = useApiData(() => api.standings(), []);
+  // Tabs are [id, label]: the series tabs carry the player's series names.
+  const lowerTabs = series.lower.map((key) => [key, series.name(key)]);
+  const tabs = [
+    ['Cup Series', series.name('cup')],
+    ...(standingsData?.chase_active ? [['Chase Stats', 'Chase Stats'], ['Non-Chase Standings', 'Non-Chase Standings']] : []),
+    ['Owner Standings', 'Owner Standings'], ['Manufacturer', 'Manufacturer'], ['Rookie of the Year', 'Rookie of the Year'],
+    ...lowerTabs,
+  ];
+  const lowerKey = series.lower.includes(tab) ? tab : null;
+  return (
+    <div className="box">
+      <div className="nav-row">
+        {tabs.map(([id, label]) => (
+          <button key={id} className={`nav-btn${tab === id ? ' active' : ''}`} onClick={() => setTab(id)}>{label}</button>
+        ))}
+      </div>
+      {tab === 'Cup Series' && <CupStandingsTab openDriver={openDriver} openTeam={openTeam} />}
+      {tab === 'Chase Stats' && <ChaseStatsPanel />}
+      {tab === 'Non-Chase Standings' && <NonChaseStandingsTab openDriver={openDriver} openTeam={openTeam} />}
+      {tab === 'Owner Standings' && <OwnerStandingsTab openDriver={openDriver} openTeam={openTeam} />}
+      {tab === 'Manufacturer' && <ManufacturerStandingsTab />}
+      {tab === 'Rookie of the Year' && <ROTYTab openDriver={openDriver} openTeam={openTeam} />}
+      {lowerKey && <LowerSeriesStandingsTab key={lowerKey} series={lowerKey} seriesName={series.name(lowerKey)} openDriver={openDriver} />}
+      <Modals />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// A completed season's standings, with the same tabs (History -> Series
+// History). Chase Stats / Non-Chase only appear if that season had a Chase.
+// ---------------------------------------------------------------------------
+
+export function PastSeasonStandings({ year, onClose }) {
+  const { data, error, loading, refetch } = useApiData(() => api.historyStandingsTabs(year), [year]);
+  const [tab, setTab] = useState('Cup Series');
+  const { openDriver, openTeam, openManufacturer, Modals } = useNameCardModals();
+  const series = useSeriesInfo();
+
+  // A series that's turned off doesn't show here; one that never raced
+  // that season (ARCA / EV) neither.
+  const lowerTabs = series.lower
+    .filter((key) => key === 'national' || key === 'truck' || data?.[key]?.rows?.length)
+    .map((key) => [key, series.name(key)]);
+  const tabs = data
+    ? [
+        ['Cup Series', series.name('cup')],
+        ...(data.chase_stats ? [['Chase Stats', 'Chase Stats'], ['Non-Chase Standings', 'Non-Chase Standings']] : []),
+        ['Owner Standings', 'Owner Standings'], ['Manufacturer', 'Manufacturer'], ['Rookie of the Year', 'Rookie of the Year'],
+        ...lowerTabs,
+      ]
+    : [];
+  const lowerKey = lowerTabs.some(([key]) => key === tab) ? tab : null;
+
+  return (
+    <div className="box">
+      <div className="box-title">{year} STANDINGS</div>
+      {loading && <Loading />}
+      {error && <ErrorBox error={error} onRetry={refetch} />}
+      {data && (
+        <>
+          <div className="nav-row">
+            {tabs.map(([id, label]) => (
+              <button key={id} className={`nav-btn${tab === id ? ' active' : ''}`} onClick={() => setTab(id)}>{label}</button>
+            ))}
+          </div>
+          {tab === 'Cup Series' && (data.cup.rows.length
+            ? <CupStandingsTable data={data.cup} openDriver={openDriver} openTeam={openTeam} past />
+            : <EmptyState>No standings found for {year}.</EmptyState>)}
+          {tab === 'Chase Stats' && data.chase_stats && <ChaseStatsTables data={data.chase_stats} openDriver={openDriver} openTeam={openTeam} />}
+          {tab === 'Non-Chase Standings' && <NonChaseStandingsTable data={data.non_chase} openDriver={openDriver} openTeam={openTeam} past />}
+          {tab === 'Owner Standings' && (data.owner?.rows?.length
+            ? <OwnerStandingsTable data={data.owner} openDriver={openDriver} openTeam={openTeam} past />
+            : <EmptyState>No owner standings for {year}.</EmptyState>)}
+          {tab === 'Manufacturer' && (data.manufacturer.length
+            ? <ManufacturerStandingsTable rows={data.manufacturer} openManufacturer={openManufacturer} />
+            : <EmptyState>No manufacturer data for {year}.</EmptyState>)}
+          {tab === 'Rookie of the Year' && (data.roty.length
+            ? <ROTYTable rows={data.roty} openDriver={openDriver} openTeam={openTeam} />
+            : <EmptyState>No rookies in the field in {year}.</EmptyState>)}
+          {lowerKey && (data[lowerKey]?.rows?.length
+            ? <LowerSeriesStandingsTable data={data[lowerKey]} openDriver={openDriver} past noStages={['arca', 'ev', 'junior'].includes(lowerKey)} />
+            : <EmptyState>No {series.name(lowerKey)} standings saved for {year}.</EmptyState>)}
+        </>
+      )}
+      <div className="cta-row">
+        {onClose && <button className="cta secondary" onClick={onClose}>CLOSE</button>}
+      </div>
+      <Modals />
+    </div>
+  );
+}

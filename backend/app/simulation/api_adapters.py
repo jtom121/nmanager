@@ -1,0 +1,9818 @@
+"""
+API adapter layer for NManager.
+
+engine.py's simulation logic (race sim, silly season, history data builders,
+etc.) is untouched and reused as-is. The ~17 functions in engine.py that used
+input()/print() as a CLI menu loop are NOT called directly by the API --
+instead, this module provides api_* functions that call the same underlying
+data-building logic (create_race_session, run_qualifying, run_race,
+build_season_recap, get_all_time_wins_leaderboard, etc.) and return plain
+dicts/lists instead of printing formatted text.
+
+Every function here assumes a game state has already been loaded into
+engine.py's module globals via state.load_state() -- see main.py for where
+that happens (once per request, via a dependency).
+"""
+
+import random
+import time
+import re
+import uuid
+from . import engine
+
+
+def _attach_saved_race_colors(saved, year, race_index):
+    """Attach number badge colors to an already-completed saved race
+    result dict, in place. Idempotent: a row/field that already has
+    colors is left untouched. This matters for historical accuracy --
+    without this guard, re-viewing an old race later would silently
+    replace its colors with whatever the driver's car looks like *today*
+    (colors drift over time via offseason rerolls and driver moves).
+    Colors are meant to be captured once, at the moment the race was
+    actually run, and stay frozen from then on."""
+    if not saved:
+        return saved
+    seed_key = f"{year}-{race_index}"
+    is_southern = engine.is_throwback_race(race_index)
+    # Southern 500 keeps its throwback treatment even though it's also a
+    # Chase race in the real (and this game's) schedule -- the specific
+    # crown-jewel rule wins over the general Chase rule for that one race.
+    # Race 32's pink schemes likewise win over the Chase rule.
+    pink = engine.is_pink_race(race_index) and not is_southern and not engine.is_daytona_500(race_index)
+    force_primary = (engine.is_daytona_500(race_index) or engine.chase_active) and not is_southern and not pink
+    patriotic = engine.is_patriotic_race(race_index) and not force_primary and not is_southern
+    throwback = is_southern
+    _attach_race_result_number_colors(saved.get("results", []), year, race_index)
+    _attach_race_result_number_colors(saved.get("stage_1_results", []), year, race_index)
+    _attach_race_result_number_colors(saved.get("stage_2_results", []), year, race_index)
+    _attach_race_result_number_colors(saved.get("stage_3_results", []), year, race_index)
+    for row in saved.get("dnq_results", []):
+        if "number_colors" not in row:
+            row["number_colors"] = engine.get_number_colors_for_driver(row.get("driver")) if row.get("driver") else None
+    for driver_key, number_key in [
+        ("winner", "winner_number_colors"), ("pole", "pole_number_colors"),
+        ("stage_1_winner", "stage_1_winner_number_colors"), ("stage_2_winner", "stage_2_winner_number_colors"),
+        ("stage_3_winner", "stage_3_winner_number_colors"),
+    ]:
+        if number_key in saved:
+            continue  # already frozen from a previous view/completion
+        driver_name = saved.get(driver_key)
+        if driver_name and driver_name != "N/A":
+            if force_primary:
+                saved[number_key] = engine.get_number_colors_for_driver(driver_name)
+            elif pink and engine.race_uses_pink_colors(driver_name, seed_key):
+                saved[number_key] = engine.get_pink_number_colors(driver_name, seed_key)
+            elif patriotic and engine.race_uses_patriotic_colors(driver_name, seed_key):
+                saved[number_key] = engine.get_patriotic_number_colors(driver_name, seed_key)
+            elif throwback and engine.race_uses_throwback_colors(driver_name, seed_key):
+                number = saved.get(f"{driver_key}_number")
+                throwback_colors = engine.get_throwback_number_colors(number, seed_key)
+                saved[number_key] = throwback_colors or engine.get_number_colors_for_driver(driver_name)
+            elif engine.race_uses_alt_number_colors(driver_name, seed_key):
+                saved[number_key] = engine.get_alt_number_colors(driver_name, seed_key)
+            else:
+                saved[number_key] = engine.get_number_colors_for_driver(driver_name)
+        else:
+            saved[number_key] = None
+    return saved
+
+
+def _attach_current_number_colors(rows, driver_key="driver"):
+    """Attach each row's persistent (non-alt) number badge colors. Used
+    for anything that isn't a specific race's results -- standings,
+    rosters, entry lists, team status, etc. Always reflects the CURRENT
+    color (unlike _attach_saved_race_colors, deliberately not frozen,
+    since these represent "right now" state, not a historical snapshot).
+    Rows without an actual car number (free agents, prospects) get None
+    -- there's nothing to color."""
+    for row in rows:
+        driver_name = row.get(driver_key)
+        has_number = "number" not in row or row.get("number") not in (None, "?", "")
+        row["number_colors"] = engine.get_number_colors_for_driver(driver_name) if driver_name and has_number else None
+    return rows
+
+
+def _attach_race_result_number_colors(rows, year, race_index):
+    """Attach number badge colors to a specific race's result rows.
+    Special-race rules, in priority order:
+      - Daytona 500 or any Chase race: every car shows its primary
+        (current) colors -- no alt/patriotic/throwback overrides.
+      - World 600: ~70% chance of a patriotic red/white/blue scheme.
+      - Race 32: ~80% chance of a pink breast cancer awareness scheme
+        (overrides the Chase rule, like the Southern 500).
+      - Southern 500: ~80% chance of a throwback scheme actually worn by
+        that car number in the past (falls back to current colors if no
+        history exists for that number yet).
+      - Every other race: the usual ~1/3 chance of an alternate scheme.
+    Idempotent -- a row that already has colors attached (from when the
+    race actually happened) is left alone, so historical results stay
+    historically accurate rather than drifting to reflect today's colors
+    on every future view."""
+    seed_key = f"{year}-{race_index}"
+    is_southern = engine.is_throwback_race(race_index)
+    # Southern 500 keeps its throwback treatment even though it's also a
+    # Chase race in the real (and this game's) schedule -- the specific
+    # crown-jewel rule wins over the general Chase rule for that one race.
+    # Race 32's pink schemes likewise win over the Chase rule.
+    pink = engine.is_pink_race(race_index) and not is_southern and not engine.is_daytona_500(race_index)
+    force_primary = (engine.is_daytona_500(race_index) or engine.chase_active) and not is_southern and not pink
+    patriotic = engine.is_patriotic_race(race_index) and not force_primary and not is_southern
+    throwback = is_southern
+    for row in rows:
+        if "number_colors" in row:
+            continue  # already frozen
+        driver_name = row.get("driver")
+        if not driver_name:
+            row["number_colors"] = None
+            row["number_colors_alt"] = False
+            continue
+        if force_primary:
+            row["number_colors"] = engine.get_number_colors_for_driver(driver_name)
+            row["number_colors_alt"] = False
+        elif pink and engine.race_uses_pink_colors(driver_name, seed_key):
+            row["number_colors"] = engine.get_pink_number_colors(driver_name, seed_key)
+            row["number_colors_alt"] = True
+        elif patriotic and engine.race_uses_patriotic_colors(driver_name, seed_key):
+            row["number_colors"] = engine.get_patriotic_number_colors(driver_name, seed_key)
+            row["number_colors_alt"] = True
+        elif throwback and engine.race_uses_throwback_colors(driver_name, seed_key):
+            throwback_colors, throwback_info = engine.get_throwback_pick(row.get("number"), seed_key)
+            if throwback_colors:
+                row["number_colors"] = throwback_colors
+                row["number_colors_alt"] = True
+                row["number_colors_throwback"] = True
+                if throwback_info:
+                    row["throwback_info"] = throwback_info
+            else:
+                row["number_colors"] = engine.get_number_colors_for_driver(driver_name)
+                row["number_colors_alt"] = False
+        elif engine.race_uses_alt_number_colors(driver_name, seed_key):
+            row["number_colors"] = engine.get_alt_number_colors(driver_name, seed_key)
+            row["number_colors_alt"] = True
+        else:
+            row["number_colors"] = engine.get_number_colors_for_driver(driver_name)
+            row["number_colors_alt"] = False
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Menu state / league overview
+# ---------------------------------------------------------------------------
+
+def api_menu_state():
+    season_complete = engine.current_race >= len(engine.schedule)
+    next_race = None
+    if not season_complete:
+        track = engine.schedule[engine.current_race]
+        track_name = track.get("name", "")
+        race_display = engine.get_race_display_name(track)
+        track_type = track.get("type", "intermediate")
+        distance = engine.get_race_distance_miles(track)
+        laps = track.get("laps", 0)
+        track_length = track.get("track_length", 0)
+
+        # Past winners at this specific track (from completed seasons)
+        past_winners = []
+        seen_winners = set()
+        for year in sorted(engine.race_winner_history.keys(), reverse=True):
+            for race in engine.race_winner_history[year]:
+                if not race:
+                    continue
+                if race.get("track") == track_name or race.get("race_name") == race_display:
+                    winner = race.get("winner")
+                    if winner and winner not in seen_winners:
+                        past_winners.append({"driver": winner, "year": year})
+                        seen_winners.add(winner)
+            if len(past_winners) >= 5:
+                break
+
+        # Short track-type context note
+        type_notes = {
+            "superspeedway": f"A {track_length}-mile superspeedway where drafting and track position decide everything.",
+            "road_course": f"A technical road course of {track_length} miles where braking zones and setup variety separate the field.",
+            "short_track": f"A {track_length}-mile short track that rewards mechanical grip and nerve under late restarts.",
+            "dirt_track": f"A {track_length}-mile dirt track where short-track racers shine and car speed matters far less than car control.",
+        }
+        track_note = type_notes.get(track_type, f"A {track_length}-mile intermediate that rewards long-run speed and pit strategy.")
+        if distance >= 500:
+            track_note += f" At {distance} miles, endurance and fuel management will factor in."
+
+        next_race = {
+            "race_number": engine.current_race + 1,
+            "name": race_display,
+            "track": track_name,
+            "type": track_type,
+            "track_length": track_length,
+            "laps": laps,
+            "distance_miles": distance,
+            "track_note": track_note,
+            "past_winners": past_winners,
+        }
+    return {
+        "current_year": engine.current_year,
+        "current_race_index": engine.current_race,
+        "total_races": len(engine.schedule),
+        "regular_season_races": engine.REGULAR_SEASON_RACES,
+        "season_complete": season_complete,
+        "chase_active": engine.chase_active,
+        "next_race": next_race,
+        "allstar_available": api_allstar_is_available(),
+        "allstar_completed": (
+            engine.allstar_result_cache is not None
+            and engine.allstar_result_cache.get("year") == engine.current_year
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Teams / Drivers / Ratings
+# ---------------------------------------------------------------------------
+
+def api_view_teams():
+    visible_team_rows = []
+    for team_data in engine.teams:
+        visible_seats = [
+            seat for seat in team_data.get("seats", [])
+            if engine.get_seat_status(seat) != "inactive"
+        ]
+        if not visible_seats:
+            continue
+        visible_seats = sorted(
+            visible_seats,
+            key=lambda seat: engine.sort_car_number_value(seat.get("number", "?")),
+        )
+        rows = []
+        for seat in visible_seats:
+            driver_name = seat.get("driver", "")
+            driver_data = engine.get_driver_data(driver_name) if driver_name else None
+            rows.append({
+                "number": seat.get("number", "?"),
+                "driver": driver_name or None,
+                "status": engine.get_view_team_seat_status_label(seat),
+                "skill": driver_data.get("skill") if driver_data else None,
+                "age": driver_data.get("age") if driver_data else None,
+            })
+        visible_team_rows.append({
+            "name": team_data.get("name"),
+            "manufacturer": team_data.get("manufacturer", "Unknown"),
+            "car_rating": team_data.get("car_rating"),
+            "rating": engine.get_team_view_rating(team_data, visible_seats),
+            "seats": _attach_current_number_colors(rows),
+        })
+    visible_team_rows.sort(key=lambda row: (-row["rating"], row["name"] or ""))
+    return visible_team_rows
+
+
+# Real all-time National / Truck Series win totals from before the league
+# began (top 10 in each); in-game wins are added on top.
+SEED_WINS_NATIONAL = [
+    {"driver": "Kyle Busch",       "wins": 102},
+    {"driver": "Mark Martin",      "wins": 49},
+    {"driver": "Kevin Harvick",    "wins": 47},
+    {"driver": "Brad Keselowski",  "wins": 39},
+    {"driver": "Carl Edwards",     "wins": 38},
+    {"driver": "Jack Ingram",      "wins": 31},
+    {"driver": "Joey Logano",      "wins": 30},
+    {"driver": "Matt Kenseth",     "wins": 29},
+    {"driver": "Justin Allgaier",  "wins": 28},
+    {"driver": "Jeff Burton",      "wins": 27},
+]
+SEED_WINS_TRUCK = [
+    {"driver": "Kyle Busch",       "wins": 69},
+    {"driver": "Ron Hornaday Jr.", "wins": 51},
+    {"driver": "Mike Skinner",     "wins": 28},
+    {"driver": "Jack Sprague",     "wins": 28},
+    {"driver": "Johnny Sauter",    "wins": 24},
+    {"driver": "Corey Heim",       "wins": 23},
+    {"driver": "Todd Bodine",      "wins": 22},
+    {"driver": "Dennis Setzer",    "wins": 18},
+    {"driver": "Greg Biffle",      "wins": 17},
+    {"driver": "Ted Musgrave",     "wins": 17},
+]
+
+
+# Real-life all-time starts leaders before the league began (user-supplied).
+# Cup totals merge with career_stats (already seeded with real-life Cup
+# careers for drivers in the game); National/Truck totals are added to every
+# start in this save.
+# Real-life all-time ARCA wins leaders going into 2027 (user-supplied).
+SEED_WINS_ARCA = [
+    {"driver": "Frank Kimmel",   "wins": 80},
+    {"driver": "Iggy Katona",    "wins": 79},
+    {"driver": "Jack Bowsher",   "wins": 53},
+    {"driver": "Nelson Stacy",   "wins": 43},
+    {"driver": "Tim Steele",     "wins": 41},
+    {"driver": "Les Snow",       "wins": 35},
+    {"driver": "Ramo Stott",     "wins": 27},
+    {"driver": "Bob Keselowski", "wins": 24},
+    {"driver": "Harold Smith",   "wins": 23},
+    {"driver": "Jack Farris",    "wins": 21},
+]
+
+
+SEED_STARTS = {
+    "cup": [
+        ("Richard Petty", 1184), ("Ricky Rudd", 906), ("Terry Labonte", 890), ("Dave Marcis", 883),
+        ("Mark Martin", 882), ("Kyle Petty", 829), ("Bill Elliott", 828), ("Kevin Harvick", 826),
+        ("Darrell Waltrip", 809), ("Jeff Gordon", 805),
+    ],
+    "national": [
+        ("Jeremy Clements", 563), ("Kenny Wallace", 547), ("Justin Allgaier", 537), ("Jeff Green", 535),
+        ("Jason Keller", 520), ("Mike Wallace", 497), ("Joe Nemechek", 453), ("Morgan Shepherd", 453),
+        ("Ryan Sieg", 433), ("Tommy Houston", 417),
+    ],
+    "truck": [
+        ("Matt Crafton", 593), ("Ron Hornaday Jr.", 360), ("Rick Crawford", 336), ("Johnny Sauter", 326),
+        ("David Starr", 317), ("Terry Cook", 314), ("Dennis Setzer", 314), ("Jack Sprague", 297),
+        ("Norm Benning", 260), ("Timothy Peters", 258),
+    ],
+}
+
+# Iron Man streaks (consecutive Cup points-race starts). Real-life all-time
+# top 5 (driver, races, from, through), and each driver's real active streak
+# going into the league's first season -- the in-game streak counts on from it.
+SEED_IRON_MAN_ALL_TIME = [
+    ("Jeff Gordon", 797, 1992, 2015), ("Ricky Rudd", 788, 1981, 2005), ("Kevin Harvick", 784, 2002, 2023),
+    ("Bobby Labonte", 704, 1993, 2013), ("Rusty Wallace", 697, 1984, 2005),
+]
+SEED_IRON_MAN_ACTIVE = {
+    "Kyle Larson": 94, "Christopher Bell": 252, "Denny Hamlin": 56, "Ryan Blaney": 397, "Tyler Reddick": 252,
+    "William Byron": 324, "Bubba Wallace": 146, "Austin Cindric": 180, "Daniel Suarez": 251, "Noah Gragson": 108,
+    "Michael McDowell": 367, "Ty Gibbs": 144, "Josh Berry": 108, "Zane Smith": 108, "Austin Hill": 24,
+    "Alex Bowman": 29, "Joey Logano": 648, "Todd Gilliland": 180, "Connor Zilisch": 36, "Erik Jones": 96,
+    "Justin Haley": 1, "Carson Hocevar": 0, "Chase Elliott": 129, "A.J. Allmendinger": 72, "Chris Buescher": 165,
+    "Ryan Preece": 144, "Austin Dillon": 229, "Ross Chastain": 216, "Brad Keselowski": 616, "Cole Custer": 72,
+    "John Hunter Nemechek": 108, "Ty Dillon": 72, "Ricky Stenhouse Jr.": 436, "Riley Herbst": 10,
+    "Shane van Gisbergen": 72, "Cody Ware": 72, "J.J. Yeley": 1, "Casey Mears": 1, "Chad Finchum": 1,
+    "Chase Briscoe": 216, "Corey Heim": 1,
+}
+
+
+def get_most_starts(series_key, limit=10):
+    """All-time starts leaders for a series: [{driver, starts}]. Cup: the
+    real-life leaders merged with every Cup career on record (career_stats,
+    retired drivers' saved stats), taking the larger total per driver.
+    National/Truck: real-life totals plus every start in this save."""
+    totals = {}
+    if series_key == "cup":
+        totals = {name: starts for name, starts in SEED_STARTS["cup"]}
+        for name, stats in engine.career_stats.items():
+            totals[name] = max(totals.get(name, 0), stats.get("starts", 0))
+        for retired in engine.retired_drivers_history:
+            name = retired.get("name")
+            if name:
+                totals[name] = max(totals.get(name, 0), (retired.get("stats") or {}).get("starts", 0))
+    else:
+        totals = {name: starts for name, starts in SEED_STARTS.get(series_key, [])}
+        for year_rows in engine.lower_series_standings_dict(series_key).values():
+            for name, stats in (year_rows or {}).items():
+                totals[name] = totals.get(name, 0) + (stats.get("starts", 0) or 0)
+    ranked = sorted(((n, s) for n, s in totals.items() if s > 0), key=lambda item: -item[1])
+    return [{"driver": n, "starts": s} for n, s in ranked[:limit]]
+
+
+def api_misc_rookies_of_the_year():
+    """Each completed league season's Cup Rookie of the Year (newest first):
+    number and team that season, and their final standings position,
+    points, wins, top 5s and top 10s."""
+    rows = []
+    for year in sorted(engine.standings_history.keys(), reverse=True):
+        name = (engine.season_recap_history.get(year) or {}).get("rookie_of_year")
+        if not name or name == "N/A":
+            continue
+        standings_list = engine.standings_history.get(year) or []
+        entry = next((e for e in standings_list if e.get("driver") == name), {}) or {}
+        number = entry.get("number")
+        rows.append({
+            "year": year,
+            "driver": name,
+            "number": number,
+            "number_colors": entry.get("number_colors") or (engine.get_historical_number_colors(number) if number not in (None, "") else None),
+            "team": entry.get("team"),
+            "position": entry.get("position"),
+            "points": entry.get("points"),
+            "wins": entry.get("wins", 0),
+            "top5": entry.get("top5", 0),
+            "top10": entry.get("top10", 0),
+        })
+    return rows
+
+
+def api_misc_iron_man_streaks():
+    """Consecutive Cup points-race starts. Walks every completed Cup race in
+    order: a start extends the driver's streak, missing a race (not entered,
+    DNQ, injured...) ends it. Real-life active streaks are each driver's
+    count going into the league's first race. Returns the top 5 all-time
+    (real-life records plus every in-game streak, active ones included) and
+    the top 5 active streaks."""
+    first_year = engine.league_start_year
+    races = engine.get_completed_race_stream()
+    retired = {r.get("name") for r in engine.retired_drivers_history if r.get("name")}
+    # driver -> [count, start_year, start_is_estimate]
+    current = {}
+    for name, count in SEED_IRON_MAN_ACTIVE.items():
+        if count > 0:
+            # Seasons back to the streak's start, at a full 36-race season
+            # each (an estimate: the real start isn't known).
+            current[name] = [count, first_year - -(-count // 36), True]
+    ended = []
+    last_year = {}
+    for item in races:
+        starters = {r.get("driver") for r in item["race"].get("results", []) if r.get("driver")}
+        for name in list(current):
+            if name not in starters:
+                count, since, estimated = current.pop(name)
+                ended.append({"driver": name, "races": count, "from": since, "through": last_year.get(name, first_year - 1), "estimated": estimated})
+        for name in starters:
+            if name in current:
+                current[name][0] += 1
+            else:
+                current[name] = [1, item["year"], False]
+            last_year[name] = item["year"]
+    # A retired driver's streak is over even before the next race is run.
+    active = []
+    for name, (count, since, estimated) in current.items():
+        row = {"driver": name, "races": count, "from": since, "through": last_year.get(name, first_year - 1), "estimated": estimated}
+        if name in retired:
+            ended.append(row)
+        else:
+            active.append(dict(row, active=True))
+    all_time = [
+        {"driver": d, "races": n, "from": a, "through": b, "estimated": False, "real_life": True}
+        for d, n, a, b in SEED_IRON_MAN_ALL_TIME
+    ]
+    best = {}
+    for row in all_time + ended + active:
+        if row["driver"] not in best or row["races"] > best[row["driver"]]["races"]:
+            best[row["driver"]] = row
+    all_time_top = sorted(best.values(), key=lambda r: -r["races"])[:5]
+    active_top = sorted(active, key=lambda r: -r["races"])[:5]
+    return {"all_time": all_time_top, "active": active_top}
+
+
+def get_lower_series_career_wins(series_key):
+    """{driver: career wins} in the National ("national") or Truck ("truck")
+    Series: the real pre-league totals above plus every win in this save
+    (lower_series_win_history, plus this season's results). Insertion order
+    keeps the real list's order first, so ties sort the same way."""
+    won = {}   # (year, race_index) -> winner, one per race
+    for year, year_wins in engine.lower_series_win_history.items():
+        for w in year_wins:
+            if w.get("series") == series_key:
+                won[(year, w.get("race_index"))] = w.get("driver")
+    history = engine.lower_series_results_history_list(series_key)
+    for race_index, result in enumerate(history):
+        if result and result.get("results"):
+            won.setdefault((result.get("year", engine.current_year), race_index), result["results"][0]["driver"])
+    seed_rows = {"national": SEED_WINS_NATIONAL, "truck": SEED_WINS_TRUCK, "arca": SEED_WINS_ARCA}.get(series_key, [])
+    totals = {row["driver"]: row["wins"] for row in seed_rows}
+    for driver in won.values():
+        if driver:
+            totals[driver] = totals.get(driver, 0) + 1
+    return totals
+
+
+def _car_number_sort_key(number):
+    """Car-number order: 0, 00, 1, 2, ... 99; no number last."""
+    text = str(number) if number not in (None, "", "?", "??") else ""
+    if text.isdigit():
+        return (0, int(text), len(text))
+    return (1, 0, 0) if not text else (0, 999, len(text))
+
+
+def api_view_drivers():
+    """The Teams/Drivers page's Drivers tab, split by series and sorted by
+    car number:
+      - cup: everyone in a Cup car this season, Career Wins = Cup wins.
+      - national / truck: that series' full-time drivers this season, with
+        the car number and make they run there, Career Wins = wins in that
+        series. Numbers are set when the season begins; only a driver who
+        joins a series after that (e.g. added in the Editor) shows none
+        until that series' next race.
+    """
+    cup_rows = []
+    for team_data in engine.teams:
+        if team_data.get("closed"):
+            continue
+        for seat in team_data.get("seats", []):
+            driver_name = seat.get("driver")
+            if not driver_name or engine.is_inactive_seat(seat):
+                continue
+            driver_data = engine.get_driver_data(driver_name) or {}
+            cup_rows.append({
+                "name": driver_name,
+                "number": seat.get("number"),
+                "team": team_data.get("name"),
+                "rating": driver_data.get("skill"),
+                "age": driver_data.get("age"),
+                "career_wins": engine.career_stats.get(driver_name, {}).get("wins", 0),
+            })
+    cup_rows.sort(key=lambda r: (_car_number_sort_key(r["number"]), r["name"]))
+    _attach_current_number_colors(cup_rows, driver_key="name")
+
+    def lower_rows(series_key):
+        wins = get_lower_series_career_wins(series_key)
+        year_key = str(engine.current_year)
+        rows = []
+        members = [(name, source, None) for name, source in engine.get_lower_series_regular_entries(series_key).items()]
+        if series_key in engine.PART_TIME_SERIES:
+            # Part-timers who share their team's development car.
+            for name, team_name in engine.get_part_time_assignment_map(series_key).items():
+                source = engine.get_lower_series_source(name)
+                if source:
+                    members.append((name, source, team_name or ""))
+        elif series_key == "arca":
+            # ARCA drivers under 18 race part-time.
+            for p in engine.prospects:
+                if 15 <= p.get("age", 99) < 18 and engine.get_driver_lower_series(p.get("name")) == "ARCA Series":
+                    members.append((p["name"], p, ""))
+        for name, source, part_time_team in members:
+            if not isinstance(source, dict):
+                continue
+            if source.get("age", 99) < engine.LOWER_SERIES_MIN_RACING_AGE:
+                # Too young to race any series yet.
+                continue
+            entry = (source.get("lower_series_number_history") or {}).get(year_key) or {}
+            if entry.get("series") != series_key:
+                entry = {}
+            number = source.get("lower_series_number") if engine.has_car_number(source.get("lower_series_number")) else entry.get("number")
+            colors = source.get("lower_series_number_colors") or entry.get("colors")
+            if engine.has_car_number(number) and not colors:
+                colors = engine.get_lower_series_fallback_colors(number, name)
+            dev_team = engine.get_driver_development_team(name, source)
+            make = (dev_team or {}).get("manufacturer") or source.get("manufacturer")
+            if series_key in engine.OWN_CAR_SERIES:
+                # EV / Junior numbers are their own (no teams there).
+                own_numbers = getattr(engine, f"{series_key}_series_numbers")
+                ev_entry = (own_numbers.get(engine.current_year) or {}).get(name) or {}
+                number, colors = ev_entry.get("number"), ev_entry.get("colors")
+                make = source.get("manufacturer")
+            if part_time_team:
+                # Runs the team's Development Series Car number.
+                number = engine.get_team_development_number(engine.get_team_by_name(part_time_team))
+                colors = engine.get_lower_series_fallback_colors(number, f"devcar:{part_time_team}")
+            rows.append({
+                "name": name,
+                "part_time": part_time_team is not None,
+                "number": number,
+                "number_colors": colors if engine.has_car_number(number) else None,
+                "make": make or "—",
+                "rating": source.get("skill"),
+                "age": source.get("age"),
+                "career_wins": wins.get(name, 0),
+            })
+        rows.sort(key=lambda r: (_car_number_sort_key(r["number"]), r["name"]))
+        return rows
+
+    national, truck, arca = lower_rows("national"), lower_rows("truck"), lower_rows("arca")
+    ev = lower_rows("ev") if engine.is_series_enabled("ev") else []
+    junior = lower_rows("junior") if engine.is_series_enabled("junior") else []
+    return {
+        "cup": cup_rows,
+        "national": national,
+        "truck": truck,
+        "arca": arca,
+        "ev": ev,
+        "junior": junior,
+        "national_numbers_set": all(r["number"] for r in national if not r["part_time"]),
+        "truck_numbers_set": all(r["number"] for r in truck if not r["part_time"]),
+        "arca_numbers_set": all(r["number"] for r in arca if not r["part_time"]),
+    }
+
+
+def api_view_prospects():
+    visible_prospects = [p for p in engine.prospects if p.get("age", 99) >= 17]
+    visible_prospects.sort(
+        key=lambda p: (p.get("skill", 0), p.get("age", 99), p.get("name", "")),
+        reverse=True,
+    )
+    return [
+        {
+            "name": p.get("name", "Unknown"),
+            "skill": p.get("skill"),
+            "age": p.get("age"),
+            "team": p.get("team", "None"),
+            "series": engine.get_lower_series_name(p.get("skill", 0)),
+            "intermediate": p.get("intermediate"),
+            "short_track": p.get("short_track"),
+            "superspeedway": p.get("superspeedway"),
+            "road_course": p.get("road_course"),
+        }
+        for p in visible_prospects
+    ]
+
+
+def api_view_free_agents():
+    seen = set()
+    rows = []
+    for driver_name in engine.free_agents:
+        if not driver_name or driver_name in seen:
+            continue
+        seen.add(driver_name)
+        driver_data = engine.get_driver_data(driver_name)
+        if not driver_data:
+            continue
+        rows.append({
+            "name": driver_name,
+            "rating": driver_data.get("skill"),
+            "age": driver_data.get("age"),
+            "manufacturer": driver_data.get("manufacturer", "N/A"),
+            "series": engine.get_lower_series_name(driver_data.get("skill", 0)),
+            "wins": engine.career_stats.get(driver_name, {}).get("wins", 0),
+            "starts": engine.career_stats.get(driver_name, {}).get("starts", 0),
+        })
+    rows.sort(
+        key=lambda row: (
+            row["rating"] if isinstance(row["rating"], int) else -1,
+            row["wins"],
+            row["name"],
+        ),
+        reverse=True,
+    )
+    return rows
+
+
+RATING_ALIASES = {
+    "overall": ("skill", "Overall"),
+    "skill": ("skill", "Overall"),
+    "intermediate": ("intermediate", "Intermediate"),
+    "short": ("short_track", "Short Track"),
+    "short track": ("short_track", "Short Track"),
+    "short_track": ("short_track", "Short Track"),
+    "superspeedway": ("superspeedway", "Superspeedway"),
+    "plate": ("superspeedway", "Superspeedway"),
+    "road": ("road_course", "Road Course"),
+    "road course": ("road_course", "Road Course"),
+    "road_course": ("road_course", "Road Course"),
+}
+
+
+def api_view_ratings_by_type(rating_key: str, title: str):
+    rows = []
+    for driver_name in engine.get_current_driver_display_names(include_free_agents=True):
+        driver_data = engine.get_driver_data(driver_name)
+        if not driver_data:
+            continue
+        rows.append({
+            "rating": driver_data.get(rating_key, 0),
+            "driver": driver_name,
+            "number": engine.get_driver_number(driver_name),
+            "team": engine.get_driver_team_name(driver_name),
+        })
+    rows.sort(key=lambda row: row["rating"], reverse=True)
+    return {"title": title, "rating_key": rating_key, "rows": _attach_current_number_colors(rows)}
+
+
+def api_driver_full_ratings(driver_name: str):
+    driver_data = engine.get_driver_data(driver_name)
+    if not driver_data:
+        return None
+    return {
+        "name": driver_data["name"],
+        "team": engine.get_driver_team_name(driver_name),
+        "number": engine.get_driver_number(driver_name)
+        if engine.get_driver_team_name(driver_name) != "Free Agent" else None,
+        "age": driver_data.get("age"),
+        "skill": driver_data.get("skill"),
+        "consistency": driver_data.get("consistency"),
+        "aggression": driver_data.get("aggression"),
+        "intermediate": driver_data.get("intermediate"),
+        "short_track": driver_data.get("short_track"),
+        "superspeedway": driver_data.get("superspeedway"),
+        "road_course": driver_data.get("road_course"),
+        "manufacturer": driver_data.get("manufacturer"),
+        "contract_years": driver_data.get("contract_years"),
+    }
+
+
+def api_search_drivers_by_name(query: str):
+    query = query.strip().lower()
+    matches = []
+    for driver_name in engine.get_current_driver_display_names(include_free_agents=True):
+        if query in driver_name.lower():
+            matches.append(driver_name)
+    return matches
+
+
+# ---------------------------------------------------------------------------
+# Race weekend
+# ---------------------------------------------------------------------------
+
+def api_race_weekend_info():
+    if engine.current_race >= len(engine.schedule):
+        return None
+    track = engine.schedule[engine.current_race]
+    return {
+        "race_number": engine.current_race + 1,
+        "name": engine.get_race_display_name(track),
+        "track": track.get("name"),
+        "type": track.get("type"),
+        "track_length": track.get("track_length"),
+        "laps": track.get("laps"),
+        "distance_miles": engine.get_race_distance_miles(track),
+        "is_speedweeks": engine.is_daytona_500(engine.current_race),
+        # The Cup Chase field, eliminated drivers included (shown in
+        # yellow on this week's entry list, qualifying and results). Empty
+        # outside the Chase.
+        "chase_drivers": _cup_chase_driver_names(),
+    }
+
+
+def _cup_chase_driver_names():
+    """Every Cup Chase driver, eliminated or not (none before it starts)."""
+    if not engine.chase_active:
+        return []
+    return list(engine.chase_field)
+
+
+def _lower_series_chase_driver_names(series):
+    """A National/Truck Series' Chase field this season (none before it
+    starts; ARCA has no Chase)."""
+    info = engine.get_lower_series_chase_info(series) if series != "arca" else None
+    return list((info or {}).get("field") or [])
+
+
+def _session_to_dict(session, race_index):
+    """Strip the session down to JSON-safe, frontend-useful fields."""
+    return {
+        "race_index": race_index,
+        "track": {
+            "name": session["track"].get("name"),
+            "display_name": engine.get_race_display_name(session["track"]),
+            "type": session["track"].get("type"),
+            "laps": session["track"].get("laps"),
+            "track_length": session["track"].get("track_length"),
+        },
+        "qualifying_done": session["qualifying_done"],
+        "race_done": session["race_done"],
+        "qualifying_results": _attach_current_number_colors(session.get("qualifying_results", [])),
+        "dnq_results": _attach_current_number_colors(session.get("dnq_results", [])),
+        "race_results": _attach_race_result_number_colors(session.get("race_results", []), engine.current_year, race_index),
+        "stage_1_results": _attach_race_result_number_colors(session.get("stage_1_results", []), engine.current_year, race_index),
+        "stage_2_results": _attach_race_result_number_colors(session.get("stage_2_results", []), engine.current_year, race_index),
+        "stage_3_results": _attach_race_result_number_colors(session.get("stage_3_results", []) or [], engine.current_year, race_index),
+        "incidents": session.get("incidents", []),
+        "cautions": session.get("cautions", 0),
+        "weather_note": session.get("weather_note", ""),
+        "weather_type": session.get("weather_type", "clear"),
+        "lead_changes": session.get("lead_changes", 0),
+        "race_events": engine.compact_race_events(session.get("race_events")),
+        "overtime": session.get("overtime", False),
+        "rookie_of_race": session.get("rookie_of_race"),
+        "article": session.get("article", ""),
+    }
+
+
+def api_get_or_create_pending_session(pending_session: dict):
+    """Returns the in-progress race weekend session, creating a fresh one
+    for the next scheduled race if none exists yet (or if the previously
+    pending session is for a race that's already been completed some other
+    way, e.g. via Skip Ahead -- in which case it's stale and discarded).
+
+    pending_session is whatever main.py is currently holding in
+    CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] -- this function doesn't
+    touch global state itself (there's nowhere in engine.py for it to
+    live), so the caller is responsible for persisting whatever this
+    returns back into that slot afterward. race_index is stored directly
+    on the session dict (create_race_session doesn't use that key).
+    """
+    if engine.current_race >= len(engine.schedule):
+        return None
+
+    if pending_session and pending_session.get("race_index") == engine.current_race:
+        return pending_session
+
+    race_index = engine.current_race
+    track = engine.schedule[race_index]
+    # Pass the real player team (None if no team exists yet, e.g. pure
+    # spectator mode) so session["team"] actually reflects who's racing --
+    # this is what run_race() uses to credit prize money to the player's
+    # budget. Previously hardcoded to None even after team creation existed,
+    # silently breaking prize money for every player race.
+    session = engine.create_race_session(track, engine.team)
+    session["race_index"] = race_index
+    return session
+
+
+def _throwback_key(number, colors):
+    if not colors:
+        return None
+    return (str(number), colors.get("bg"), colors.get("border"), colors.get("text"))
+
+
+def _build_throwback_honoree_index():
+    """{(number, colors): {"year", "driver"}} -- for every color scheme a
+    car number has raced in a completed season, the most recent season it
+    ran that scheme and the driver who drove it most that year. Southern
+    500s are skipped (their throwbacks are copies of older schemes, not
+    the scheme's own history). Built from saved race results, which keep
+    each car's colors as they looked that day."""
+    index = {}
+    for year in sorted((y for y in engine.race_winner_history if y < engine.current_year), reverse=True):
+        found_this_year = {}
+        for race in engine.race_winner_history.get(year) or []:
+            if not race or race.get("race_name") == "Southern 500":
+                continue
+            for r in race.get("results", []):
+                key = _throwback_key(r.get("number"), r.get("number_colors"))
+                if key is None or key in index:
+                    continue
+                drivers = found_this_year.setdefault(key, {})
+                drivers[r.get("driver")] = drivers.get(r.get("driver"), 0) + 1
+        for key, drivers in found_this_year.items():
+            driver = max(drivers.items(), key=lambda item: item[1])[0]
+            index[key] = {"year": year, "driver": driver}
+    return index
+
+
+def _lower_series_weekend_entry_lists():
+    """[{series, label, race_name, entries}] for each lower series racing
+    this week. A series that already ran shows the field it ran."""
+    track = engine.schedule[engine.current_race] if 0 <= engine.current_race < len(engine.schedule) else None
+    lists = []
+    for key in engine.ALL_LOWER_SERIES_KEYS:
+        field = engine.get_lower_series_entry_list(key)
+        if not field:
+            continue
+        info = engine.lower_series_race_info(track, key) if track else {}
+        rows = [
+            {
+                "number": entry.get("number"),
+                "number_colors": entry.get("number_colors"),
+                "driver": entry.get("driver"),
+                # Full-time regular, part-timer, or a one-off guest (Cup
+                # regulars and drivers from another series; no points).
+                "status": "Full-time" if entry.get("full_time") else ("Part-time" if entry.get("scores_points") else "Guest"),
+                "make": entry.get("make"),
+            }
+            for entry in field
+        ]
+        rows.sort(key=lambda r: engine.sort_car_number_value(r["number"]))
+        lists.append({
+            "series": key,
+            "label": engine.get_series_name(key),
+            "race_name": (info or {}).get("race_name") or engine.get_series_name(key),
+            "entries": rows,
+            # That series' Chase field, shown in yellow during its Chase.
+            "chase_drivers": _lower_series_chase_driver_names(key),
+        })
+    return lists
+
+
+def api_race_weekend_entry_list(pending_session: dict):
+    """Step 1: View Entry List. Builds (and caches, via build_race_entry_list's
+    own session-level caching) the field for the next race without running
+    qualifying yet."""
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, pending_session
+
+    entries = engine.build_race_entry_list(session)
+    entry_rows = [
+        {
+            "number": e.get("number", "?"),
+            "driver": e.get("driver"),
+            "team": e.get("team"),
+            "entry_status": e.get("entry_status", "open"),
+            "replacement_for": e.get("replacement_for") or None,
+        }
+        for e in entries
+    ]
+    entry_rows.sort(key=lambda r: engine.sort_car_number_value(r["number"]))
+    # Every race: show the scheme each car will run that day (the same one
+    # its lineup/results badge uses -- alternate, patriotic, pink, throwback
+    # or primary).
+    _attach_race_result_number_colors(entry_rows, engine.current_year, session["race_index"])
+    if engine.is_throwback_race(session["race_index"]):
+        # Throwback weekend: also say who/when each throwback honors.
+        honorees = _build_throwback_honoree_index()
+        for row in entry_rows:
+            info = row.pop("throwback_info", None)
+            if row.pop("number_colors_throwback", False):
+                honoree = info or honorees.get(_throwback_key(row.get("number"), row.get("number_colors")))
+                row["throwback"] = honoree or {"year": None, "driver": None}
+    else:
+        for row in entry_rows:
+            row.pop("throwback_info", None)
+            row.pop("number_colors_throwback", None)
+
+    result = {
+        "race_index": session["race_index"],
+        "track": {
+            "name": session["track"].get("name"),
+            "display_name": engine.get_race_display_name(session["track"]),
+            "type": session["track"].get("type"),
+            "laps": session["track"].get("laps"),
+            "track_length": session["track"].get("track_length"),
+        },
+        "qualifying_done": session["qualifying_done"],
+        "race_done": session["race_done"],
+        "entries": entry_rows,
+        "max_field_size": engine.MAX_RACE_FIELD_SIZE,
+        # The National/Truck/ARCA entry lists for the same weekend -- the
+        # exact fields those races will run.
+        "lower_series": _lower_series_weekend_entry_lists(),
+    }
+    return result, session
+
+
+def api_race_weekend_run_qualifying(pending_session: dict):
+    """Step 2: Run Qualifying. Produces the starting lineup + DNQs."""
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, pending_session
+
+    if not session["qualifying_done"]:
+        engine.run_qualifying(session)
+
+    # For Daytona, this generic endpoint is only a fallback for callers that
+    # aren't using the dedicated Speedweeks flow (see api_speedweeks_* below)
+    # -- the real UI always uses those instead. qualifying_results stays
+    # empty here until the Duels actually run and build the grid, so fall
+    # back to the full qualifying order (still correctly pole-sitter-first)
+    # rather than showing nothing.
+    starting_lineup = session.get("qualifying_results") or session.get("all_qualifying_results", [])
+
+    # The lineup and DNQ list need number colors too (they had none, so the
+    # badges fell back to a placeholder look). Use the same per-race rules as
+    # this race's results (alternate / patriotic / throwback schemes), so a
+    # car's badge in the lineup matches its badge in the race results. Work
+    # on copies so the race session's own rows aren't touched.
+    def _colored(rows):
+        copies = []
+        for row in rows or []:
+            row = dict(row)
+            row.pop("number_colors", None)
+            row.pop("number_colors_alt", None)
+            copies.append(row)
+        return _attach_race_result_number_colors(copies, engine.current_year, session["race_index"])
+
+    starting_lineup = _colored(starting_lineup)
+    dnq_rows = _colored(session.get("dnq_results", []))
+
+    result = {
+        "race_index": session["race_index"],
+        "track": {
+            "name": session["track"].get("name"),
+            "display_name": engine.get_race_display_name(session["track"]),
+            "type": session["track"].get("type"),
+            "laps": session["track"].get("laps"),
+            "track_length": session["track"].get("track_length"),
+        },
+        "qualifying_done": session["qualifying_done"],
+        "race_done": session["race_done"],
+        "starting_lineup": starting_lineup,
+        "dnq_results": dnq_rows,
+        "max_field_size": engine.MAX_RACE_FIELD_SIZE,
+    }
+    return result, session
+
+
+def _lower_series_key(series):
+    return series if series in engine.ALL_LOWER_SERIES_KEYS else "truck"
+
+
+def api_lower_series_status(series):
+    """Whether this series races this week, and whether this week's race
+    has already been run (so the frontend can show RUN RACE vs VIEW
+    RESULTS without re-simulating on every status check)."""
+    series = _lower_series_key(series)
+    races_this_week = engine.is_lower_series_race_week(series)
+    last_result = engine.lower_series_last_result(series)
+    already_run = bool(
+        last_result
+        and last_result.get("year") == engine.current_year
+        and last_result.get("race_number") == engine.current_race + 1
+    )
+    return {
+        "series": engine.get_series_name(series),
+        "enabled": engine.is_series_enabled(series),
+        "races_this_week": races_this_week,
+        "already_run": already_run,
+        "chase_drivers": _lower_series_chase_driver_names(series),
+    }
+
+
+def api_run_lower_series_race(series):
+    """Run this week's race for the given series. Idempotent for the
+    current week -- if it's already been run this week, just returns the
+    same cached result instead of re-simulating (and double-counting
+    standings stats)."""
+    series = _lower_series_key(series)
+    status = api_lower_series_status(series)
+    if not status["races_this_week"]:
+        return None, f"The {status['series']} doesn't race this week."
+    if status["already_run"]:
+        cached = engine.lower_series_last_result(series)
+        return cached, None
+    result = engine.run_lower_series_race(series)
+    if not result:
+        return None, f"Couldn't build a {status['series']} field this week."
+    return result, None
+
+
+def api_lower_series_last_result(series):
+    """The most recently run result for this series (top 10, plus the full
+    finishing order in full_results for races run since that was added), or
+    None if none has been run yet this week/season."""
+    series = _lower_series_key(series)
+    return engine.lower_series_last_result(series)
+
+
+def _mark_lower_series_chase_eliminated(series, rows):
+    """Live Chase standings: mark Chase drivers who can no longer catch the
+    leader (more than LOWER_SERIES_MAX_POINTS_PER_RACE (76) points per race
+    left behind)."""
+    for row in rows:
+        row["chase_eliminated"] = False
+    if not engine.is_lower_series_chase_active(series):
+        return
+    chase_rows = [r for r in rows if r.get("chase_seed") and r.get("full_time")]
+    if len(chase_rows) < 2:
+        return
+    history = engine.lower_series_results_history_list(series)
+    races_left = sum(
+        1 for i in engine.get_lower_series_race_indices(series)
+        if i >= len(history) or not history[i]
+    )
+    leader_points = max(r["points"] for r in chase_rows)
+    for row in chase_rows:
+        row["chase_eliminated"] = leader_points - row["points"] > races_left * engine.LOWER_SERIES_MAX_POINTS_PER_RACE
+
+
+def api_lower_series_standings(series):
+    """This season's standings for the series plus its Chase status."""
+    series = _lower_series_key(series)
+    chase_races, field_size = engine.get_lower_series_chase_settings(series)
+    rows = engine.get_lower_series_standings_rows(series)
+    _mark_lower_series_chase_eliminated(series, rows)
+    return {
+        "rows": rows,
+        "chase_enabled": bool(engine.chase_enabled) and engine.get_lower_series_chase_start_index(series) is not None,
+        "chase_active": engine.is_lower_series_chase_active(series),
+        "chase_field_size": field_size,
+        "chase_races": chase_races,
+        "regular_season_races_left": engine.get_lower_series_regular_season_races_left(series),
+        "stages_enabled": engine.stages_enabled,
+        "race_grid": _lower_race_grid(series),
+    }
+
+
+def _lower_series_week_race_name(series, track, saved, off_week):
+    """The name of this series' race that week: what the run race was
+    called (races from before race names were added were saved as
+    "National Series @ Track", so those show the race's name now), else
+    the race on the schedule; None on an off week."""
+    if off_week:
+        return None
+    saved_name = (saved or {}).get("race_name") or ""
+    if saved_name and " Series @ " not in saved_name:
+        return saved_name
+    return engine.lower_series_race_info(track, series)["race_name"]
+
+
+def api_lower_series_schedule(series):
+    """Full current-season schedule for the given series, mirroring
+    api_schedule()'s Cup Series shape closely enough for the frontend to
+    reuse the same kind of table: one row per week, with off-weeks
+    marked instead of treated as just-not-run-yet, and a winner once
+    that week's race has actually happened. The displayed number only
+    counts actual race weeks for this series (off weeks are shown but
+    don't get their own number), and the name shown is just the track,
+    not the Cup race's own name for that week."""
+    series = _lower_series_key(series)
+    history = engine.lower_series_results_history_list(series)
+    rows = []
+    race_count = 0
+    for i, track in enumerate(engine.schedule):
+        saved = history[i] if i < len(history) else None
+        off_week = not engine.is_lower_series_week(series, i)
+        if not off_week:
+            race_count += 1
+        winner_entry = saved["results"][0] if saved and saved.get("results") else None
+        rows.append({
+            "race_number": None if off_week else race_count,
+            "race_index": i,
+            "name": track.get("name", "Unknown"),
+            # This series' own race name that weekend (e.g. "Daytona 300").
+            "race_name": _lower_series_week_race_name(series, track, saved, off_week),
+            "laps": None if off_week else engine.lower_series_race_info(track, series)["laps"],
+            # The EV Series races an oval's infield road course.
+            "track_length": (engine.get_series_track(series, i).get("track_length") if series in engine.OWN_CAR_SERIES and not off_week
+                             else track.get("track_length")),
+            "type": track.get("type"),
+            "off_week": off_week,
+            "completed": bool(saved),
+            "winner_name": winner_entry["driver"] if winner_entry else None,
+            "winner_number": winner_entry.get("number") if winner_entry else None,
+            "winner_number_colors": winner_entry.get("number_colors") if winner_entry else None,
+            "is_next": (engine.current_race == i) and not saved and not off_week,
+        })
+        rows[-1]["miles"] = _race_miles(rows[-1]["laps"], rows[-1]["track_length"])
+    return rows
+
+
+def api_race_past_winners(series: str, race_name: str):
+    """Every winner of a race (by its name) in the league's history, newest
+    first: {"series", "race_name", "winners": [{"year", "driver", "number",
+    "number_colors", "team"}]}. Cup races come from the saved results;
+    National/Truck/ARCA races from the permanent lower-series win record."""
+    winners = []
+    if series == "cup":
+        for item in engine.get_completed_race_stream():
+            race = item["race"]
+            if race.get("race_name") != race_name or not race.get("winner") or race.get("winner") == "N/A":
+                continue
+            row = next((r for r in race.get("results") or [] if r.get("driver") == race["winner"]), {})
+            winners.append({
+                "year": item["year"], "driver": race["winner"],
+                "number": race.get("winner_number") or row.get("number"),
+                "number_colors": race.get("winner_number_colors") or row.get("number_colors")
+                or engine.get_number_colors_for_driver(race["winner"]),
+                "team": row.get("team"),
+            })
+    elif series in engine.ALL_LOWER_SERIES_KEYS:
+        for year in sorted(engine.lower_series_win_history):
+            for win in engine.lower_series_win_history.get(year) or []:
+                if win.get("series") != series:
+                    continue
+                name = win.get("race_name")
+                if not name or " Series @ " in name:
+                    # Wins saved before race names were recorded: name the
+                    # race from the schedule week it was run on (or that
+                    # track's week if the schedule has since moved).
+                    idx = win.get("race_index")
+                    track = engine.schedule[idx] if isinstance(idx, int) and 0 <= idx < len(engine.schedule) else None
+                    if not track or track.get("name") != win.get("track"):
+                        track = next((t for t in engine.schedule if t.get("name") == win.get("track")), None)
+                    name = engine.lower_series_race_info(track, series)["race_name"] if track else None
+                if name != race_name:
+                    continue
+                winners.append({
+                    "year": year, "driver": win.get("driver"), "number": win.get("number"),
+                    "number_colors": win.get("number_colors"), "team": None,
+                })
+    winners.sort(key=lambda w: -int(w["year"]))
+    return {"series": series, "race_name": race_name, "winners": winners}
+
+
+def lower_series_saved_race(series, year, race_index):
+    """A run National/Truck/ARCA/EV/Junior race: this season's, or a
+    finished season's from the race archive (None if not kept)."""
+    if year is None or year == engine.current_year:
+        history = engine.lower_series_results_history_list(series)
+    else:
+        history = ((engine.lower_series_race_archive or {}).get(year) or {}).get(series) or []
+    if 0 <= race_index < len(history):
+        return history[race_index]
+    return None
+
+
+def api_lower_series_race_result(series, race_index: int, year=None):
+    """One specific past race's result (top 10, plus full_results when
+    saved) for the given series, or
+    None if that week hasn't been run (or was an off week)."""
+    series = _lower_series_key(series)
+    if year is not None and year != engine.current_year:
+        return _with_playback_type(series, lower_series_saved_race(series, year, race_index))
+    history = engine.lower_series_results_history_list(series)
+    if 0 <= race_index < len(history):
+        return _with_playback_type(series, history[race_index])
+    return None
+
+
+def _with_playback_type(series, result):
+    """A lower-series result with its track type for Race Events playback
+    (races saved before it was kept get it from the track; a copy, so
+    viewing doesn't change the saved race)."""
+    if not result or result.get("playback_type"):
+        return result
+    if series == "ev":
+        kind = "road_course"
+    elif series == "junior":
+        kind = "short_track"
+    else:
+        track = next((t for t in engine.schedule + engine.potential_races + engine.street_courses
+                      if t.get("name") == result.get("track")), None)
+        kind = engine.playback_track_type(track) if track else None
+    return {**result, "playback_type": kind} if kind else result
+
+
+def api_race_weekend_run_race(pending_session: dict):
+    """Step 3: Run Race. Runs qualifying first if it somehow hasn't
+    happened yet (matches run_race()'s own safety check), then the race
+    itself, saves race history, advances current_race, and clears the
+    pending session since this race weekend is now complete."""
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, None
+
+    race_index = session["race_index"]
+    if not session["race_done"]:
+        engine.run_race(session)
+
+    engine.race_history[race_index] = engine.build_saved_race_result(session, race_index)
+    _attach_saved_race_colors(engine.race_history[race_index], engine.current_year, race_index)
+    engine.apply_daytona_2027_special_changes()
+
+    if race_index == engine.REGULAR_SEASON_RACES - 1 and engine.chase_enabled:
+        if engine.championship_format == "playoffs":
+            engine.apply_playoffs_reset()
+        else:
+            engine.apply_chase_reset()
+
+    # Catch any National/Truck Series race for this week the player didn't
+    # already run manually via the Race Weekend page's own buttons --
+    # api_run_lower_series_race() is idempotent (a no-op if it's already
+    # been run this week) and self-guards on off weeks, so it's always
+    # safe to call here regardless of what the player already did.
+    api_run_lower_series_race("national")
+    api_run_lower_series_race("truck")
+    api_run_lower_series_race("arca")
+    api_run_lower_series_race("ev")
+    api_run_lower_series_race("junior")
+
+    engine.current_race = race_index + 1
+
+    result = _session_to_dict(session, race_index)
+    result["season_complete"] = engine.current_race >= len(engine.schedule)
+    # Race weekend is complete -- nothing left pending.
+    return result, None
+
+
+
+# ---------------------------------------------------------------------------
+# Speedweeks (Daytona 500 only)
+# ---------------------------------------------------------------------------
+# Mirrors the same "session dict passed in, (result, session) passed back"
+# shape as the api_race_weekend_* functions above -- main.py threads it
+# through CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] the exact same way.
+#
+# Each step's ensure_* helper cascades backward through any steps that
+# haven't run yet, so e.g. running Duel 1 before The Clash silently runs
+# The Clash first -- the results stay internally consistent no matter what
+# order the person clicks buttons in.
+
+def _track_info(session):
+    return {
+        "name": session["track"].get("name"),
+        "display_name": engine.get_race_display_name(session["track"]),
+        "type": session["track"].get("type"),
+        "playback_type": engine.playback_track_type(session["track"]),
+        "laps": session["track"].get("laps"),
+        "track_length": session["track"].get("track_length"),
+    }
+
+
+def _ensure_clash(session):
+    if not session.get("clash_done"):
+        engine.run_speedweeks_clash(session)
+
+
+def _ensure_qualifying(session):
+    _ensure_clash(session)
+    if not session.get("qualifying_done"):
+        engine.run_qualifying(session)
+        engine.build_daytona_duel_fields(session)
+
+
+def _ensure_duel(session, duel_number):
+    _ensure_qualifying(session)
+    if duel_number == 2:
+        _ensure_duel(session, 1)
+    if not session.get(f"duel{duel_number}_done"):
+        engine.run_daytona_duel(session, duel_number)
+
+
+def _ensure_grid(session):
+    _ensure_duel(session, 2)
+    if not session.get("grid_assembled"):
+        engine.build_daytona_starting_lineup(session)
+
+
+def _clash_entry_row(entry):
+    return {
+        "number": entry.get("number", "?"),
+        "driver": entry.get("driver"),
+        "team": entry.get("team"),
+        "qualified_via": entry.get("qualified_via", []),
+    }
+
+
+def _duel_result_row(r):
+    """entry_status/transfer_status are exposed so the frontend can show a
+    TRANSFERRED/DNQ tag for open cars only -- chartered cars (and whichever
+    driver already owns the front-row spot) get no tag at all. duel_points
+    is the real-life points (top-10 finishers, DUEL_POINTS_SYSTEM) this
+    finish earned toward the season standings."""
+    return {
+        "position": r.get("position"),
+        "number": r.get("number", "?"),
+        "driver": r.get("driver"),
+        "team": r.get("team"),
+        "entry_status": r.get("entry_status", "open"),
+        "transfer_status": r.get("transfer_status"),
+        "duel_points": r.get("duel_points", 0),
+        "status": r.get("status") or "",
+    }
+
+
+def api_speedweeks_status(pending_session: dict):
+    """Read-only: what's already been simulated this Daytona week, without
+    running anything. Used so the frontend can restore its button/step
+    state correctly if the person navigates away and back mid-Speedweeks,
+    instead of it looking like everything reset."""
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, pending_session
+    result = {
+        "race_index": session["race_index"],
+        "track": _track_info(session),
+        "clash_done": bool(session.get("clash_done")),
+        "qualifying_done": bool(session.get("qualifying_done")),
+        "duel1_done": bool(session.get("duel1_done")),
+        "duel2_done": bool(session.get("duel2_done")),
+        "grid_assembled": bool(session.get("grid_assembled")),
+        "race_done": bool(session.get("race_done")),
+    }
+    return result, session
+
+
+def api_speedweeks_clash_field(pending_session: dict):
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, pending_session
+    field = engine.build_speedweeks_clash_field(session)
+    rows = [_clash_entry_row(e) for e in field]
+    rows.sort(key=lambda r: engine.sort_car_number_value(r["number"]))
+    _attach_current_number_colors(rows)
+    result = {
+        "race_index": session["race_index"],
+        "track": _track_info(session),
+        "clash_done": bool(session.get("clash_done")),
+        "entries": rows,
+    }
+    return result, session
+
+
+def api_speedweeks_run_clash(pending_session: dict):
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, pending_session
+    _ensure_clash(session)
+    rows = [
+        {"position": r["position"], "number": r.get("number", "?"), "driver": r.get("driver"), "team": r.get("team"),
+         "status": r.get("status", "")}
+        for r in session["clash_results"]
+    ]
+    _attach_current_number_colors(rows)
+    cache = engine.clash_result_cache or {}
+    result = {
+        "race_index": session["race_index"],
+        "track": _track_info(session),
+        "clash_done": True,
+        "results": rows,
+        "race_events": cache.get("race_events") or [] if cache.get("year") == engine.current_year else [],
+        "laps": engine.EXHIBITIONS_2027["The Clash"]["laps"],
+        "track_type": session["track"].get("type"),
+    }
+    return result, session
+
+
+def api_speedweeks_run_qualifying(pending_session: dict):
+    """Front row only -- the rest of the field is set by the Duels. Returns
+    the FULL qualifying order (not just P1/P2) so the person can see every
+    car's speed and which Duel it feeds into."""
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, pending_session
+    _ensure_qualifying(session)
+    duel1_field, duel2_field = session["duel1_field"], session["duel2_field"]
+    duel_of = {}
+    for r in duel1_field:
+        duel_of[r["driver"]] = 1
+    for r in duel2_field:
+        duel_of[r["driver"]] = 2
+
+    rows = []
+    for r in session["all_qualifying_results"]:
+        rank = r["qualifying_rank"]
+        rows.append({
+            "rank": rank,
+            "number": r.get("number", "?"),
+            "driver": r.get("driver"),
+            "team": r.get("team"),
+            "locked": "pole" if rank == 1 else "outside_pole" if rank == 2 else None,
+            "duel": None if rank <= 2 else duel_of.get(r.get("driver")),
+        })
+    _attach_current_number_colors(rows)
+    result = {
+        "race_index": session["race_index"],
+        "track": _track_info(session),
+        "qualifying_done": True,
+        "qualifying_order": rows,
+    }
+    return result, session
+
+
+def api_speedweeks_run_duel(pending_session: dict, duel_number: int):
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, pending_session
+    _ensure_duel(session, duel_number)
+    rows = [_duel_result_row(r) for r in session[f"duel{duel_number}_results"]]
+    _attach_current_number_colors(rows)
+    cache = engine.duel_result_cache or {}
+    result = {
+        "race_index": session["race_index"],
+        "track": _track_info(session),
+        "duel_number": duel_number,
+        "race_events": (cache.get(f"duel{duel_number}_events") or []) if cache.get("year") == engine.current_year else [],
+        "laps": engine.DUEL_LAPS,
+        f"duel{duel_number}_done": True,
+        "results": rows,
+    }
+    return result, session
+
+
+def api_speedweeks_starting_lineup(pending_session: dict):
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, pending_session
+    _ensure_grid(session)
+    rows = []
+    for i, r in enumerate(session["qualifying_results"], start=1):
+        rows.append({
+            "pos": i,
+            "number": r.get("number", "?"),
+            "driver": r.get("driver"),
+            "team": r.get("team"),
+            "set_by": r.get("set_by", ""),
+            "sent_to_rear": bool(r.get("sent_to_rear")),
+            "entry_status": r.get("entry_status"),
+        })
+    _attach_current_number_colors(rows)
+    result = {
+        "race_index": session["race_index"],
+        "track": _track_info(session),
+        "grid_assembled": True,
+        "starting_lineup": rows,
+        "dnq_results": _attach_current_number_colors([
+            {"number": r.get("number", "?"), "driver": r.get("driver"), "team": r.get("team")}
+            for r in session.get("dnq_results", [])
+        ]),
+    }
+    return result, session
+
+
+def api_speedweeks_run_race(pending_session: dict):
+    """Same finish line as api_race_weekend_run_race -- ensures the grid is
+    fully assembled (cascading through Clash/Qualifying/Duels if needed),
+    then hands off to the exact same run_race()/history-saving/current_race-
+    advancing logic every other race weekend uses."""
+    session = api_get_or_create_pending_session(pending_session)
+    if session is None:
+        return None, None
+    _ensure_grid(session)
+    return api_race_weekend_run_race(session)
+
+
+# ---------------------------------------------------------------------------
+# Standings / Schedule
+# ---------------------------------------------------------------------------
+
+def api_chase_stats():
+    """Chase-only stats table (Total Points, Points during Chase, Chase Avg.,
+    Wins, Top-5, Top-10, Stage W -- all counted from just the 10 Chase races,
+    not the whole season) plus each Chase driver's finish in every Chase
+    race so far, with '-' for any race they didn't start (not yet run, or
+    they missed it for any reason). Returns None outside the Chase."""
+    if not engine.chase_active or not engine.chase_field:
+        return None
+
+    chase_race_indices = list(range(engine.REGULAR_SEASON_RACES, len(engine.schedule)))
+    races = []
+    for idx in chase_race_indices:
+        saved = engine.race_history[idx] if idx < len(engine.race_history) else None
+        races.append({
+            "race_index": idx,
+            "race_number": idx + 1,
+            "race_name": saved.get("race_name") if saved else engine.get_race_display_name(engine.schedule[idx]),
+            "completed": bool(saved),
+        })
+
+    sorted_items = engine.sort_standings_items(
+        [(driver, engine.standings.get(driver, 0)) for driver in engine.chase_field]
+    )
+
+    rows = []
+    for driver, total_points in sorted_items:
+        seed = engine.chase_field.index(driver) + 1
+        seed_points = engine.CHASE_SEED_POINTS[seed - 1] if seed - 1 < len(engine.CHASE_SEED_POINTS) else 0
+        chase_points = total_points - seed_points
+
+        wins = top5 = top10 = stage_wins = 0
+        finishes = []
+        for idx in chase_race_indices:
+            saved = engine.race_history[idx] if idx < len(engine.race_history) else None
+            if not saved:
+                finishes.append(None)
+                continue
+            result = next((r for r in saved.get("results", []) if r.get("driver") == driver), None)
+            if not result or not isinstance(result.get("position"), int):
+                finishes.append(None)
+                continue
+            pos = result["position"]
+            finishes.append(pos)
+            if pos == 1:
+                wins += 1
+            if pos <= 5:
+                top5 += 1
+            if pos <= 10:
+                top10 += 1
+            if saved.get("stage_1_winner") == driver:
+                stage_wins += 1
+            if saved.get("stage_3_winner") == driver:
+                stage_wins += 1
+            if saved.get("stage_2_winner") == driver:
+                stage_wins += 1
+
+        rows.append({
+            "seed": seed,
+            "chase_label": engine.get_chase_label(driver).strip(),
+            "driver": driver,
+            "number": engine.get_driver_number(driver),
+            "team": engine.get_driver_team_name(driver),
+            "eliminated": driver in engine.chase_eliminated_drivers,
+            "total_points": total_points,
+            "chase_points": chase_points,
+            "chase_avg_finish": engine.format_chase_avg_finish(driver),
+            "starts": sum(1 for f in finishes if f is not None),
+            "wins": wins,
+            "top5": top5,
+            "top10": top10,
+            "stage_wins": stage_wins,
+            "finishes": finishes,
+        })
+
+    _attach_current_number_colors(rows)
+    return {"races": races, "drivers": rows, "stages_enabled": engine.stages_enabled}
+
+
+def _cup_poles_by_driver(races):
+    """{driver: poles} from a season's saved Cup races (each records its
+    pole sitter)."""
+    poles = {}
+    for race in races or []:
+        pole = (race or {}).get("pole")
+        if pole and pole != "N/A":
+            poles[pole] = poles.get(pole, 0) + 1
+    return poles
+
+
+def _cup_race_grid(races, schedule=None, key="driver"):
+    """A Cup season's race-by-race finishes for the standings pages'
+    Results view: {"races": [{"race_number", "race_name", "completed"}],
+    "finishes": {driver (or car number): [finish per race]}}. The current
+    season lists every scheduled race (not-yet-run ones empty)."""
+    count = len(schedule) if schedule is not None else len(races or [])
+    columns, finishes = [], {}
+    for idx in range(count):
+        saved = races[idx] if idx < len(races or []) else None
+        name = (saved or {}).get("race_name") or (
+            engine.get_race_display_name(schedule[idx]) if schedule is not None else f"Race {idx + 1}")
+        columns.append({"race_number": idx + 1, "race_name": name, "completed": bool(saved)})
+        for row in (saved or {}).get("results") or []:
+            k = row.get(key) if key == "driver" else str(row.get(key))
+            cell = engine.standings_finish_cell(row)
+            if k and cell is not None:
+                finishes.setdefault(k, [None] * count)[idx] = cell
+        for row in (saved or {}).get("dnq_results") or []:
+            k = row.get(key) if key == "driver" else str(row.get(key))
+            if k and k not in ("N/A", "?"):
+                cells = finishes.setdefault(k, [None] * count)
+                if cells[idx] is None:
+                    cells[idx] = "DNQ"
+    return {"races": columns, "finishes": finishes}
+
+
+def _lower_race_grid(series, year=None):
+    """The same race-by-race view for a National/Truck/ARCA/EV/Junior
+    season. The current season comes from its saved results (every race
+    week on the schedule); a finished one from the finishes kept with each
+    standings row and that year's winners (None if that season predates
+    them)."""
+    if year is None or year == engine.current_year:
+        history = engine.lower_series_results_history_list(series)
+        weeks = [i for i in range(len(engine.schedule))
+                 if engine.is_lower_series_week(series, i) or (i < len(history) and history[i])]
+        columns, finishes = [], {}
+        for col, i in enumerate(weeks):
+            saved = history[i] if i < len(history) else None
+            columns.append({"race_number": col + 1, "completed": bool(saved),
+                            "race_name": _lower_series_week_race_name(series, engine.schedule[i], saved, False)})
+            for row in (saved or {}).get("full_results") or (saved or {}).get("results") or []:
+                cell = engine.standings_finish_cell(row)
+                if row.get("driver") and cell is not None:
+                    finishes.setdefault(row["driver"], [None] * len(weeks))[col] = cell
+        return {"races": columns, "finishes": finishes}
+    season = engine.lower_series_standings_dict(series).get(year) or {}
+    if not any((entry or {}).get("finish_log") for entry in season.values()):
+        return None
+    wins = sorted((w for w in engine.lower_series_win_history.get(year) or [] if w.get("series") == series),
+                  key=lambda w: w.get("race_index", 0))
+    indices = [w.get("race_index") for w in wins]
+    for entry in season.values():
+        for idx, _cell in (entry or {}).get("finish_log") or []:
+            if idx not in indices:
+                indices.append(idx)
+    indices.sort()
+    names = {w.get("race_index"): w.get("race_name") for w in wins}
+    columns = [{"race_number": col + 1, "race_name": names.get(idx) or f"Race {col + 1}", "completed": True}
+               for col, idx in enumerate(indices)]
+    position = {idx: col for col, idx in enumerate(indices)}
+    finishes = {}
+    for driver, entry in season.items():
+        log = (entry or {}).get("finish_log") or []
+        if log:
+            cells = [None] * len(indices)
+            for idx, cell in log:
+                cells[position[idx]] = cell
+            finishes[driver] = cells
+    return {"races": columns, "finishes": finishes}
+
+
+def api_standings():
+    # Standings for the CURRENT season should include anyone who actually
+    # started a race this season, regardless of whether they're still on
+    # an active roster right now -- a driver who suffers a career-ending
+    # injury (or retires, or loses their ride) mid-season genuinely raced
+    # those races and earned those points, and disappearing from the
+    # season's own standings is wrong even though they're no longer
+    # active going forward. (Previously also required the driver to be in
+    # get_active_driver_names(), which incorrectly hid exactly this case.)
+    active_standings = {
+        driver: points
+        for driver, points in engine.standings.items()
+        if engine.season_stats.get(driver, {}).get("starts", 0) > 0
+    }
+    sorted_standings = engine.sort_standings_items(active_standings.items())
+    poles = _cup_poles_by_driver(engine.race_history)
+    rows = []
+    for position, (driver, points) in enumerate(sorted_standings, start=1):
+        stats = engine.season_stats.get(driver, {
+            "wins": 0, "top5": 0, "top10": 0, "starts": 0, "laps_led": 0,
+        })
+        rows.append({
+            "position": position,
+            "driver": driver,
+            "number": engine.get_driver_number(driver),
+            "team": engine.get_driver_team_name(driver),
+            "points": points,
+            "avg_finish": engine.format_avg_finish(stats),
+            "chase_avg_finish": engine.format_chase_avg_finish(driver) if engine.chase_active else None,
+            "chase_label": engine.get_chase_label(driver).strip(),
+            "chase_eliminated": driver in engine.chase_eliminated_drivers,
+            "starts": stats["starts"],
+            "wins": stats["wins"],
+            "top5": stats["top5"],
+            "top10": stats["top10"],
+            "stage_wins": stats.get("stage_wins", 0),
+            "poles": poles.get(driver, 0),
+            "rookie": engine.is_rookie_driver(driver),
+        })
+    races_left = max(0, engine.REGULAR_SEASON_RACES - engine.current_race)
+    _attach_current_number_colors(rows)
+    return {
+        "chase_active": engine.chase_active,
+        "regular_season_races_left": races_left,
+        "rows": rows,
+        "stages_enabled": engine.stages_enabled,
+        "race_grid": _cup_race_grid(engine.race_history, engine.schedule),
+    }
+
+
+def api_non_chase_standings():
+    """Standings as if the Chase format didn't exist -- continuous points
+    accumulation all season, open to every driver who's started a race
+    this season, not just the 16-driver Chase field. Identical to the
+    regular Cup Series standings before the Chase starts; diverges once
+    apply_chase_reset() would otherwise overwrite the 16 Chase drivers'
+    running totals."""
+    active_standings = {
+        driver: engine.get_non_chase_points(driver)
+        for driver in engine.standings
+        if engine.season_stats.get(driver, {}).get("starts", 0) > 0
+    }
+    sorted_standings = engine.sort_standings_items(active_standings.items())
+    poles = _cup_poles_by_driver(engine.race_history)
+    rows = []
+    for position, (driver, points) in enumerate(sorted_standings, start=1):
+        stats = engine.season_stats.get(driver, {
+            "wins": 0, "top5": 0, "top10": 0, "starts": 0, "laps_led": 0,
+        })
+        rows.append({
+            "position": position,
+            "driver": driver,
+            "number": engine.get_driver_number(driver),
+            "team": engine.get_driver_team_name(driver),
+            "points": points,
+            "avg_finish": engine.format_avg_finish(stats),
+            "starts": stats["starts"],
+            "wins": stats["wins"],
+            "top5": stats["top5"],
+            "top10": stats["top10"],
+            "stage_wins": stats.get("stage_wins", 0),
+            "poles": poles.get(driver, 0),
+            "rookie": engine.is_rookie_driver(driver),
+        })
+    _attach_current_number_colors(rows)
+    return {
+        "chase_active": engine.chase_active,
+        "rows": rows,
+        "stages_enabled": engine.stages_enabled,
+        "race_grid": _cup_race_grid(engine.race_history, engine.schedule),
+    }
+
+
+def _saved_race_stage_points(race):
+    """{driver: stage points} for one saved race (disqualified cars'
+    stage finishes don't count). Computed once per race, then looked up
+    for each car -- rebuilding it per car made History slow."""
+    disqualified = {res.get("driver") for res in race.get("results", []) if res.get("disqualified")}
+    totals = {}
+    for key in engine.STAGE_RESULT_KEYS:
+        stage = [r for r in (race.get(key) or []) if r.get("driver") not in disqualified]
+        for i, r in enumerate(stage[:len(engine.STAGE_POINTS_SYSTEM)]):
+            driver = r.get("driver")
+            totals[driver] = totals.get(driver, 0) + engine.STAGE_POINTS_SYSTEM[i]
+    return totals
+
+
+def _saved_result_owner_points(race, row, stage_points=None):
+    """Owner points one car earned in one saved race. Races saved since
+    owner standings were added carry "owner_points" (including Daytona
+    Duel points); older ones are rebuilt from the finishing position and
+    the saved stage results (Duel points weren't kept for those).
+    stage_points: that race's _saved_race_stage_points(), if already built."""
+    if "owner_points" in row:
+        return row.get("owner_points") or 0
+    if row.get("disqualified"):
+        return 0
+    position = row.get("position")
+    points = 0
+    if isinstance(position, int) and 1 <= position <= len(engine.POINTS_SYSTEM):
+        points = engine.POINTS_SYSTEM[position - 1]
+    if stage_points is None:
+        stage_points = _saved_race_stage_points(race)
+    return points + stage_points.get(row.get("driver"), 0)
+
+
+def _owner_playoff_boundaries(chase_races):
+    """Same round cut points as engine.get_playoff_round_boundaries(), for
+    a given Chase length (so a past season uses its own)."""
+    total = max(4, chase_races)
+    r1 = max(0, round(total * 0.3) - 1)
+    r2 = max(r1 + 1, round(total * 0.6) - 1)
+    r3 = max(r2 + 1, round(total * 0.9) - 1)
+    return r1, r2, r3, total - 1
+
+
+def _build_owner_standings_rows(races, colors_for_car, chase=None):
+    """Owner standings by car number from a season's saved races (a list
+    that may contain None for races not yet run). Each car keeps its
+    points no matter who drove it.
+
+    chase: that season's Chase settings (see engine.get_current_owner_
+    chase_settings) or None for a full-season points race. Owners get the
+    same Chase as drivers: once the regular season ends, the top
+    field_size full-time cars (by owner points) are reset to seed points.
+    "chase" -- most points after the final race wins, cars that can no
+    longer catch the leader are marked eliminated. "playoffs" -- the same
+    round cuts/reseeds as drivers, and the best finisher of the final 4 in
+    the last race is champion. Ties: wins, average finish, top 5s, top 10s.
+    colors_for_car(number, team, drivers, latest_row) -> colors.
+    Returns (rows, chase_started)."""
+    cars = {}
+    total_races = len(races)
+
+    def sort_key(number):
+        car = cars[number]
+        avg = car["finish_total"] / car["starts"] if car["starts"] else 999.0
+        return (-car["points"], -car["wins"], avg, -car["top5"], -car["top10"], engine.sort_car_number_value(car["number"]))
+
+    reg_races = chase["regular_season_races"] if chase else None
+    field_size = chase["field_size"] if chase else 0
+    chase_started = False
+    chase_field = []          # numbers, by seed
+    alive = []                # playoffs: numbers still in contention
+    playoff_round = 0
+    eliminated = set()
+    regular_season = {}
+
+    for idx, race in enumerate(races):
+        if not race:
+            continue
+        penalties = {}
+        for dq in race.get("disqualifications") or []:
+            if dq.get("points_penalty"):
+                key = str(dq.get("number"))
+                penalties[key] = penalties.get(key, 0) + dq["points_penalty"]
+        stage_points = None
+        # A car that ran a one-off number that week (Daytona 2027) scores
+        # for its season-long number ("owner_number").
+        owner_key = {
+            str(row.get("number")): str(row["owner_number"])
+            for row in race.get("results", []) if row.get("owner_number") not in (None, "")
+        }
+        for row in race.get("results", []):
+            if stage_points is None and "owner_points" not in row:
+                stage_points = _saved_race_stage_points(race)
+            run_number = str(row.get("number", "?"))
+            if run_number in ("?", ""):
+                continue
+            number = owner_key.get(run_number, run_number)
+            car = cars.setdefault(number, {
+                "number": row.get("owner_number") or row.get("number"), "team": row.get("team"), "points": 0,
+                "starts": 0, "wins": 0, "top5": 0, "top10": 0, "stage_wins": 0,
+                "finish_total": 0, "drivers": {}, "latest_row": row, "full_time": False,
+            })
+            car["team"] = row.get("team") or car["team"]
+            car["latest_row"] = row
+            if not chase_started:
+                car["full_time"] = row.get("entry_status") == "chartered" or bool(row.get("open_full_time"))
+            car["points"] += _saved_result_owner_points(race, row, stage_points) - penalties.pop(run_number, 0)
+            position = row.get("position")
+            if isinstance(position, int):
+                car["starts"] += 1
+                car["finish_total"] += position
+                car["wins"] += position == 1
+                car["top5"] += position <= 5
+                car["top10"] += position <= 10
+            driver = row.get("driver")
+            if driver:
+                car["drivers"][driver] = car["drivers"].get(driver, 0) + 1
+        for key in ("stage_1_winner_number", "stage_2_winner_number", "stage_3_winner_number"):
+            number = str(race.get(key, "?"))
+            number = owner_key.get(number, number)
+            if number in cars and race.get(key.replace("_number", "")) not in (None, "N/A"):
+                cars[number]["stage_wins"] += 1
+
+        if not chase:
+            continue
+        is_final = idx == total_races - 1
+        if chase_started and chase["format"] == "playoffs":
+            # Round cutoffs and reseeds, then the Championship 4 finale.
+            r1, r2, r3, _final = _owner_playoff_boundaries(chase["chase_races"])
+            boundary = {1: r1, 2: r2, 3: r3}.get(playoff_round)
+            if playoff_round < 4 and idx - reg_races == boundary:
+                ratio = {1: 0.75, 2: 0.5, 3: 0.25}[playoff_round]
+                target = max(4, round(field_size * ratio))
+                ranked = sorted(alive, key=sort_key)
+                eliminated.update(ranked[target:])
+                alive = ranked[:target]
+                playoff_round += 1
+                if playoff_round < 4:
+                    for seed_points, number in zip(engine.build_seed_points_table(len(alive)), alive):
+                        cars[number]["points"] = seed_points
+            if is_final and playoff_round == 4:
+                finish = [str(r.get("number")) for r in race.get("results", []) if str(r.get("number")) in alive]
+                if finish:
+                    champ = finish[0]
+                    highest_other = max((c["points"] for n, c in cars.items() if n != champ), default=0)
+                    cars[champ]["points"] = highest_other + 1000
+        if chase_started and not is_final and chase_field:
+            # Mathematical elimination, same check as the drivers' recap.
+            leader_points = max(cars[n]["points"] for n in chase_field)
+            max_points_left = max(0, total_races - (idx + 1)) * engine.MAX_POINTS_PER_RACE
+            for number in chase_field:
+                if leader_points - cars[number]["points"] > max_points_left:
+                    eliminated.add(number)
+        if idx == reg_races - 1 and not chase_started:
+            ranked = sorted(cars, key=sort_key)
+            for position, number in enumerate(ranked, start=1):
+                regular_season[number] = {"position": position, "points": cars[number]["points"]}
+            eligible = [n for n in ranked if cars[n]["full_time"]]
+            chase_field = eligible[:field_size]
+            for seed_points, number in zip(engine.build_seed_points_table(len(chase_field)), chase_field):
+                cars[number]["points"] = seed_points
+            alive = list(chase_field)
+            playoff_round = 1
+            chase_started = True
+
+    rows = []
+    for number in sorted(cars, key=sort_key):
+        car = cars[number]
+        drivers = sorted(car["drivers"].items(), key=lambda item: -item[1])
+        seed = chase_field.index(number) + 1 if number in chase_field else None
+        rows.append({
+            "number": car["number"],
+            "team": car["team"],
+            "drivers": [{"driver": name, "starts": starts} for name, starts in drivers],
+            "points": car["points"],
+            "avg_finish": round(car["finish_total"] / car["starts"], 1) if car["starts"] else None,
+            "starts": car["starts"],
+            "wins": car["wins"],
+            "top5": car["top5"],
+            "top10": car["top10"],
+            "stage_wins": car["stage_wins"],
+            "chase_seed": seed,
+            "chase_eliminated": number in eliminated,
+            "regular_season_position": (regular_season.get(number) or {}).get("position"),
+            "regular_season_points": (regular_season.get(number) or {}).get("points"),
+            "number_colors": colors_for_car(number, car["team"], [d for d, _ in drivers], car["latest_row"]),
+        })
+    for position, row in enumerate(rows, start=1):
+        row["position"] = position
+    return rows, chase_started
+
+
+def api_owner_standings():
+    """Current season Cup Series owner standings, by car number."""
+    def colors_for_car(number, team_name, drivers, latest_row):
+        team_data = engine.get_team_by_name(team_name)
+        for seat in (team_data or {}).get("seats", []):
+            if str(seat.get("number")) == number and seat.get("driver"):
+                return engine.get_number_colors_for_driver(seat["driver"])
+        if latest_row.get("number_colors"):
+            return latest_row["number_colors"]
+        return engine.get_number_colors_for_driver(drivers[0]) if drivers else None
+
+    # Once the Chase is on, use the settings recorded when it started;
+    # before that, the current settings decide what's coming.
+    upcoming = engine.get_current_owner_chase_settings()
+    chase = upcoming
+    if engine.chase_active:
+        chase = engine.owner_chase_settings_history.get(engine.current_year) or upcoming
+    rows, chase_started = _build_owner_standings_rows(engine.race_history, colors_for_car, chase)
+    return {
+        "rows": rows,
+        "stages_enabled": engine.stages_enabled,
+        "chase_active": chase_started,
+        "chase_enabled": chase is not None,
+        "chase_format": (chase or {}).get("format"),
+        "chase_field_size": (chase or {}).get("field_size"),
+        "regular_season_races_left": max(0, engine.REGULAR_SEASON_RACES - engine.current_race),
+        "race_grid": _cup_race_grid(engine.race_history, engine.schedule, key="number"),
+    }
+
+
+def api_clash_results():
+    """Full Clash finishing order for the CURRENT season, if it's been run.
+    api_schedule() only exposes the winner for the schedule row itself --
+    this is the complete field, for the schedule page's clickable Clash
+    row to show in a results popup (same idea as clicking a normal race)."""
+    cache = engine.clash_result_cache
+    if not cache or cache.get("year") != engine.current_year or not cache.get("results"):
+        return None
+    rows = [dict(r) for r in cache["results"]]
+    _attach_current_number_colors(rows)
+    return {
+        "year": cache["year"],
+        "field_size": cache.get("field_size", len(rows)),
+        "results": rows,
+        "race_events": cache.get("race_events") or [],
+        "laps": cache.get("laps") or engine.EXHIBITIONS_2027["The Clash"]["laps"],
+        "track_type": cache.get("track_type") or "superspeedway",
+    }
+
+
+def _race_miles(laps, track_length):
+    """Scheduled race distance in miles (laps x track length), to 0.1 mi;
+    None when either is unknown."""
+    try:
+        miles = float(laps) * float(track_length)
+    except (TypeError, ValueError):
+        return None
+    if miles <= 0:
+        return None
+    miles = round(miles, 1)
+    return int(miles) if miles == int(miles) else miles
+
+
+def api_schedule():
+    rows = []
+    allstar_index = engine.ALLSTAR_BEFORE_RACE_INDEX  # index of the race AFTER which All-Star runs
+    allstar_cache = engine.allstar_result_cache
+    allstar_year_matches = allstar_cache and allstar_cache.get("year") == engine.current_year
+    clash_cache = engine.clash_result_cache
+    clash_year_matches = clash_cache and clash_cache.get("year") == engine.current_year
+    lower_keys = [key for key in engine.ALL_LOWER_SERIES_KEYS if engine.is_series_enabled(key)]
+    lower_saved = {key: engine.lower_series_results_history_list(key) for key in lower_keys}
+
+    for i, race in enumerate(engine.schedule):
+        # Inject The Clash immediately before the Daytona 500 (always race 0).
+        if i == 0:
+            completed = clash_year_matches and bool(clash_cache.get("results"))
+            winner_entry = clash_cache["results"][0] if completed else None
+            rows.append({
+                "race_number": None,
+                "name": "The Clash",
+                "track": engine.EXHIBITIONS_2027["The Clash"]["track"],
+                "type": "exhibition",
+                "track_length": engine.schedule[0].get("track_length") if engine.schedule else None,
+                "laps": engine.EXHIBITIONS_2027["The Clash"]["laps"],
+                "completed": completed,
+                "winner": f"#{winner_entry['number']} {winner_entry['driver']}" if completed and winner_entry else None,
+                "winner_name": winner_entry["driver"] if completed and winner_entry else None,
+                "winner_number": winner_entry.get("number") if completed and winner_entry else None,
+                "winner_number_colors": engine.get_number_colors_for_driver(winner_entry["driver"]) if completed and winner_entry else None,
+                "is_next": (engine.current_race == 0) and not completed,
+                "is_clash": True,
+                "is_allstar": False,
+            })
+
+        # Inject the All-Star row before its week's race (the World 600 by
+        # default; the Editor's Schedule tab can move it).
+        if i == engine.ALLSTAR_BEFORE_RACE_INDEX - 1:
+            completed = allstar_year_matches and bool(allstar_cache.get("allstar_results"))
+            available = api_allstar_is_available()
+            allstar_track = engine.get_allstar_track() or {}
+            winner_entry = allstar_cache["allstar_results"][0] if completed else None
+            rows.append({
+                "race_number": None,
+                "name": allstar_cache.get("allstar_track", "All-Star Race") if allstar_year_matches else engine.get_open_track().get("race_name", "All-Star Race").replace("The Open at", "All-Star Race at"),
+                "type": "all_star",
+                "track": allstar_track.get("name"),
+                "track_length": allstar_track.get("track_length"),
+                "laps": allstar_track.get("laps"),
+                "completed": completed,
+                "winner": f"#{winner_entry['number']} {winner_entry['driver']}" if completed and winner_entry else None,
+                "winner_name": winner_entry["driver"] if completed and winner_entry else None,
+                "winner_number": winner_entry.get("number") if completed and winner_entry else None,
+                "winner_number_colors": engine.get_number_colors_for_driver(winner_entry["driver"]) if completed and winner_entry else None,
+                "is_next": available and not completed,
+                "is_allstar": True,
+            })
+
+        saved = engine.race_history[i] if i < len(engine.race_history) else None
+        winner_name = saved.get("winner") if saved else None
+        rows.append({
+            "race_number": i + 1,
+            "name": engine.get_race_display_name(race),
+            "track": race.get("name"),
+            "type": race.get("type"),
+            "track_length": race.get("track_length"),
+            "laps": race.get("laps"),
+            "completed": bool(saved),
+            "winner": engine.format_saved_winner(saved) if saved else None,
+            "winner_name": winner_name,
+            "winner_number": saved.get("winner_number") if saved else None,
+            "winner_number_colors": engine.get_number_colors_for_driver(winner_name) if winner_name and winner_name != "N/A" else None,
+            "is_next": (i == engine.current_race) and not saved and not api_allstar_is_available(),
+            "is_allstar": False,
+            "is_clash": False,
+            # The Schedule Grid: each enabled lower series' race that week
+            # (None on its off weeks).
+            "lower_series": {
+                key: (_lower_series_week_race_name(key, race, lower_saved[key][i] if i < len(lower_saved[key]) else None, False)
+                      if engine.is_lower_series_week(key, i) else None)
+                for key in lower_keys
+            },
+        })
+    for row in rows:
+        row["miles"] = _race_miles(row.get("laps"), row.get("track_length"))
+    return rows
+
+
+def api_race_result_detail(race_index: int):
+    if race_index < 0 or race_index >= len(engine.race_history):
+        return None
+    saved = engine.race_history[race_index]
+    if not saved:
+        return None
+    return _attach_saved_race_colors(saved, engine.current_year, race_index)
+
+
+def _manufacturer_for_team_year(team_name, year):
+    """The manufacturer a team ran in a given season (team_manufacturer_
+    history, whose inner year keys may be ints or strings after a save/
+    load), falling back to the team's current make."""
+    names = engine.get_team_name_aliases(engine.get_current_team_name_for(team_name) or team_name) | {team_name}
+    # Also every team (closed ones included) that has gone by this name: a
+    # team renamed and later closed or merged keeps its history under its
+    # last name, which the active-team lookup above can't see.
+    for other in engine.teams:
+        if team_name == other.get("name") or team_name in (other.get("former_names") or []):
+            names.add(other.get("name"))
+            names.update(other.get("former_names") or [])
+    for name in names:
+        yearly = engine.team_manufacturer_history.get(name) or {}
+        make = yearly.get(year, yearly.get(str(year)))
+        if make:
+            return make
+    team_data = engine.get_team_by_name(team_name)
+    return team_data.get("manufacturer") if team_data else None
+
+
+def manufacturer_points_for_finish(position):
+    """Real-life NASCAR manufacturer points: 40 for a win, 35 for 2nd, then
+    one fewer per spot (34 for 3rd, 33 for 4th ...), never below 1."""
+    try:
+        position = int(position)
+    except (TypeError, ValueError):
+        return 0
+    if position <= 0:
+        return 0
+    if position == 1:
+        return 40
+    return max(1, 37 - position)
+
+
+def _manufacturer_rows_from_races(races, make_for_team):
+    """Manufacturer standings the real-life way: in each race only each
+    make's highest-finishing car scores, on finishing position alone (no
+    stage points, no other bonuses). Ranked by points, then wins."""
+    from collections import defaultdict
+    make_wins, make_points = defaultdict(int), defaultdict(int)
+    for race in races:
+        if not race:
+            continue
+        best = {}
+        for r in race.get("results", []) or []:
+            try:
+                pos = int(r.get("position"))
+            except (TypeError, ValueError):
+                continue
+            make = make_for_team(r.get("team")) or "Unknown"
+            if make not in best or pos < best[make]:
+                best[make] = pos
+        for make, pos in best.items():
+            make_points[make] += manufacturer_points_for_finish(pos)
+            if pos == 1:
+                make_wins[make] += 1
+    rows = sorted(
+        [{"manufacturer": m, "wins": make_wins[m], "points": make_points[m]}
+         for m in set(make_wins) | set(make_points) if m != "Unknown"],
+        key=lambda r: (-r["points"], -r["wins"], r["manufacturer"]),
+    )
+    for i, r in enumerate(rows, start=1):
+        r["position"] = i
+    return rows
+
+
+def _season_manufacturer_rows(year, entries, races):
+    """A completed season's manufacturer standings, from its saved race
+    results (each car counts for the make its team ran that year)."""
+    cache = {}
+
+    def make_for(team_name):
+        if team_name not in cache:
+            cache[team_name] = _manufacturer_for_team_year(team_name, year)
+        return cache[team_name]
+
+    return _manufacturer_rows_from_races(races, make_for)
+
+
+def _format_year_ranges(years):
+    """[2026, 2027, 2028, 2031] -> "2026–2028, 2031"."""
+    years = sorted(set(years))
+    parts, start, prev = [], None, None
+    for y in years:
+        if start is None:
+            start = prev = y
+        elif y == prev + 1:
+            prev = y
+        else:
+            parts.append(f"{start}–{prev}" if prev != start else str(start))
+            start = prev = y
+    if start is not None:
+        parts.append(f"{start}–{prev}" if prev != start else str(start))
+    return ", ".join(parts)
+
+
+def api_manufacturer_history():
+    """History -> Manufacturers: every make that has raced in the Cup Series
+    in this league (a season counts if one of its cars started a race),
+    with the seasons it competed, its Cup wins and manufacturer titles, plus
+    the manufacturer champion of every completed season."""
+    from collections import defaultdict
+    seasons = defaultdict(set)
+    wins = defaultdict(int)
+    titles = defaultdict(int)
+    make_cache = {}
+
+    def make_for(team_name, year):
+        key = (team_name, year)
+        if key not in make_cache:
+            make_cache[key] = _manufacturer_for_team_year(team_name, year) or "Unknown"
+        return make_cache[key]
+
+    def tally_races(year, races):
+        for race in races:
+            if not race:
+                continue
+            for r in race.get("results", []):
+                make = make_for(r.get("team"), year)
+                seasons[make].add(year)
+                if r.get("position") == 1:
+                    wins[make] += 1
+
+    champions = []
+    for year in sorted(engine.race_winner_history):
+        races = engine.race_winner_history.get(year) or []
+        tally_races(year, races)
+        entries = engine.standings_history.get(year)
+        if not entries:
+            continue
+        rows = _season_manufacturer_rows(year, entries, races)
+        if rows:
+            champ = rows[0]
+            titles[champ["manufacturer"]] += 1
+            champions.append({
+                "year": year,
+                "manufacturer": champ["manufacturer"],
+                "wins": champ["wins"],
+                "points": champ["points"],
+                "runner_up": rows[1]["manufacturer"] if len(rows) > 1 else None,
+            })
+    current_year = engine.current_year
+    if current_year not in engine.race_winner_history:
+        tally_races(current_year, engine.race_history)
+
+    current_makes = {
+        t.get("manufacturer") for t in engine.teams
+        if not t.get("closed") and any(not engine.is_inactive_seat(s) for s in t.get("seats", []))
+    }
+    manufacturers = []
+    for make, years in seasons.items():
+        if make == "Unknown":
+            continue
+        manufacturers.append({
+            "manufacturer": make,
+            "years": _format_year_ranges(years),
+            "first_year": min(years),
+            "last_year": max(years),
+            "seasons": len(years),
+            "wins": wins[make],
+            "titles": titles[make],
+            "active": make in current_makes,
+        })
+    manufacturers.sort(key=lambda r: (-r["titles"], -r["wins"], r["first_year"], r["manufacturer"]))
+    champions.sort(key=lambda r: -r["year"])
+    return {
+        "current_year": current_year,
+        "season_in_progress": current_year not in engine.race_winner_history and any(engine.race_history),
+        "manufacturers": manufacturers,
+        "champions": champions,
+    }
+
+
+def _past_season_owner_rows(year, entries, races):
+    """A completed season's owner standings (by car number), with that
+    season's owner Chase settings. Returns (rows, chase_started, chase_settings)."""
+    chase_entries = [e for e in entries if e.get("made_chase")]
+    def past_colors_for_car(number, team_name, drivers, latest_row):
+        for driver in drivers:
+            entry = next((e for e in entries if e.get("driver") == driver), None)
+            if entry and str(entry.get("number")) == number and entry.get("number_colors"):
+                return entry["number_colors"]
+        return latest_row.get("number_colors")
+
+    owner_chase = engine.owner_chase_settings_history.get(year)
+    if owner_chase is None and chase_entries:
+        # A season finished before owner Chase settings were recorded: its
+        # driver Chase field size is known; the format is assumed to be the
+        # league's current one.
+        owner_chase = {
+            "format": "playoffs" if engine.championship_format == "playoffs" else "chase",
+            "field_size": len(chase_entries),
+            "regular_season_races": engine.REGULAR_SEASON_RACES,
+            "chase_races": max(1, len(races) - engine.REGULAR_SEASON_RACES),
+        }
+    owner_rows, owner_chase_started = _build_owner_standings_rows(races, past_colors_for_car, owner_chase)
+    return owner_rows, owner_chase_started, owner_chase
+
+
+def api_season_standings_tabs(year: int):
+    """Every standings tab for a completed season, rebuilt from what that
+    season saved: its final Cup standings (standings_history -- including
+    each driver's Chase qualification, regular-season position/points and
+    rookie flag), every race's full results (race_winner_history), and the
+    National/Truck Series standings and Chase records for that year.
+    Returns None if the season has no saved standings."""
+    entries = engine.standings_history.get(year)
+    if not entries:
+        return None
+    races = engine.race_winner_history.get(year) or []
+    stages_enabled = engine.stages_enabled
+
+    cup_rows = [dict(e) for e in entries]
+    season_poles = _cup_poles_by_driver(races)
+    for row in cup_rows:
+        row["poles"] = season_poles.get(row.get("driver"), 0)
+
+    # --- Chase Stats (only if that season had a Chase field) ---
+    chase_entries = sorted(
+        [e for e in entries if e.get("made_chase")],
+        key=lambda e: (e.get("regular_season_position") or 999),
+    )
+    chase = None
+    if chase_entries and len(races) > engine.REGULAR_SEASON_RACES:
+        chase_indices = list(range(engine.REGULAR_SEASON_RACES, len(races)))
+        chase_races = [
+            {
+                "race_index": idx,
+                "race_number": idx + 1,
+                "race_name": (races[idx] or {}).get("race_name") or f"Race {idx + 1}",
+                "completed": bool(races[idx]),
+            }
+            for idx in chase_indices
+        ]
+        chase_rows = []
+        for seed, e in enumerate(chase_entries, start=1):
+            driver = e.get("driver")
+            finishes, chase_points = [], 0
+            wins = top5 = top10 = stage_wins = 0
+            for idx in chase_indices:
+                race = races[idx] or {}
+                result = next((r for r in race.get("results", []) if r.get("driver") == driver), None)
+                if not result or not isinstance(result.get("position"), int):
+                    finishes.append(None)
+                    continue
+                pos = result["position"]
+                finishes.append(pos)
+                chase_points += result.get("race_points", 0) or 0
+                wins += pos == 1
+                top5 += pos <= 5
+                top10 += pos <= 10
+                stage_wins += sum(race.get(k) == driver for k in ("stage_1_winner", "stage_2_winner", "stage_3_winner"))
+            started = [f for f in finishes if f is not None]
+            chase_rows.append({
+                "seed": seed,
+                "chase_label": str(seed),
+                "driver": driver,
+                "number": e.get("number"),
+                "number_colors": e.get("number_colors"),
+                "team": e.get("team"),
+                "eliminated": False,
+                "total_points": e.get("points", 0),
+                "chase_points": chase_points,
+                "chase_avg_finish": f"{sum(started) / len(started):.1f}" if started else "--",
+                "starts": len(started),
+                "wins": wins,
+                "top5": top5,
+                "top10": top10,
+                "stage_wins": stage_wins,
+                "finishes": finishes,
+            })
+        chase_rows.sort(key=lambda r: (-r["total_points"], -r["wins"], r["seed"]))
+        chase = {"races": chase_races, "drivers": chase_rows, "stages_enabled": stages_enabled}
+
+    # --- Non-Chase standings: everyone's real points all season ---
+    chase_points_by_driver = {r["driver"]: r["chase_points"] for r in (chase or {}).get("drivers", [])}
+    non_chase_rows = []
+    for e in entries:
+        row = dict(e)
+        row["poles"] = season_poles.get(row.get("driver"), 0)
+        if e.get("made_chase") and e.get("regular_season_points") is not None and e.get("driver") in chase_points_by_driver:
+            row["points"] = e["regular_season_points"] + chase_points_by_driver[e["driver"]]
+        non_chase_rows.append(row)
+    # Ties keep that season's final Cup order -- the same tiebreakers the
+    # live standings used.
+    non_chase_rows.sort(key=lambda r: (-r.get("points", 0), r.get("position", 999)))
+    for position, row in enumerate(non_chase_rows, start=1):
+        row["position"] = position
+
+    # --- Manufacturer standings: full-time entries' points and wins ---
+    manufacturer_rows = _season_manufacturer_rows(year, entries, races)
+
+    # --- Rookie of the Year ---
+    roty_rows = [dict(e) for e in entries if e.get("rookie")]
+    roty_rows.sort(key=lambda r: (-r.get("points", 0), r.get("position", 999)))
+    for i, r in enumerate(roty_rows, start=1):
+        r["position"] = i
+
+    # --- Owner standings (by car number) ---
+    owner_rows, owner_chase_started, owner_chase = _past_season_owner_rows(year, entries, races)
+
+    # --- National / Truck Series ---
+    def lower(series_key):
+        rows = engine.get_lower_series_standings_rows(series_key, year=year)
+        chase_races, field_size = engine.get_lower_series_chase_settings(series_key)
+        info = engine.get_lower_series_chase_info(series_key, year)
+        return {
+            "rows": rows,
+            "chase_enabled": info is not None,
+            "chase_active": info is not None,
+            "chase_field_size": len(info["field"]) if info else field_size,
+            "chase_races": chase_races,
+            "regular_season_races_left": 0,
+            "stages_enabled": stages_enabled,
+            "race_grid": _lower_race_grid(series_key, year),
+        }
+
+    cup_grid = _cup_race_grid(races) if any(races) else None
+    return {
+        "year": year,
+        "stages_enabled": stages_enabled,
+        "cup": {"rows": cup_rows, "chase_active": bool(chase_entries), "regular_season_races_left": 0, "stages_enabled": stages_enabled,
+                "race_grid": cup_grid},
+        "chase_stats": chase,
+        "non_chase": {"rows": non_chase_rows, "chase_active": bool(chase_entries), "stages_enabled": stages_enabled,
+                      "race_grid": cup_grid},
+        "owner": {
+            "rows": owner_rows, "stages_enabled": stages_enabled,
+            "race_grid": _cup_race_grid(races, key="number") if any(races) else None,
+            "chase_active": owner_chase_started,
+            "chase_format": (owner_chase or {}).get("format"),
+            "chase_field_size": (owner_chase or {}).get("field_size"),
+        },
+        "manufacturer": manufacturer_rows,
+        "roty": roty_rows,
+        "national": lower("national"),
+        "truck": lower("truck"),
+        "arca": lower("arca"),
+        "ev": lower("ev"),
+        "junior": lower("junior"),
+    }
+
+
+def api_race_result_detail_by_year(year: int, race_index: int):
+    """Like api_race_result_detail, but for any completed season, not just
+    the current one in progress -- race_history resets every offseason, so
+    looking up a past year's race needs race_winner_history instead, which
+    keeps a full copy of each season's race_history at the moment it
+    completed (same build_saved_race_result shape, including the recap
+    article). Falls back to the current season's race_history if the
+    requested year IS the current year (which isn't in race_winner_history
+    yet, since that only gets written once a season fully completes)."""
+    if year == engine.current_year:
+        return api_race_result_detail(race_index)
+    season_results = engine.race_winner_history.get(year)
+    if not season_results or race_index < 0 or race_index >= len(season_results):
+        return None
+    return _attach_saved_race_colors(season_results[race_index], year, race_index)
+
+
+def api_nascar_news(full=False):
+    race_index = engine.current_race
+    cache_key = "stories_full" if full else "stories"
+
+    total_races = len(engine.schedule)
+    season_complete = race_index >= total_races
+    prev_year = engine.current_year - 1
+
+    # Four distinct states, in priority order:
+    # 1. Post-season recap: season just finished, silly season hasn't run yet
+    #    (race_index >= total_races, no silly_season_history for current year yet)
+    # 2. Post-silly-season offseason: year has advanced, race_index back to 0,
+    #    silly_season_history exists for the previous year
+    # 3. Pre-Daytona: race_index == 0 but no offseason events yet (new season)
+    # 4. Normal in-season: everything else
+    is_post_season_recap = (
+        season_complete
+        and not engine.silly_season_history.get(engine.current_year)
+    )
+    # Also show a recap during the early offseason (after silly season has run,
+    # current_year has advanced, race_index is back to 0). Use prev_year data.
+    is_offseason_recap = (
+        race_index == 0
+        and engine.silly_season_history.get(prev_year)
+        and not engine.current_offseason_events
+    )
+    in_offseason = (
+        race_index == 0
+        and (engine.silly_season_history.get(prev_year) or engine.current_offseason_events)
+    )
+    offseason_year = prev_year if in_offseason else None
+
+    # All-Star week: the race week before the All-Star Race has run gets
+    # its own edition previewing it; once it's run, the next edition leads
+    # with its result.
+    allstar_pending = (not in_offseason and not season_complete and api_allstar_is_available())
+    allstar_done = (
+        not in_offseason
+        and race_index == engine.ALLSTAR_BEFORE_RACE_INDEX - 1
+        and engine.allstar_result_cache is not None
+        and engine.allstar_result_cache.get("year") == engine.current_year
+    )
+    mode = ("recap" if is_post_season_recap else "offseason_recap" if is_offseason_recap else "offseason" if in_offseason
+            else "allstar" if allstar_pending else "allstar_done" if allstar_done else "normal")
+    cache = engine.nascar_news_cache
+    is_new_week = (
+        cache.get("year") != engine.current_year
+        or cache.get("race_index") != race_index
+        or cache.get("mode") != mode
+        or not cache.get(cache_key)
+    )
+    if is_new_week:
+        if is_post_season_recap:
+            recap_stories = engine.build_season_recap_news_stories(engine.current_year)
+            engine.nascar_news_cache = {
+                "year": engine.current_year,
+                "race_index": race_index,
+                "mode": mode,
+                "stories": recap_stories[:3],
+                "stories_full": recap_stories,
+            }
+        elif is_offseason_recap:
+            recap_stories = engine.build_season_recap_news_stories(prev_year)
+            engine.nascar_news_cache = {
+                "year": engine.current_year,
+                "race_index": race_index,
+                "mode": mode,
+                "stories": recap_stories[:3],
+                "stories_full": recap_stories,
+            }
+        else:
+            stories = engine.generate_weekly_nascar_news(count=6, offseason_year=offseason_year)
+            if allstar_pending:
+                preview = [engine.polish_news_story(s, "ALL-STAR") for s in engine.build_allstar_week_stories()]
+                stories = preview + stories
+            if allstar_done:
+                recap = [engine.polish_news_story(s, "ALL-STAR") for s in engine.build_allstar_recap_stories(engine.allstar_result_cache)]
+                stories = (recap + stories)[:max(6, len(recap) + 3)]
+            # Ensure the top headline is always the most recent race winner (if mid-season)
+            if not in_offseason and race_index > 0 and not allstar_done:
+                last_race = None
+                for saved in reversed(engine.race_history):
+                    if saved:
+                        last_race = saved
+                        break
+                if last_race:
+                    winner = last_race.get("winner", "")
+                    winner_note = last_race.get("winner_note", "")
+                    if winner_note:
+                        headline_str = winner_note
+                    else:
+                        race_name_str = last_race.get("race_name") or last_race.get("track", "")
+                        winner_num = last_race.get("winner_number", "")
+                        num_str = f" (#{winner_num})" if winner_num else ""
+                        headline_str = f"{winner}{num_str} wins the {race_name_str}."
+                    # Reuse the race's own generated report (already built at
+                    # race-completion time) as the Read More article, rather
+                    # than a generic keyword-matched subhead.
+                    top = engine.polish_news_story({"headline": headline_str, "article": last_race.get("article") or None}, "RACE RESULTS")
+                    stories = [s for s in stories if winner not in s.get("headline", "")]
+                    stories = [top] + stories
+            engine.nascar_news_cache = {
+                "year": engine.current_year,
+                "race_index": race_index,
+                "mode": mode,
+                "stories": stories[:3],
+                "stories_full": stories,
+            }
+
+    if is_post_season_recap:
+        heading = f"{engine.current_year} Season Recap"
+    elif is_offseason_recap:
+        heading = f"{prev_year} Season Recap"
+    elif race_index < total_races:
+        race_name = engine.get_race_display_name(engine.schedule[race_index])
+        if in_offseason:
+            heading = f"{engine.current_year} Offseason — {prev_year} Season Recap"
+        elif mode == "allstar":
+            heading = f"{engine.current_year} All-Star Week: {engine.get_allstar_track()['race_name']}"
+        else:
+            heading = f"{engine.current_year} Race Week {race_index + 1}: {race_name}"
+    else:
+        heading = f"{engine.current_year} Offseason"
+
+    if is_new_week:
+        # Archive this week so it can be revisited later from the NASCAR
+        # News "past week" dropdown -- the live cache above only ever holds
+        # the current week, so without this, older weeks' news would be
+        # gone for good the moment the game moves on.
+        history_key = f"{engine.current_year}:{race_index}:{mode}"
+        engine.prune_nascar_news_history()
+        engine.nascar_news_history[history_key] = {
+            "key": history_key,
+            "label": heading,
+            "year": engine.current_year,
+            "race_index": race_index,
+            "mode": mode,
+            "heading": heading,
+            "stories": engine.nascar_news_cache["stories_full"],
+        }
+
+    return {
+        "heading": heading,
+        "stories": engine.nascar_news_cache.get(cache_key, []),
+        "has_season_preview": not is_post_season_recap,
+        "show_preview_in_news": race_index == 0 and not is_post_season_recap,
+    }
+
+
+def api_nascar_news_history_list():
+    """List every week's NASCAR News that's been generated so far, for the
+    'past week' dropdown -- newest first. Includes the current week too
+    (harmless if selected; the frontend defaults to 'This Week' instead)."""
+    entries = [
+        {"key": e["key"], "label": e["label"], "year": e["year"], "race_index": e["race_index"]}
+        for e in engine.nascar_news_history.values()
+        if e.get("year") == engine.current_year
+    ]
+    # Newest first: sort by year then race_index, both descending.
+    entries.sort(key=lambda e: (e["year"], e["race_index"]), reverse=True)
+    return {"weeks": entries}
+
+
+def api_nascar_news_history_entry(key: str):
+    """Return one archived week's news by its history key (see
+    api_nascar_news_history_list)."""
+    entry = engine.nascar_news_history.get(key)
+    if not entry or entry.get("year") != engine.current_year:
+        raise KeyError(f"No archived NASCAR News found for '{key}'.")
+    return {
+        "heading": entry["heading"],
+        "stories": entry["stories"],
+        "has_season_preview": False,
+        "show_preview_in_news": False,
+    }
+
+
+def api_season_preview():
+    """Return the cached season preview (Chase prediction) for the current year."""
+    return engine.get_or_generate_season_preview()
+
+
+def api_allstar_is_available():
+    """The All-Star weekend is available to enter when we're at its week
+    (the race it comes before: ALLSTAR_BEFORE_RACE_INDEX - 1), AND we
+    haven't completed it yet."""
+    if engine.current_race != engine.ALLSTAR_BEFORE_RACE_INDEX - 1:
+        return False
+    completed = (
+        engine.allstar_result_cache is not None
+        and engine.allstar_result_cache.get("year") == engine.current_year
+    )
+    return not completed
+
+
+def api_allstar_status(pending_allstar: dict):
+    """Current state of the All-Star weekend. Returns all the info the
+    frontend needs to render the multi-step flow."""
+    available = api_allstar_is_available()
+    completed = engine.allstar_result_cache is not None and \
+        engine.allstar_result_cache.get("year") == engine.current_year
+
+    open_track = engine.get_open_track()
+    allstar_track = engine.get_allstar_track()
+
+    before_index = engine.ALLSTAR_BEFORE_RACE_INDEX - 1
+    before_race = engine.schedule[before_index] if 0 <= before_index < len(engine.schedule) else {}
+    result = {
+        "available": available,
+        "completed": completed,
+        # The points race the All-Star weekend comes before.
+        "before_race_name": before_race.get("race_name"),
+        "before_race_number": before_index + 1,
+        "year": engine.current_year,
+        "open_track": open_track.get("race_name"),
+        "allstar_track": allstar_track.get("race_name"),
+        "open_laps": open_track.get("laps"),
+        "allstar_laps": allstar_track.get("laps"),
+        "open_track_type": open_track.get("type"),
+        "allstar_track_type": allstar_track.get("type"),
+        "open_events": [],
+        "allstar_events": [],
+        "step": None,
+        "open_field": [],
+        "allstar_field": [],
+        "open_results": None,
+        "open_transferees": [],
+        "fan_vote_candidates": [],
+        "fan_vote_winner": None,
+        "allstar_results": None,
+    }
+
+    if pending_allstar:
+        result["step"] = pending_allstar.get("step", "open_field")
+        result["open_field"] = _allstar_entry_rows(pending_allstar.get("open_field", []), "allstar-open")
+        result["allstar_field"] = _allstar_entry_rows(pending_allstar.get("allstar_field", []), "allstar")
+        result["open_results"] = pending_allstar.get("open_results")
+        result["open_events"] = pending_allstar.get("open_events") or []
+        result["allstar_events"] = pending_allstar.get("allstar_events") or []
+        result["open_transferees"] = pending_allstar.get("open_transferees", [])
+        result["fan_vote_candidates"] = pending_allstar.get("fan_vote_candidates", [])
+        result["fan_vote_winner"] = pending_allstar.get("fan_vote_winner")
+        result["allstar_results"] = pending_allstar.get("allstar_results")
+    elif available and not completed:
+        result["step"] = "open_field"
+        result["open_field"] = _allstar_entry_rows(engine.build_open_entry_list(), "allstar-open")
+        result["allstar_field"] = _allstar_entry_rows(engine.build_allstar_entry_list(), "allstar")
+
+    if completed:
+        cached = engine.allstar_result_cache
+        result["open_results"] = cached.get("open_results")
+        result["open_events"] = cached.get("open_events") or []
+        result["allstar_events"] = cached.get("allstar_events") or []
+        result["open_transferees"] = cached.get("open_transferees", [])
+        result["fan_vote_winner"] = cached.get("fan_vote_winner")
+        result["allstar_results"] = cached.get("allstar_results")
+
+    return result
+
+
+def _allstar_entry_rows(field, race_key):
+    """All-Star Open / All-Star Race entry list for display: sorted by car
+    number, with the scheme each car will run in that race. Works on
+    copies, so the saved field (and its order) is untouched."""
+    rows = [dict(e) if isinstance(e, dict) else {"driver": e, "number": engine.get_driver_number(e)} for e in field or []]
+    for row in rows:
+        row.pop("number_colors", None)
+        row.pop("number_colors_alt", None)
+        row.setdefault("team", engine.get_driver_team_name(row.get("driver")))
+    rows.sort(key=lambda r: engine.sort_car_number_value(r.get("number", "?")))
+    return _attach_race_result_number_colors(rows, engine.current_year, race_key)
+
+
+def api_allstar_run_open(pending_allstar: dict):
+    session = pending_allstar or {}
+    open_field = session.get("open_field") or engine.build_open_entry_list()
+    allstar_field = session.get("allstar_field") or engine.build_allstar_entry_list()
+
+    open_track = engine.get_open_track()
+    results = engine.run_allstar_special_race(open_field, open_track)
+    open_events = engine.build_exhibition_race_events(results, open_track, open_track.get("laps"))
+    _attach_race_result_number_colors(results, engine.current_year, "allstar-open")
+
+    # Transferees and fan vote candidates keep the full {driver, number} shape
+    transferees = [{"driver": r["driver"], "number": r["number"]} for r in results[:2]]
+    fan_vote_candidates = [{"driver": r["driver"], "number": r["number"]} for r in results[2:min(8, len(results))]]
+
+    updated = dict(session)
+    updated["step"] = "fan_vote"
+    updated["open_field"] = open_field
+    updated["allstar_field"] = allstar_field
+    updated["open_results"] = results
+    updated["open_events"] = open_events
+    updated["open_transferees"] = transferees
+    updated["fan_vote_candidates"] = fan_vote_candidates
+    updated["fan_vote_winner"] = None
+    updated["allstar_results"] = None
+    return updated
+
+
+def api_allstar_cast_fan_vote(pending_allstar: dict, chosen_driver: str):
+    """chosen_driver is a plain driver name string from the frontend."""
+    session = dict(pending_allstar or {})
+    candidates = session.get("fan_vote_candidates", [])  # list of {driver, number}
+    candidate_names = [c["driver"] if isinstance(c, dict) else c for c in candidates]
+
+    if chosen_driver not in candidate_names:
+        chosen_driver = candidate_names[0] if candidate_names else None
+
+    # Find the full {driver, number} entry for the chosen driver
+    fan_vote_entry = next(
+        (c for c in candidates if (c["driver"] if isinstance(c, dict) else c) == chosen_driver),
+        {"driver": chosen_driver, "number": engine.get_driver_number(chosen_driver)} if chosen_driver else None
+    )
+
+    transferees = session.get("open_transferees", [])  # list of {driver, number}
+    base_field = list(session.get("allstar_field", []))  # list of {driver, number}
+
+    existing_names = [e["driver"] if isinstance(e, dict) else e for e in base_field]
+    for entry in transferees + ([fan_vote_entry] if fan_vote_entry else []):
+        name = entry["driver"] if isinstance(entry, dict) else entry
+        if name and name not in existing_names:
+            base_field.append(entry)
+            existing_names.append(name)
+
+    session["fan_vote_winner"] = fan_vote_entry
+    session["allstar_field"] = base_field
+    session["step"] = "allstar_field"
+    return session
+
+
+def api_allstar_run_race(pending_allstar: dict, auto_induct_hof: bool = True):
+    """Run the All-Star Race proper. No points awarded, no race_history entry.
+    Caches the result so the page can show it even after navigation."""
+    session = dict(pending_allstar or {})
+    allstar_field = session.get("allstar_field", [])
+
+    allstar_track = engine.get_allstar_track()
+    results = engine.run_allstar_special_race(allstar_field, allstar_track)
+    allstar_events = engine.build_exhibition_race_events(results, allstar_track, allstar_track.get("laps"))
+    _attach_race_result_number_colors(results, engine.current_year, "allstar")
+
+    session["allstar_results"] = results
+    session["allstar_events"] = allstar_events
+    session["step"] = "complete"
+
+    engine.allstar_result_cache = {
+        "year": engine.current_year,
+        "open_results": session.get("open_results"),
+        "open_events": session.get("open_events") or [],
+        "allstar_events": allstar_events,
+        "open_laps": engine.get_open_track().get("laps"),
+        "allstar_laps": allstar_track.get("laps"),
+        "open_track_type": engine.get_open_track().get("type"),
+        "allstar_track_type": allstar_track.get("type"),
+        "open_transferees": session.get("open_transferees", []),
+        "fan_vote_winner": session.get("fan_vote_winner"),
+        "allstar_results": results,
+        "allstar_track": allstar_track.get("race_name"),
+        "open_track": engine.get_open_track().get("race_name"),
+    }
+    # Hall of Fame voting closes at the All-Star race: anyone who didn't
+    # vote early gets the top 2 candidates inducted automatically.
+    engine.induct_hall_of_fame(auto_induct=auto_induct_hof)
+    return session
+
+
+# ---------------------------------------------------------------------------
+# Offseason / Silly Season
+# ---------------------------------------------------------------------------
+
+def api_offseason_status():
+    return {
+        "season_complete": engine.current_race >= len(engine.schedule),
+        "is_offseason_running": engine.is_offseason_running,
+        "current_year": engine.current_year,
+        "silly_season_enabled": engine.silly_season_enabled,
+    }
+
+
+def api_run_silly_season():
+    """Mirrors the offseason_menu's 'Silly Season' option:
+    save_completed_season_history() -> offseason() -> reset state -> advance year.
+    Returns the season recap + this year's silly season events for display.
+    """
+    completed_year = engine.current_year
+
+    engine.save_completed_season_history()
+    season_payout = engine.pay_player_season_points_fund(engine.team, completed_year)
+    engine.offseason()
+    engine.sync_number_colors()
+    engine.maybe_refresh_number_colors_offseason(completed_year)
+
+    recap = engine.season_recap_history.get(completed_year)
+    events = engine.silly_season_history.get(completed_year, list(engine.current_offseason_events))
+    # silly_season_history is populated at end of offseason(); fall back to
+    # current_offseason_events if this year's bucket isn't there yet.
+    if completed_year not in engine.silly_season_history:
+        engine.silly_season_history[completed_year] = list(engine.current_offseason_events)
+        events = engine.silly_season_history[completed_year]
+
+    engine.current_race = 0
+    engine.reset_race_history()
+    engine.reset_chase_state()
+    engine.advance_to_next_year()
+
+    return {
+        "completed_year": completed_year,
+        "new_year": engine.current_year,
+        "season_recap": recap,
+        "silly_season_events": engine.recap_offseason_events(events),
+        "offseason_recap": build_offseason_recap(completed_year, events, recap),
+        "known_driver_names": sorted(_get_all_known_driver_names()),
+        "known_team_names": sorted(_get_all_known_team_names()),
+        "known_manufacturer_names": sorted(_get_all_known_manufacturer_names()),
+        "player_season_payout": season_payout,
+        "silly_season_enabled": engine.silly_season_enabled,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Skip Ahead
+# ---------------------------------------------------------------------------
+# These reuse the exact same building blocks as the race weekend step
+# functions above (create_race_session/run_qualifying/run_race, via
+# _run_one_race_quietly) and api_run_silly_season() (create_race_session/
+# run_qualifying/run_race, and the save->offseason->reset->advance
+# sequence), just looped, so a Skip Ahead run produces identical state to
+# clicking through every race and offseason manually -- nothing here is a
+# separate/shortcut simulation path.
+
+MAX_SKIP_YEARS = 100  # matches the original CLI's "Skip Way Ahead" cap
+
+
+def _run_allstar_quietly():
+    """Simulate the full All-Star weekend (Open + fan vote + race) without
+    any user interaction. Called by _run_one_race_quietly when skip ahead
+    reaches the All-Star week and the event hasn't been run yet."""
+    if engine.allstar_result_cache and engine.allstar_result_cache.get("year") == engine.current_year:
+        return  # Already done this year
+    pending = api_allstar_run_open(None)
+    candidates = pending.get("fan_vote_candidates", [])
+    # Pick fan vote winner randomly from the candidates
+    fan_vote_name = None
+    if candidates:
+        entry = random.choice(candidates)
+        fan_vote_name = entry["driver"] if isinstance(entry, dict) else entry
+    pending = api_allstar_cast_fan_vote(pending, fan_vote_name)
+    api_allstar_run_race(pending, auto_induct_hof=True)
+
+
+def _run_one_race_quietly():
+    """One race weekend, advancing current_race by one. Returns the saved
+    race result dict (same shape as api_race_result_detail), or None if the
+    season is already complete."""
+    if engine.current_race >= len(engine.schedule):
+        return None
+    race_index = engine.current_race
+    track = engine.schedule[race_index]
+    session = engine.create_race_session(track, engine.team)
+    engine.run_qualifying(session)
+    engine.run_race(session)
+    engine.race_history[race_index] = engine.build_saved_race_result(session, race_index)
+    _attach_saved_race_colors(engine.race_history[race_index], engine.current_year, race_index)
+    engine.apply_daytona_2027_special_changes()
+    # Skip-ahead bypasses the Race Weekend page entirely, so nothing else
+    # ever triggers these -- run them here so a skipped week's National/
+    # Truck Series races (and their standings) aren't silently missed.
+    # api_run_lower_series_race() (not the raw engine function) specifically
+    # because it's idempotent for the current week: if the player already
+    # manually ran one of these via the Race Weekend page before triggering
+    # skip-ahead, this returns the cached result instead of re-simulating
+    # and double-counting that week's standings stats.
+    api_run_lower_series_race("national")
+    api_run_lower_series_race("truck")
+    api_run_lower_series_race("arca")
+    api_run_lower_series_race("ev")
+    api_run_lower_series_race("junior")
+    if race_index == engine.REGULAR_SEASON_RACES - 1 and engine.chase_enabled:
+        if engine.championship_format == "playoffs":
+            engine.apply_playoffs_reset()
+        else:
+            engine.apply_chase_reset()
+    engine.current_race = race_index + 1
+    return engine.race_history[race_index]
+
+
+def _run_one_race_or_allstar_quietly():
+    """Like _run_one_race_quietly, but also auto-simulates the All-Star
+    weekend if we're at the All-Star week and it hasn't run yet. Used only
+    by skip-ahead paths, never by the interactive race weekend flow."""
+    if engine.current_race == engine.ALLSTAR_BEFORE_RACE_INDEX - 1:
+        _run_allstar_quietly()
+        # allstar_result_cache is now set; api_allstar_is_available() returns False.
+        # current_race is still ALLSTAR_BEFORE_RACE_INDEX - 1, so _run_one_race_quietly
+        # below runs the Charlotte race (index 12) correctly.
+    return _run_one_race_quietly()
+
+
+# "Stop Sim": set by the stop request (which doesn't wait for the game lock
+# the running sim holds); every skip-ahead loop checks it before each race
+# and each offseason, and stops there.
+_skip_ahead_stop_requested = False
+
+
+def request_skip_ahead_stop():
+    global _skip_ahead_stop_requested
+    _skip_ahead_stop_requested = True
+
+
+def _skip_ahead_begin():
+    global _skip_ahead_stop_requested
+    _skip_ahead_stop_requested = False
+
+
+def _skip_ahead_stopped():
+    return _skip_ahead_stop_requested
+
+
+def _build_skip_ahead_summary(races_simulated, season_recaps, starting_year, starting_race_index):
+    """Shared result shape for every Skip Ahead variant (race-count, to end
+    of season, to chase, or multi-year). season_recaps is a list of
+    {year, recap} for each season that was fully completed during this run,
+    in chronological order -- the frontend shows these newest-first."""
+    standings = api_standings()
+    current_leader = standings["rows"][0] if standings["rows"] else None
+
+    recent_winners = []
+    for i in range(engine.current_race - 1, max(-1, engine.current_race - 6), -1):
+        if i < 0 or i >= len(engine.race_history):
+            continue
+        saved = engine.race_history[i]
+        if saved:
+            winner_name = saved.get("winner")
+            recent_winners.append({
+                "race_number": i + 1,
+                "race_name": saved.get("race_name"),
+                "winner": engine.format_saved_winner(saved),
+                "winner_name": winner_name,
+                "winner_number": saved.get("winner_number"),
+                "winner_number_colors": saved.get("winner_number_colors"),
+            })
+
+    champions = []
+    for entry in reversed(season_recaps):
+        recap = entry["recap"] or {}
+        champions.append({
+            "year": entry["year"],
+            "champion": recap.get("champion"),
+            "champion_number": None,  # filled in below if available
+            "champion_number_colors": None,
+            "champion_team": recap.get("champion_team"),
+            "champion_wins": recap.get("most_wins") if recap.get("most_wins_driver") == recap.get("champion") else None,
+        })
+        # standings_history has the number; recap doesn't carry it directly
+        year_standings = engine.standings_history.get(entry["year"], [])
+        if year_standings:
+            champions[-1]["champion_number"] = year_standings[0].get("number")
+            champions[-1]["champion_wins"] = year_standings[0].get("wins")
+            champions[-1]["champion_number_colors"] = (
+                year_standings[0].get("number_colors")
+                or engine.get_historical_number_colors(year_standings[0].get("number"))
+            )
+
+    return {
+        "starting_year": starting_year,
+        "starting_race_number": starting_race_index + 1,
+        "ending_year": engine.current_year,
+        "ending_race_number": engine.current_race,
+        "races_simulated": races_simulated,
+        "seasons_completed": len(season_recaps),
+        "season_complete": engine.current_race >= len(engine.schedule),
+        "champions": champions,
+        "current_leader": current_leader,
+        "recent_winners": recent_winners,
+        "stopped": _skip_ahead_stopped(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Skip Ahead, one race (or offseason) at a time
+# ---------------------------------------------------------------------------
+# Every Skip Ahead runs as a "session": api_skip_ahead_start() sets it up,
+# api_skip_ahead_step() runs races/offseasons for a fraction of a second and
+# reports progress, until it's done (or stopped) and returns the summary.
+# The browser version calls step over and over, so the screen can show
+# progress and Stop Sim can get in between steps; the one-call versions
+# below just run a session to the end. Same races, same order either way.
+
+_skip_session = None
+
+
+def _skip_new_session(mode, **target):
+    return {
+        "mode": mode, **target,
+        "starting_year": engine.current_year,
+        "starting_race_index": engine.current_race,
+        "races_simulated": 0,
+        "season_recaps": [],
+    }
+
+
+def _skip_run_offseason(session):
+    year_completed = engine.current_year
+    result = api_run_silly_season()
+    session["season_recaps"].append({"year": year_completed, "recap": result["season_recap"]})
+
+
+def _skip_run_race(session):
+    _run_one_race_or_allstar_quietly()
+    session["races_simulated"] += 1
+
+
+def _skip_next(session):
+    """Run the session's next race or offseason. False when it's finished
+    (or Stop Sim was pressed)."""
+    if _skip_ahead_stopped():
+        return False
+    season_over = engine.current_race >= len(engine.schedule)
+    mode = session["mode"]
+    if mode == "races":
+        # A fixed number of races, running offseasons along the way.
+        if session["remaining"] <= 0:
+            return False
+        if season_over:
+            _skip_run_offseason(session)
+        else:
+            _skip_run_race(session)
+            session["remaining"] -= 1
+        return True
+    if mode == "years":
+        # N full seasons: each season's remaining races, then its offseason.
+        if session["years_left"] <= 0:
+            return False
+        if season_over:
+            _skip_run_offseason(session)
+            session["years_left"] -= 1
+        else:
+            _skip_run_race(session)
+        return True
+    # mode == "to": a specific year and race.
+    target_year, target_index = session["target_year"], session["target_race_index"]
+    if engine.current_year > target_year:
+        return False
+    if engine.current_year == target_year and engine.current_race >= target_index:
+        return False
+    if session["races_simulated"] > 5000:  # safety: don't sim forever
+        return False
+    if season_over:
+        _skip_run_offseason(session)
+    else:
+        _skip_run_race(session)
+    return True
+
+
+def _skip_progress(session):
+    return {
+        "year": engine.current_year,
+        "race_number": engine.current_race,
+        "season_races": len(engine.schedule),
+        "races_simulated": session["races_simulated"],
+        "seasons_completed": len(session["season_recaps"]),
+    }
+
+
+def _skip_summary(session):
+    return _build_skip_ahead_summary(session["races_simulated"], session["season_recaps"],
+                                     session["starting_year"], session["starting_race_index"])
+
+
+def api_skip_ahead_start(mode, races=None, years=None, year=None, race=None):
+    """Set up a Skip Ahead: mode "races" (races=N), "years" (years=N, capped
+    at MAX_SKIP_YEARS) or "to" (year, race 1-indexed)."""
+    global _skip_session
+    if mode == "races":
+        session = _skip_new_session("races", remaining=max(0, int(races or 0)))
+    elif mode == "years":
+        session = _skip_new_session("years", years_left=max(0, min(int(years or 0), MAX_SKIP_YEARS)))
+    elif mode == "to":
+        session = _skip_new_session("to", target_year=int(year), target_race_index=max(0, int(race or 1) - 1))
+    else:
+        return None, f"Unknown Skip Ahead mode '{mode}'."
+    _skip_ahead_begin()
+    _skip_session = session
+    return {"started": True, "progress": _skip_progress(session)}, None
+
+
+def api_skip_ahead_step(seconds=0.35):
+    """Run the current Skip Ahead for about `seconds` (always at least one
+    race or offseason). Returns {"done", "progress"} and, once it's done,
+    the summary."""
+    global _skip_session
+    session = _skip_session
+    if session is None:
+        return None, "No Skip Ahead is running."
+    deadline = time.monotonic() + max(0.0, seconds)
+    finished = False
+    while True:
+        if not _skip_next(session):
+            finished = True
+            break
+        if time.monotonic() >= deadline:
+            break
+    result = {"done": finished, "progress": _skip_progress(session)}
+    if finished:
+        result["summary"] = _skip_summary(session)
+        _skip_session = None
+    return result, None
+
+
+def _skip_run_to_end(session):
+    global _skip_session
+    _skip_ahead_begin()
+    _skip_session = None
+    while _skip_next(session):
+        pass
+    return _skip_summary(session)
+
+
+def api_skip_ahead_races(races_to_sim: int):
+    """Simulate forward by a fixed number of races, running full offseasons
+    (and starting fresh seasons) along the way if the count crosses a
+    season boundary. 'Sim to End of Season' / 'Sim to Chase' are just
+    specific race counts that happen to land exactly on a boundary."""
+    return _skip_run_to_end(_skip_new_session("races", remaining=max(0, races_to_sim)))
+
+
+def api_skip_ahead_years(years_to_sim: int):
+    """Simulate forward by N full seasons (race weekends + offseason each),
+    capped at MAX_SKIP_YEARS for the same reason the original CLI capped
+    'Skip Way Ahead' at 100 -- an unbounded year count from a web request
+    has no natural stopping point otherwise."""
+    years_to_sim = max(0, min(int(years_to_sim), MAX_SKIP_YEARS))
+    return _skip_run_to_end(_skip_new_session("years", years_left=years_to_sim))
+
+
+def api_skip_ahead_to(target_year: int, target_race: int):
+    """Simulate forward to a specific year and race number (1-indexed)."""
+    return _skip_run_to_end(_skip_new_session("to", target_year=target_year,
+                                              target_race_index=max(0, target_race - 1)))
+
+
+def _cup_pole_teams():
+    """[(year, team)] for every completed Cup race's pole winner: the team
+    on his row of that race's results."""
+    rows = []
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        pole = race.get("pole")
+        if not pole or pole == "N/A":
+            continue
+        row = next((r for r in race.get("results") or [] if r.get("driver") == pole), None)
+        if row and row.get("team"):
+            rows.append((item.get("year"), row["team"]))
+    return rows
+
+
+def _team_pole_count(team_names):
+    names = set(team_names)
+    return sum(1 for _year, team in _cup_pole_teams() if team in names)
+
+
+def _manufacturer_pole_count(manufacturer):
+    current_makes = {t.get("name"): t.get("manufacturer") for t in engine.teams}
+    count = 0
+    for year, team in _cup_pole_teams():
+        make = engine.team_manufacturer_history.get(team, {}).get(year)
+        if make is None and year == engine.current_year:
+            make = current_makes.get(team)
+        if make == manufacturer:
+            count += 1
+    return count
+
+
+def api_manufacturer_lookup(manufacturer: str):
+    """All-time stats, championships, current/past teams, and current
+    drivers for a single manufacturer -- powers the Manufacturer page
+    opened by clicking a name on the Manufacturer standings tab.
+
+    All-time stats/championships are attributed by cross-referencing each
+    year's standings_history entry against that team's manufacturer THAT
+    YEAR (team_manufacturer_history), not the team's current manufacturer
+    -- so a championship won while a team ran a different make than it
+    does today is correctly credited to the make it actually raced under.
+    Like other new dashboards, this only covers simulated seasons (the
+    real-world pre-2026 era isn't tracked per-team-per-year anywhere in
+    the game, so it can't be attributed to a manufacturer retroactively).
+    """
+    known_makes = {
+        m for team_data in engine.teams for m in [team_data.get("manufacturer")] if m
+    }
+    for yearly in engine.team_manufacturer_history.values():
+        known_makes.update(yearly.values())
+    if manufacturer not in known_makes:
+        return None
+
+    total_wins = total_starts = total_top5 = total_top10 = 0
+    championships = []
+    for year, entries in engine.standings_history.items():
+        for entry in entries:
+            team_name = entry.get("team")
+            if not team_name:
+                continue
+            make_that_year = engine.team_manufacturer_history.get(team_name, {}).get(year)
+            if make_that_year != manufacturer:
+                continue
+            total_wins += entry.get("wins", 0)
+            total_starts += entry.get("starts", 0)
+            total_top5 += entry.get("top5", 0)
+            total_top10 += entry.get("top10", 0)
+            if entry.get("position") == 1:
+                championships.append({
+                    "year": year,
+                    "driver": entry.get("driver"),
+                    "team": team_name,
+                    "number": entry.get("number"),
+                    "number_colors": entry.get("number_colors"),
+                })
+    championships.sort(key=lambda c: -c["year"])
+
+    current_teams = []
+    past_team_names = set()
+    for team_data in engine.teams:
+        team_name = team_data.get("name")
+        if not team_name:
+            continue
+        if team_data.get("manufacturer") == manufacturer and not team_data.get("closed"):
+            cars = []
+            for seat in team_data.get("seats", []):
+                if engine.is_inactive_seat(seat):
+                    continue
+                cars.append({
+                    "number": seat.get("number", "?"),
+                    "driver": seat.get("driver", ""),
+                    "number_colors": engine.get_number_colors_for_driver(seat.get("driver")) if seat.get("driver") else None,
+                    "chartered": engine.is_chartered_seat(seat),
+                })
+            # A team that's technically not closed but has no active
+            # (non-inactive) seats at all is effectively dormant -- e.g. a
+            # dormant expansion slot that's never been staffed with a
+            # charter yet. Matches the same "if cars:" guard
+            # api_manufacturer_teams() already uses; without it, a
+            # driverless team would show up with nothing to actually
+            # display next to its name.
+            if cars:
+                current_teams.append({"team": team_name, "cars": cars, "car_rating": team_data.get("car_rating")})
+        years_run = engine.team_manufacturer_history.get(team_name, {})
+        if manufacturer in years_run.values() and team_data.get("manufacturer") != manufacturer:
+            past_team_names.add(team_name)
+
+    # Best-rated team first.
+    current_teams.sort(key=lambda t: (-(t["car_rating"] or 0), t["team"]))
+    # The make's car rating: its teams' ratings weighted by how many cars
+    # each fields.
+    weighted = [(t["car_rating"], len(t["cars"])) for t in current_teams if t["car_rating"] is not None]
+    total_cars = sum(n for _r, n in weighted)
+    car_rating = round(sum(r * n for r, n in weighted) / total_cars) if total_cars else None
+    active = manufacturer in engine.get_active_manufacturers()
+
+    past_teams = []
+    for team_name in sorted(past_team_names):
+        years_for_make = sorted(
+            year for year, make in engine.team_manufacturer_history.get(team_name, {}).items()
+            if make == manufacturer
+        )
+        if not years_for_make:
+            continue
+        past_teams.append({
+            "team": team_name,
+            "start_year": years_for_make[0],
+            "end_year": years_for_make[-1],
+        })
+    past_teams.sort(key=lambda t: -t["end_year"])
+
+    current_drivers = []
+    for team_data in engine.teams:
+        if team_data.get("manufacturer") != manufacturer or team_data.get("closed"):
+            continue
+        for seat in team_data.get("seats", []):
+            if not engine.is_full_time_seat(seat):
+                continue
+            driver_name = seat.get("driver", "")
+            if not driver_name:
+                continue
+            current_drivers.append({
+                "driver": driver_name,
+                "team": team_data.get("name"),
+                "number": seat.get("number", "?"),
+                "number_colors": engine.get_number_colors_for_driver(driver_name),
+                "points": engine.standings.get(driver_name, 0),
+                "wins": engine.season_stats.get(driver_name, {}).get("wins", 0),
+            })
+    current_drivers.sort(key=lambda d: -d["points"])
+
+    return {
+        "manufacturer": manufacturer,
+        "car_rating": car_rating if active else None,
+        "is_active": active,
+        "joined_year": engine.get_manufacturer_joined_year(manufacturer),
+        "left_year": None if active else engine.get_manufacturer_left_year(manufacturer),
+        "headquarters": engine.get_manufacturer_headquarters(manufacturer),
+        "poles": _manufacturer_pole_count(manufacturer),
+        "wins": total_wins,
+        "starts": total_starts,
+        "top5": total_top5,
+        "top10": total_top10,
+        "championships": len(championships),
+        "championship_log": championships,
+        "current_teams": current_teams,
+        "past_teams": past_teams,
+        "current_drivers": current_drivers,
+    }
+
+
+def api_manufacturer_standings():
+    """Current season manufacturer standings (real-life rules: each make's
+    top finisher per race scores 40/35/34/... points)."""
+    return _season_manufacturer_rows(engine.current_year, None, engine.race_history)
+
+
+def api_manufacturer_teams():
+    """All active manufacturers and which teams/cars they field."""
+    from collections import defaultdict
+    result = defaultdict(list)
+    for team_data in engine.teams:
+        if team_data.get("closed"):
+            continue
+        mfr = team_data.get("manufacturer", "Unknown")
+        cars = []
+        for seat in team_data.get("seats", []):
+            if engine.is_inactive_seat(seat):
+                continue
+            cars.append({
+                "number": seat.get("number", "?"),
+                "driver": seat.get("driver", ""),
+                "chartered": engine.is_chartered_seat(seat),
+                "open_full_time": bool(seat.get("open_full_time")),
+                "number_colors": seat.get("number_colors") if seat.get("driver") else None,
+            })
+        if cars:
+            result[mfr].append({"team": team_data.get("name"), "cars": cars})
+    return dict(result)
+
+
+def api_roty_standings():
+    """Current Rookie of the Year standings."""
+    rows = []
+    total_races = len(engine.schedule)
+    sorted_standings = sorted(engine.standings.items(), key=lambda x: -x[1])
+    position = 0
+    for driver, pts in sorted_standings:
+        if not engine.is_rookie_driver(driver):
+            continue
+        stats = engine.season_stats.get(driver, {})
+        position += 1
+        rows.append({
+            "position": position,
+            "driver": driver,
+            "number": engine.get_driver_number(driver),
+            "team": engine.get_driver_team_name(driver),
+            "points": pts,
+            "starts": stats.get("starts", 0),
+            "wins": stats.get("wins", 0),
+            "top5": stats.get("top5", 0),
+            "top10": stats.get("top10", 0),
+        })
+    return _attach_current_number_colors(rows)
+
+
+def api_race_winner_lookup_by_race_name(query: str):
+    """Search race winners by race name substring."""
+    name_query = query.strip().lower()
+    matches = []
+    for item in engine.get_completed_race_stream():
+        race = item.get("race", {})
+        race_name = str(race.get("race_name", race.get("track", "")))
+        if name_query in race_name.lower():
+            year = item.get("year")
+            race_index = (item.get("race_number") or 1) - 1
+            _attach_saved_race_colors(race, year, race_index)
+            matches.append({
+                "year": year,
+                "race_number": item.get("race_number"),
+                "race_name": race_name,
+                "winner": engine.format_saved_winner(race),
+                "winner_name": race.get("winner"),
+                "winner_number": race.get("winner_number"),
+                "winner_number_colors": race.get("winner_number_colors"),
+                "pole": race.get("pole", "N/A"),
+                "pole_number": race.get("pole_number"),
+                "pole_number_colors": race.get("pole_number_colors"),
+                "full_result": race,
+            })
+    return matches
+
+
+def api_regular_season_champs():
+    """List of regular season champions (most points after 26 races) per
+    year -- wins shown here are regular-season wins ONLY (the first
+    REGULAR_SEASON_RACES races of that year), not the driver's full-season
+    total, since a Chase win they racked up after already clinching the
+    regular-season title isn't part of what they won the regular season
+    with. Counted directly from that year's saved per-race winners
+    (race_winner_history) rather than trusting a stored season-wins field,
+    since that field is season-total by definition."""
+    rows = []
+    for year in sorted(engine.standings_history.keys()):
+        entries = engine.standings_history[year]
+        champ = next(
+            (e for e in entries if e.get("regular_season_position") == 1),
+            None
+        )
+        if champ:
+            driver_name = champ.get("driver")
+            season_races = engine.race_winner_history.get(year, [])
+            regular_season_wins = sum(
+                1 for race in season_races[:engine.REGULAR_SEASON_RACES]
+                if race and race.get("winner") == driver_name
+            )
+            rows.append({
+                "year": year,
+                "driver": driver_name,
+                "number": champ.get("number"),
+                "number_colors": champ.get("number_colors") or engine.get_historical_number_colors(champ.get("number")),
+                "team": champ.get("team"),
+                "wins": regular_season_wins,
+                "points": champ.get("regular_season_points") or champ.get("points", 0),
+                "final_position": champ.get("position"),
+            })
+    return rows
+
+
+def api_allstar_winners():
+    """All-Star Race winners per year, with that year's Open winner and the
+    track (name only)."""
+    def row_for(year, result):
+        top = result["allstar_results"][0]
+        open_top = (result.get("open_results") or [None])[0] or {}
+        track = (result.get("allstar_track") or "").replace("All-Star Race at ", "").strip()
+        return {
+            "year": year,
+            "driver": top.get("driver", ""),
+            "number": top.get("number", ""),
+            "number_colors": top.get("number_colors"),
+            "open_driver": open_top.get("driver"),
+            "open_number": open_top.get("number"),
+            "open_number_colors": open_top.get("number_colors"),
+            "track": track,
+        }
+
+    years = dict(getattr(engine, "allstar_result_cache_history", {}) or {})
+    cache = engine.allstar_result_cache
+    if cache and cache.get("year") and cache["year"] not in years:
+        years[cache["year"]] = cache
+    rows = [row_for(year, result) for year, result in sorted(years.items())
+            if result and result.get("allstar_results")]
+    return rows
+
+
+def api_history_clash_winners():
+    """List of The Clash winners per year (Speedweeks, Daytona 500 week)."""
+    rows = []
+    for year in sorted(engine.clash_result_cache_history.keys()):
+        result = engine.clash_result_cache_history[year]
+        results = result.get("results") or []
+        if not results:
+            continue
+        winner = results[0]
+        rows.append({
+            "year": year,
+            "driver": winner.get("driver", ""),
+            "number": winner.get("number", ""),
+            "number_colors": engine.get_number_colors_for_driver(winner.get("driver", "")),
+            "team": winner.get("team", ""),
+            "field_size": result.get("field_size"),
+        })
+    # Fall back to clash_result_cache for the current (not-yet-archived) year
+    cache = engine.clash_result_cache
+    if cache and cache.get("year") and cache.get("results"):
+        year = cache["year"]
+        if not rows or rows[-1]["year"] != year:
+            winner = cache["results"][0]
+            rows.append({
+                "year": year,
+                "driver": winner.get("driver", ""),
+                "number": winner.get("number", ""),
+                "number_colors": engine.get_number_colors_for_driver(winner.get("driver", "")),
+                "team": winner.get("team", ""),
+                "field_size": cache.get("field_size"),
+            })
+    return rows
+
+
+def api_history_duel_winners():
+    """List of Duel 1 / Duel 2 winners per year (Speedweeks, Daytona 500 week)."""
+    def _row(year, duel_result):
+        d1 = duel_result.get("duel1_winner") or {}
+        d2 = duel_result.get("duel2_winner") or {}
+        return {
+            "year": year,
+            "duel1_driver": d1.get("driver", ""),
+            "duel1_number": d1.get("number", ""),
+            "duel1_number_colors": engine.get_number_colors_for_driver(d1.get("driver", "")) if d1.get("driver") else None,
+            "duel1_team": d1.get("team", ""),
+            "duel2_driver": d2.get("driver", ""),
+            "duel2_number": d2.get("number", ""),
+            "duel2_number_colors": engine.get_number_colors_for_driver(d2.get("driver", "")) if d2.get("driver") else None,
+            "duel2_team": d2.get("team", ""),
+        }
+
+    rows = []
+    for year in sorted(engine.duel_result_cache_history.keys()):
+        result = engine.duel_result_cache_history[year]
+        if result.get("duel1_winner") or result.get("duel2_winner"):
+            rows.append(_row(year, result))
+    # Fall back to duel_result_cache for the current (not-yet-archived) year
+    cache = engine.duel_result_cache
+    if cache and cache.get("year") and (cache.get("duel1_winner") or cache.get("duel2_winner")):
+        year = cache["year"]
+        if not rows or rows[-1]["year"] != year:
+            rows.append(_row(year, cache))
+    return rows
+
+
+def _exhibition_rows(rows):
+    out = []
+    for r in rows or []:
+        row = {
+            "position": r.get("position"),
+            "number": r.get("number"),
+            "driver": r.get("driver", ""),
+            "team": r.get("team"),
+            "number_colors": r.get("number_colors") or (engine.get_number_colors_for_driver(r.get("driver")) if r.get("driver") else None),
+            "number_colors_alt": bool(r.get("number_colors_alt")),
+        }
+        for key in ("status", "entry_status", "transfer_status", "duel_points"):
+            if key in r:
+                row[key] = r[key]
+        out.append(row)
+    return out
+
+
+def api_exhibition_results(kind: str, year: int):
+    """One year's full results for an exhibition race listed on Misc.
+    Stats: kind is "allstar" (the All-Star Race plus that year's Open),
+    "clash" (The Clash) or "duel" (both Daytona Duels). Returns
+    {"year", "title", "sections": [{"title", "rows", "kind", "note"}]},
+    or None if that year has no result on record."""
+    if kind == "allstar":
+        result = (getattr(engine, "allstar_result_cache_history", {}) or {}).get(year)
+        cache = engine.allstar_result_cache
+        if not result and cache and cache.get("year") == year:
+            result = cache
+        if not result or not result.get("allstar_results"):
+            return None
+        sections = [{
+            "title": result.get("allstar_track") or "All-Star Race",
+            "kind": "allstar",
+            "rows": _exhibition_rows(result.get("allstar_results")),
+            "race_events": result.get("allstar_events") or [],
+            "laps": result.get("allstar_laps"),
+            "track_type": result.get("allstar_track_type"),
+        }]
+        if result.get("open_results"):
+            transferees = [t.get("driver") for t in (result.get("open_transferees") or []) if t.get("driver")]
+            fan = (result.get("fan_vote_winner") or {}).get("driver") if isinstance(result.get("fan_vote_winner"), dict) else result.get("fan_vote_winner")
+            rows = _exhibition_rows(result.get("open_results"))
+            for row in rows:
+                if row["driver"] in transferees:
+                    row["tag"] = "TRANSFERRED"
+                elif fan and row["driver"] == fan:
+                    row["tag"] = "FAN VOTE"
+            sections.append({"title": result.get("open_track") or "The Open", "kind": "open", "rows": rows,
+                             "race_events": result.get("open_events") or [], "laps": result.get("open_laps"),
+                             "track_type": result.get("open_track_type")})
+        return {"year": year, "title": f"{year} All-Star Race", "sections": sections}
+    if kind == "clash":
+        result = engine.clash_result_cache_history.get(year)
+        cache = engine.clash_result_cache
+        if not result and cache and cache.get("year") == year:
+            result = cache
+        if not result or not result.get("results"):
+            return None
+        return {"year": year, "title": f"{year} Clash", "sections": [
+            {"title": "The Clash", "kind": "clash", "rows": _exhibition_rows(result.get("results")),
+             "race_events": result.get("race_events") or [], "laps": result.get("laps"),
+             "track_type": result.get("track_type") or "superspeedway"},
+        ]}
+    if kind == "duel":
+        result = engine.duel_result_cache_history.get(year)
+        cache = engine.duel_result_cache
+        if not result and cache and cache.get("year") == year:
+            result = cache
+        if not result or not (result.get("duel1_winner") or result.get("duel2_winner")):
+            return None
+        sections = []
+        for n, lane in ((1, "inside lane"), (2, "outside lane")):
+            rows = result.get(f"duel{n}_results")
+            winner = result.get(f"duel{n}_winner")
+            if rows:
+                sections.append({"title": f"Duel {n} ({lane})", "kind": "duel", "rows": _exhibition_rows(rows),
+                                 "race_events": result.get(f"duel{n}_events") or [], "laps": engine.DUEL_LAPS,
+                                 "track_type": result.get("track_type") or "superspeedway"})
+            elif winner:
+                # Seasons run before full Duel results were saved only kept
+                # the winner.
+                sections.append({
+                    "title": f"Duel {n} ({lane})", "kind": "duel",
+                    "rows": _exhibition_rows([{**winner, "position": 1}]),
+                    "note": "Only the winner was recorded for this year's Duel.",
+                })
+        return {"year": year, "title": f"{year} Duels", "sections": sections}
+    return None
+
+
+# Hall of Famers inducted for Truck / National Series careers: their plaque
+# stats are from that series, not Cup (none of them won in Cup).
+LOWER_SERIES_HOF_LEGENDS = {"Ron Hornaday Jr.", "Jack Sprague", "Jack Ingram"}
+
+
+def _series_title_counts(driver_name):
+    """{"national", "truck", "arca"} championships: the league's plus
+    real-life ones from before it, each season once."""
+    titles = {"national": set(), "truck": set(), "arca": set()}
+    for year, recap in engine.season_recap_history.items():
+        for key, field in (("national", "oreilly_series_champion"), ("truck", "truck_series_champion"),
+                           ("arca", "arca_series_champion")):
+            if recap.get(field) == driver_name:
+                titles[key].add(int(year))
+    for year, data in engine.REAL_LIFE_CHAMPIONS.items():
+        if not engine.is_real_life_history_year(year):
+            continue
+        for key in ("national", "truck"):
+            entry = data.get(key)
+            if entry and entry[1] == driver_name:
+                titles[key].add(int(year))
+    titles["arca"].update(engine.real_life_arca_title_years(driver_name))
+    return {key: len(years) for key, years in titles.items()}
+
+
+def api_hall_of_fame():
+    """Return all Hall of Fame inductees, grouped by class year, with full
+    biographies, their most-used number, and wins/titles in each series."""
+    by_year = {}
+    series_wins = {key: get_lower_series_career_wins(key) for key in ("national", "truck", "arca")}
+    for entry in engine.hall_of_fame_inductees:
+        year = entry["year"]
+        if year not in by_year:
+            by_year[year] = []
+        # Championships: real-life Cup titles count too (older plaques only
+        # counted the league's). A copy -- the saved plaque isn't changed.
+        bio = dict(entry.get("biography") or {})
+        bio["titles"] = max(bio.get("titles", 0) or 0, len(engine.cup_title_years(entry["driver"])))
+        name = entry["driver"]
+        number, colors = engine.get_hof_number(name)
+        titles = _series_title_counts(name)
+        if name in LOWER_SERIES_HOF_LEGENDS:
+            # Their plaque's stats are their Truck/National career.
+            cup_wins, cup_titles = 0, len(engine.cup_title_years(name))
+        else:
+            cup_wins, cup_titles = bio.get("wins", 0) or 0, bio["titles"]
+        series_stats = {
+            "cup_wins": cup_wins, "cup_titles": cup_titles,
+            "nns_wins": series_wins["national"].get(name, 0), "nns_titles": titles["national"],
+            "nts_wins": series_wins["truck"].get(name, 0), "nts_titles": titles["truck"],
+            "arca_wins": series_wins["arca"].get(name, 0), "arca_titles": titles["arca"],
+        }
+        by_year[year].append(dict(entry, biography=bio, number=number, number_colors=colors, series_stats=series_stats))
+
+    return [
+        {"year": year, "inductees": by_year[year]}
+        for year in sorted(by_year.keys())
+    ]
+
+
+def api_hof_pending_vote():
+    """Return the pending HOF vote ballot if one is active. If the early
+    voting window is open (any time before the All-Star race) and this
+    year's ballot hasn't been prepared yet, prepares it now -- so simply
+    checking status (from the home screen button or the Hall of Fame
+    screen) is enough to make voting available, without needing to wait
+    for the All-Star race to actually run."""
+    engine.ensure_hof_ballot_ready_if_eligible()
+    vote = engine.hof_pending_vote
+    if not vote:
+        return None
+    return {
+        "class_year": vote["class_year"],
+        "candidates": [
+            {"driver": c["driver"], "biography": c["biography"], "score": c["score"]}
+            for c in vote.get("candidates", [])
+        ],
+        "dismissed": engine.hof_vote_dismissed,
+    }
+
+
+def api_hof_vote_available():
+    """Lightweight check for whether the home screen should show a "Vote
+    for Hall of Fame" button -- true whenever there's something to vote
+    on right now, whether that ballot was already prepared (e.g. at
+    All-Star week) or becomes available via this same early-window check."""
+    engine.ensure_hof_ballot_ready_if_eligible()
+    return bool(engine.hof_pending_vote)
+
+
+def api_hof_cast_vote(voted_drivers: list):
+    """Cast the user's HOF votes (up to 2 drivers) and execute induction."""
+    vote = engine.hof_pending_vote
+    if not vote:
+        return {"inducted": [], "error": "No active HOF vote"}
+    inducted = engine.execute_hof_induction(vote["class_year"], voted_drivers=voted_drivers)
+    return {"inducted": inducted, "class_year": vote["class_year"]}
+
+
+def api_hof_auto_induct():
+    """Auto-induct the top 2 HOF candidates (used when user doesn't vote)."""
+    vote = engine.hof_pending_vote
+    if not vote:
+        return {"inducted": []}
+    inducted = engine.execute_hof_induction(vote["class_year"])
+    return {"inducted": inducted, "class_year": vote["class_year"]}
+
+
+def api_hof_dismiss():
+    """Dismiss the HOF pop-up for this year (doesn't induct — just hides until next visit)."""
+    engine.hof_vote_dismissed = True
+
+
+# ---------------------------------------------------------------------------
+# History menu
+# ---------------------------------------------------------------------------
+
+def api_driver_lookup(driver_name: str):
+    """Looks up a driver by exact name. Must find active, retired, AND
+    historical (driver_yearly_stats-only) drivers -- a driver who retired
+    or left the league should never disappear from lookup, only from the
+    active-roster views (Teams/Drivers/Free Agents). This previously only
+    matched engine.get_driver_data() (active drivers), which silently
+    broke lookup for anyone retired -- fixed by checking the same three
+    sources api_search_drivers_for_lookup() already searches."""
+    is_known_driver = (
+        engine.get_driver_data(driver_name) is not None
+        or any(r.get("name") == driver_name for r in engine.retired_drivers_history)
+        or driver_name in engine.driver_yearly_stats
+        or driver_name in engine.career_stats
+        or any(p.get("name") == driver_name for p in engine.prospects)
+    )
+    if not is_known_driver:
+        return None
+
+    bio = engine.get_driver_bio_info(driver_name)
+    if isinstance(bio, dict):
+        bio["signature_celebration"] = engine.signature_celebrations.get(driver_name, "")
+    total = engine.career_stats.get(driver_name)
+    if not total:
+        for retired in engine.retired_drivers_history:
+            if retired["name"] == driver_name:
+                total = retired.get("stats", {})
+                break
+
+    yearly = engine.driver_yearly_stats.get(driver_name, {})
+    yearly_rows = []
+    for year in sorted(yearly.keys()):
+        stats = dict(yearly[year])
+        stats["year"] = year
+        if not stats.get("number_colors"):
+            stats["number_colors"] = engine.get_historical_number_colors(stats.get("number"))
+        yearly_rows.append(stats)
+
+    # The current, still-in-progress season never has a driver_yearly_stats
+    # entry -- that only gets written once a season fully completes (see
+    # save_completed_season_history()) -- so without this, a driver's
+    # year-by-year table would just skip straight from last year to
+    # whatever year comes after this one, silently omitting the season
+    # actually being played. Built live from season_stats/standings instead,
+    # only once the driver has actually started a race this year (no
+    # phantom "0 starts" row before the season begins).
+    current_season_stats = engine.season_stats.get(driver_name, {})
+    if engine.current_year not in yearly and current_season_stats.get("starts", 0) > 0:
+        live_standings = engine.get_current_sorted_standings(eligible_only=False, require_start=True)
+        standings_position = next(
+            (i + 1 for i, e in enumerate(live_standings) if e.get("driver") == driver_name), None
+        )
+        season_team, season_number, season_colors = engine.get_driver_season_team_and_number(driver_name)
+        yearly_rows.append({
+            "year": engine.current_year,
+            "team": season_team,
+            "number": season_number,
+            "number_colors": season_colors,
+            "points": engine.standings.get(driver_name, 0),
+            "wins": current_season_stats.get("wins", 0),
+            "top5": current_season_stats.get("top5", 0),
+            "top10": current_season_stats.get("top10", 0),
+            "starts": current_season_stats.get("starts", 0),
+            "laps_led": current_season_stats.get("laps_led", 0),
+            "dnqs": current_season_stats.get("dnqs", 0),
+            "finish_total": current_season_stats.get("finish_total", 0),
+            "stage_wins": current_season_stats.get("stage_wins", 0),
+            "avg_finish": engine.get_avg_finish_from_stats(current_season_stats),
+            "rookie": engine.is_rookie_driver(driver_name, engine.current_year),
+            "standings_position": standings_position,
+            "made_chase": driver_name in engine.chase_field,
+            "regular_season_position": None,
+            "regular_season_points": None,
+            "in_progress": True,
+        })
+
+    career_wins = engine.get_driver_career_race_wins(driver_name)
+    # get_driver_career_race_wins() only reads race_winner_history, which is
+    # populated once a season completes (save_completed_season_history()).
+    # Mid-season, the current year's wins live in race_history instead --
+    # without this, a driver's win list would silently omit any race they
+    # won so far in the season currently in progress. Guarded by checking
+    # current_year isn't already in race_winner_history, so this can't
+    # double-count if ever called in a state where both happen to be
+    # populated for the same year.
+    if engine.current_year not in engine.race_winner_history:
+        current_year_wins = [
+            {
+                "year": engine.current_year,
+                "race_number": saved.get("race_number", i + 1),
+                "track": saved.get("track", "Unknown"),
+                "race_name": saved.get("race_name"),
+            }
+            for i, saved in enumerate(engine.race_history)
+            if saved and saved.get("winner") == driver_name
+        ]
+        career_wins = career_wins + current_year_wins
+    accomplishments = engine.get_driver_accomplishments(driver_name)
+
+    # Scouting report: a 1-2 sentence plain-English summary of the driver's
+    # strengths based on their actual ratings.
+    driver_data = (
+        engine.get_driver_data(driver_name)
+        or next((p for p in engine.prospects if p.get("name") == driver_name), None)
+        or next((r for r in engine.retired_drivers_history if r.get("name") == driver_name and "skill" in r), None)
+    )
+    scouting_report = None
+    ratings = None
+    if driver_data:
+        skill = driver_data.get("skill", 70)
+        consistency = driver_data.get("consistency", 70)
+        aggression = driver_data.get("aggression", 70)
+        inter = driver_data.get("intermediate", 75)
+        short = driver_data.get("short_track", 75)
+        ss = driver_data.get("superspeedway", 75)
+        road = driver_data.get("road_course", 75)
+        ratings = {
+            "skill": skill,
+            "consistency": consistency,
+            "aggression": aggression,
+            "intermediate": inter,
+            "short_track": short,
+            "superspeedway": ss,
+            "road_course": road,
+        }
+        # Identify standout track type
+        track_scores = {
+            "intermediate": inter,
+            "short track": short,
+            "superspeedway": ss,
+            "road course": road,
+        }
+        best_track = max(track_scores, key=track_scores.get)
+        worst_track = min(track_scores, key=track_scores.get)
+
+        # Build report — thresholds designed against the actual skill distribution
+        # (top 4 drivers run 95-97, next tier 90-94 is competitive but not generational,
+        # 82-89 are regular front-runners, 74-81 are solid mid-packers, <74 are back-markers).
+        poss = engine.get_pronoun(driver_name, "possessive")
+        subj = engine.get_pronoun(driver_name, "subject")
+        obj = engine.get_pronoun(driver_name, "object")
+        if skill >= 95:
+            base = random.choice([
+                "A generational talent, one of the best in the sport today.",
+                "Among the very best drivers in the field, can be a legitimate threat every week.",
+                "A championship-caliber force who can dominate races.",
+            ])
+        elif skill >= 90:
+            base = random.choice([
+                "A bona fide contender who can win on any type of track.",
+                "One of the better drivers in the field, consistently running near the front.",
+                "A front-runner capable of winning races and competing for the championship in the right equipment.",
+                "A high-level performer who makes life difficult for the field every weekend.",
+            ])
+        elif skill >= 85:
+            base = random.choice([
+                "A talented driver who can contend for top-10 finishes.",
+                "A consistent front-half driver with the ability to steal a win on the right day.",
+                f"A quality competitor who can put {obj}self in position to win under the right circumstances.",
+            ])
+        elif skill >= 78:
+            base = random.choice([
+                "A reliable mid-pack driver capable of capitalizing on attrition.",
+                "A solid Cup-level performer who can run top-20 consistently with the right team.",
+                f"A capable driver who earns {poss} keep. Rarely spectacular, rarely embarrassing.",
+            ])
+        elif skill >= 70:
+            base = random.choice([
+                "A journeyman driver who fills out the field and occasionally surprises.",
+                "A serviceable Cup driver who tends to run in the mid-to-back portion of the field.",
+                "A grinder — fights hard for every position but rarely threatens for top-10s.",
+            ])
+        else:
+            base = random.choice([
+                "Isn't the fastest, but can bring the car home in one piece.",
+                "Learning on the job — the raw speed isn't quite there yet.",
+                f"Unproven at this level, but teams see enough upside to keep {obj} in a car.",
+            ])
+
+        if consistency >= 87:
+            c_note = " Rarely makes mistakes — one of the cleanest drivers in the field."
+        elif consistency <= 75:
+            c_note = f" Prone to errors under pressure, which can cost {obj} positions."
+        else:
+            c_note = ""
+
+        track_gap = track_scores[best_track] - track_scores[worst_track]
+        if track_gap >= 10:
+            t_note = f" Notably stronger on {best_track}s; struggles more on {worst_track}s."
+        elif track_scores[best_track] >= 85:
+            t_note = f" Particularly dangerous on {best_track}s."
+        else:
+            t_note = ""
+
+        scouting_report = base + c_note + t_note
+
+    other_series_rows = engine.get_driver_other_series_yearly_stats(driver_name)
+    number_colors = engine.get_number_colors_for_driver(driver_name) if bio.get("number") not in (None, "??") else None
+    if isinstance(bio, dict):
+        bio["home"] = engine.get_driver_home(driver_name)
+        if bio.get("is_retired"):
+            bio["retired_year"] = engine.get_driver_retirement_year(driver_name)
+            hof_class = engine.get_driver_hof_class(driver_name)
+            bio["hall_of_fame"] = f"Class of {hof_class}" if hof_class else "No"
+    return {
+        "name": driver_name,
+        "bio": bio,
+        "card": _driver_card_series_info(driver_name, bio, number_colors),
+        "number_colors": number_colors,
+        "career_totals": total or {},
+        "yearly_stats": yearly_rows,
+        "other_series_yearly_stats": other_series_rows,
+        "other_series_career_totals": engine.get_driver_lower_series_career_totals(driver_name, other_series_rows),
+        "career_wins": career_wins,
+        "other_wins": engine.get_driver_exhibition_wins(driver_name),
+        "national_series_wins": engine.get_driver_lower_series_wins(driver_name, "national"),
+        "truck_series_wins": engine.get_driver_lower_series_wins(driver_name, "truck"),
+        "arca_series_wins": engine.get_driver_lower_series_wins(driver_name, "arca"),
+        "ev_series_wins": engine.get_driver_lower_series_wins(driver_name, "ev"),
+        "junior_series_wins": engine.get_driver_lower_series_wins(driver_name, "junior"),
+        "history_events": engine.get_driver_history_events(driver_name),
+        "accomplishments": accomplishments,
+        "scouting_report": scouting_report,
+        "ratings": ratings,
+        "stages_enabled": engine.stages_enabled,
+    }
+
+
+def _lower_series_card_status(driver_name, series_key):
+    """'Full-Time' or 'Part-Time' in a lower series this season."""
+    if engine.is_first_season_part_timer(driver_name):
+        return "Part-Time"
+    if series_key in engine.PART_TIME_SERIES and driver_name in engine.get_part_time_assignment_map(series_key):
+        return "Part-Time"
+    if series_key == "arca":
+        source = engine.get_lower_series_source(driver_name) or {}
+        if source.get("age", 99) < 18:
+            return "Part-Time"
+    return "Full-Time"
+
+
+# Youngest age that races any series (ARCA's minimum, at short tracks and road courses).
+LOWER_SERIES_CARD_MIN_AGE = 15
+
+
+def _driver_card_series_info(driver_name, bio, cup_colors):
+    """The driver card's Series / Car lines: the series they race full-time
+    (Cup, or their National/Truck/ARCA series) and the car they run there,
+    plus their part-time Cup car if they also have one."""
+    empty = {"series": None, "car_number": None, "car_colors": None, "car_status": None,
+             "cup_number": None, "cup_colors": None, "cup_status": None}
+    if not isinstance(bio, dict):
+        return empty
+    if bio.get("is_retired"):
+        # The number they used most in their career.
+        number, colors = engine.get_driver_career_number(driver_name)
+        return {**empty, "car_number": number, "car_colors": colors}
+    info = dict(empty)
+    team_data, seat = engine.find_team_and_seat(driver_name)
+    cup_seat = seat if (team_data and seat and not engine.is_inactive_seat(seat) and not team_data.get("closed")) else None
+    cup_status_label = "Part-Time"
+    if cup_seat is None:
+        # An injury substitute drives the injured regular's car for now.
+        _sub_team, sub_seat, injured = engine.get_active_injury_sub_assignment(driver_name)
+        if sub_seat:
+            cup_seat = sub_seat
+            cup_colors = sub_seat.get("number_colors") or cup_colors
+            cup_status_label = f"Sub for {injured}"
+    cup_full_time = bool(cup_seat and cup_status_label == "Part-Time" and engine.is_full_time_seat(cup_seat))
+    if cup_full_time:
+        info.update(series="NASCAR Cup Series", car_number=cup_seat.get("number"), car_colors=cup_colors,
+                    car_status="Chartered" if engine.is_chartered_seat(cup_seat) else "Open")
+        return info
+    label = engine.get_driver_lower_series(driver_name)
+    series_key = engine.LOWER_SERIES_KEY_BY_LABEL.get(label) if label else None
+    source = engine.get_lower_series_source(driver_name) or {}
+    if series_key and source.get("age", 99) < LOWER_SERIES_CARD_MIN_AGE:
+        # Too young to race any series yet.
+        series_key = None
+    if series_key:
+        number_series, number, colors = engine.get_driver_current_lower_series_number(driver_name)
+        if number_series and number_series != series_key:
+            # A young part-timer rated for one series who races another
+            # (e.g. ARCA while rated for Trucks) shows the one they race.
+            series_key = number_series
+            label = engine.LOWER_SERIES_LABELS[series_key]
+        info.update(series=f"NASCAR {label}", car_number=number, car_colors=colors,
+                    car_status=_lower_series_card_status(driver_name, series_key))
+        if cup_seat:
+            info.update(cup_number=cup_seat.get("number"), cup_colors=cup_colors, cup_status=cup_status_label)
+        return info
+    if cup_seat:
+        info.update(series="NASCAR Cup Series", car_number=cup_seat.get("number"), car_colors=cup_colors,
+                    car_status=cup_status_label)
+    return info
+
+
+def _get_all_known_driver_names():
+    """Every driver name that could plausibly appear anywhere in the UI:
+    active drivers, prospects (who show up in offseason promotion/loan
+    text before they're full Cup drivers), retired drivers, and anyone
+    with historical year-by-year stats. Shared by search and by the
+    offseason-events driver-name highlighting (silly_season_events'
+    known_driver_names field)."""
+    all_driver_names = set()
+    for driver in engine.drivers:
+        all_driver_names.add(driver["name"])
+    for prospect in engine.prospects:
+        all_driver_names.add(prospect["name"])
+    for retired in engine.retired_drivers_history:
+        all_driver_names.add(retired["name"])
+    for name in engine.driver_yearly_stats:
+        all_driver_names.add(name)
+    for name in engine.career_stats:
+        all_driver_names.add(name)
+    return all_driver_names
+
+
+def _get_all_known_team_names():
+    """Every team name that could plausibly appear in offseason move text:
+    every currently active/closed team on record, plus any name that's
+    ever appeared in a season's final standings history (covers teams
+    that have since merged away or closed, e.g. an old "X and Y merge to
+    form Z" note still naming X and Y). Shared with driver-name
+    highlighting so offseason event text can link both at once."""
+    all_team_names = set()
+    for team in engine.teams:
+        if team.get("name"):
+            all_team_names.add(team["name"])
+    for year_entries in engine.standings_history.values():
+        for entry in year_entries:
+            if entry.get("team"):
+                all_team_names.add(entry["team"])
+    return all_team_names
+
+
+def _get_all_known_manufacturer_names():
+    """Every manufacturer name that could plausibly appear in offseason
+    move text ("X joins NASCAR...", "Y switches manufacturers from A to
+    B...") -- every currently active manufacturer, plus any make that's
+    ever appeared in a team's manufacturer history (covers ones that have
+    since left NASCAR). Shared with driver/team-name highlighting so
+    offseason event text can link all three at once."""
+    all_makes = set()
+    for team in engine.teams:
+        if team.get("manufacturer"):
+            all_makes.add(team["manufacturer"])
+    for yearly in engine.team_manufacturer_history.values():
+        all_makes.update(yearly.values())
+    all_makes.update(engine.new_manufacturers_joined)
+    all_makes.update(engine.manufacturers_left_nascar)
+    return all_makes
+
+
+def api_search_drivers_for_lookup(query: str):
+    """Search across active drivers, retired drivers, and historical stats --
+    matches the search scope driver_lookup() used in the original CLI."""
+    search = query.strip().lower()
+    all_driver_names = _get_all_known_driver_names()
+    return sorted(name for name in all_driver_names if search in name.lower())
+
+
+def api_driver_lookup_index():
+    """Driver Lookup's index: every name the lookup can find, with a status
+    and the letter it's filed under (last name, skipping Jr./Sr.)."""
+    active = {d.get("name") for d in engine.drivers}
+    prospects = {p.get("name") for p in engine.prospects}
+    rows = []
+    for name in _get_all_known_driver_names():
+        if not name:
+            continue
+        parts = name.split(" ")
+        if len(parts) > 2 and parts[-1].isdigit():   # old saves' "Name 2"
+            parts = parts[:-1]
+        last = engine.get_family_last_name(" ".join(parts)) or name
+        status = "Active" if name in active else ("Prospect" if name in prospects else "Retired")
+        rows.append({"name": name, "last": last, "letter": (last[:1] or "#").upper(), "status": status})
+    rows.sort(key=lambda r: (r["last"].lower(), r["name"].lower()))
+    return rows
+
+
+def api_team_lookup_index():
+    """Team Lookup's index: current teams plus closed/historical teams
+    (a renamed team's old names lead to it, so they aren't listed)."""
+    rows = {}
+    former = set()
+    for team_data in engine.teams:
+        name = team_data.get("name")
+        if not name:
+            continue
+        former.update(team_data.get("former_names") or [])
+        rows[name] = "Closed" if team_data.get("closed") else "Active"
+    for name in (engine.team_history or {}).keys():
+        if name and name not in rows and name not in former:
+            rows[name] = "Closed"
+    out = [{"name": n, "status": st, "letter": n[:1].upper() if n[:1].isalpha() else "#"} for n, st in rows.items()]
+    out.sort(key=lambda r: r["name"].lower())
+    return out
+
+
+def api_standings_lookup(year: int):
+    rows = engine.standings_history.get(year)
+    if not rows:
+        return rows
+    rows = [dict(row) for row in rows]
+    for row in rows:
+        if not row.get("number_colors"):
+            row["number_colors"] = engine.get_historical_number_colors(row.get("number"))
+    return rows
+
+
+def _history_number_fields(prefix, number, colors):
+    """The "<prefix>_number"/"<prefix>_number_colors" pair for a Series
+    History row, falling back to the deterministic historical color scheme
+    for that number if the season's own saved colors are missing (same
+    fallback the Cup champion's badge uses)."""
+    if number in (None, "", "?", "??"):
+        return {f"{prefix}_number": None, f"{prefix}_number_colors": None}
+    return {
+        f"{prefix}_number": number,
+        f"{prefix}_number_colors": colors or engine.get_historical_number_colors(number),
+    }
+
+
+def _lower_series_season_number(series_key, year, driver_name):
+    """(number, colors) a National/Truck Series driver ran that season,
+    from that year's own saved standings row -- so it's the number they
+    actually raced under then, not whatever they run now. (None, None) for
+    a season with no row (e.g. a save from before these series had real
+    standings)."""
+    if not driver_name or driver_name == "N/A":
+        return None, None
+    standings = engine.lower_series_standings_dict(series_key)
+    row = (standings.get(year) or {}).get(driver_name)
+    if not row:
+        return None, None
+    return row.get("number"), row.get("number_colors")
+
+
+def _cup_season_number(standings_list, driver_name):
+    """(number, colors) a driver ran in that season's saved Cup standings
+    (used for the Rookie of the Year). (None, None) if they aren't in it."""
+    if not driver_name:
+        return None, None
+    entry = next((e for e in standings_list if e.get("driver") == driver_name), None)
+    if not entry:
+        return None, None
+    return entry.get("number"), entry.get("number_colors")
+
+
+def _lower_series_season_wins(series_key, year, driver_name):
+    """Wins a National/Truck Series driver had that season, or None."""
+    if not driver_name or driver_name == "N/A":
+        return None
+    standings = engine.lower_series_standings_dict(series_key)
+    season = standings.get(year) or standings.get(str(year)) or {}
+    row = season.get(driver_name)
+    return row.get("wins", 0) if row else None
+
+
+def _owner_champion_fields(year, entries):
+    """That season's owner champion (car number, team, wins, drivers)."""
+    empty = {"owner_champion_number": None, "owner_champion_number_colors": None,
+             "owner_champion_team": None, "owner_champion_wins": None, "owner_champion_drivers": []}
+    races = engine.race_winner_history.get(year) or []
+    if not entries or not any(races):
+        return empty
+    # A finished season's owner champion never changes, so it's worked out
+    # once (rebuilding every season's owner standings on each NASCAR History
+    # visit got slow in long leagues) and kept with that season's recap --
+    # where driver renames reach it too. Idempotent.
+    recap = engine.season_recap_history.get(year)
+    stored = recap.get("owner_champion_fields") if isinstance(recap, dict) else None
+    if isinstance(stored, dict):
+        return {**empty, **stored}
+    rows, _, _ = _past_season_owner_rows(year, entries, races)
+    if not rows:
+        return empty
+    top = rows[0]
+    fields = {
+        "owner_champion_number": top.get("number"),
+        "owner_champion_number_colors": top.get("number_colors"),
+        "owner_champion_team": top.get("team"),
+        "owner_champion_wins": top.get("wins", 0),
+        "owner_champion_drivers": [d["driver"] for d in top.get("drivers", [])],
+    }
+    if isinstance(recap, dict) and year < engine.current_year:
+        recap["owner_champion_fields"] = fields
+    return fields
+
+
+def _owner_car_colors(year, owner):
+    """Icon for a real-life owner champion whose car wasn't the Cup
+    champion's: the icon of any champion that year driving that number
+    (an owner named after its driver, e.g. Herb Thomas, matches by name);
+    else the plain fallback."""
+    number, name = str(owner[0]), owner[1]
+    for (y, driver), item in engine.REAL_LIFE_CHAMPION_ICONS.items():
+        if driver == name and str(item[0]) == number:
+            return engine.real_life_champion_number_colors(year, driver, number)
+    for (y, driver), item in engine.REAL_LIFE_CHAMPION_ICONS.items():
+        if y == year and str(item[0]) == number:
+            return engine.real_life_champion_number_colors(year, driver, number)
+    return dict(engine.REAL_LIFE_CHAMPION_NUMBER_COLORS)
+
+
+def _real_life_champion_rows():
+    """NASCAR History rows for the real-life seasons before the league's
+    first simulated one (1949 through 2025, or 2026 for leagues that open
+    with the 2027 rosters). Badges use the champions' number icons
+    (engine.real_life_champion_number_colors); names link only to
+    drivers/teams the game knows."""
+    first_sim_year = getattr(engine, "opening_roster_year", None) or 2026
+    known_drivers = set(_get_all_known_driver_names())
+    known_teams = {t.get("name") for t in engine.teams} | set((engine.team_history or {}).keys())
+    icon = engine.real_life_champion_number_colors
+    rows = []
+    for year, data in engine.REAL_LIFE_CHAMPIONS.items():
+        if year >= first_sim_year or year in engine.standings_history:
+            continue
+        cup, owner, national, truck = data["cup"], data["owner"], data["national"], data["truck"]
+        row = {
+            "year": year,
+            "real_life": True,
+            "champion": cup[1],
+            "champion_number": cup[0],
+            "champion_number_colors": icon(year, cup[1], cup[0]),
+            "champion_team": None,
+            "champion_wins": cup[2],
+            "champion_linkable": cup[1] in known_drivers,
+            "owner_champion_team": owner[1],
+            "owner_champion_number": owner[0],
+            # The owner champion's car: the Cup champion's icon when it's
+            # the same car, else that car's own icon if there is one
+            # (1954's #92 is Herb Thomas's).
+            "owner_champion_number_colors": icon(year, cup[1], cup[0]) if owner[0] == cup[0] else _owner_car_colors(year, owner),
+            "owner_champion_wins": owner[2],
+            "owner_champion_drivers": [],
+            "owner_champion_linkable": owner[1] in known_teams,
+            "rookie_of_year": None,
+        }
+        # Real-life ARCA champions (1974 had co-champions: both listed).
+        arca = [c for c in (engine.REAL_LIFE_ARCA_CHAMPIONS.get(year) or []) if c[1]]
+        row["arca_series_champions"] = [
+            {"name": c[1], "number": c[0], "number_colors": icon(year, c[1], c[0], "arca") if c[0] is not None else None,
+             "wins": c[2], "linkable": c[1] in known_drivers}
+            for c in arca
+        ]
+        first = arca[0] if arca else None
+        row["arca_series_champion"] = first[1] if first else None
+        row["arca_series_champion_number"] = first[0] if first else None
+        row["arca_series_champion_number_colors"] = icon(year, first[1], first[0], "arca") if first and first[0] is not None else None
+        row["arca_series_champion_wins"] = first[2] if first else None
+        row["arca_series_champion_linkable"] = bool(first) and first[1] in known_drivers
+        for key, entry in (("oreilly_series_champion", national), ("truck_series_champion", truck)):
+            row[key] = entry[1] if entry else None
+            row[f"{key}_number"] = entry[0] if entry else None
+            row[f"{key}_number_colors"] = icon(year, entry[1], entry[0]) if entry else None
+            row[f"{key}_wins"] = entry[2] if entry else None
+            row[f"{key}_linkable"] = bool(entry) and entry[1] in known_drivers
+        rows.append(row)
+    return rows
+
+
+def api_series_history():
+    rows = []
+    for year in sorted(engine.standings_history.keys()):
+        standings_list = engine.standings_history.get(year, [])
+        recap = engine.season_recap_history.get(year, {})
+        champion_entry = standings_list[0] if standings_list else None
+        champion_colors = None
+        if champion_entry:
+            champion_colors = champion_entry.get("number_colors") or engine.get_historical_number_colors(champion_entry.get("number"))
+        rows.append({
+            "year": year,
+            "champion": champion_entry.get("driver") if champion_entry else None,
+            "champion_number": champion_entry.get("number") if champion_entry else None,
+            "champion_number_colors": champion_colors,
+            "champion_team": champion_entry.get("team") if champion_entry else None,
+            "champion_wins": champion_entry.get("wins") if champion_entry else None,
+            **_owner_champion_fields(year, standings_list),
+            "oreilly_series_champion_wins": _lower_series_season_wins("national", year, recap.get("oreilly_series_champion")),
+            "truck_series_champion_wins": _lower_series_season_wins("truck", year, recap.get("truck_series_champion")),
+            "oreilly_series_champion": recap.get("oreilly_series_champion", "N/A"),
+            **_history_number_fields("oreilly_series_champion", *_lower_series_season_number(
+                "national", year, recap.get("oreilly_series_champion"))),
+            "truck_series_champion": recap.get("truck_series_champion", "N/A"),
+            **_history_number_fields("truck_series_champion", *_lower_series_season_number(
+                "truck", year, recap.get("truck_series_champion"))),
+            # ARCA Series champion (seasons from before ARCA was added: none).
+            "arca_series_champion": recap.get("arca_series_champion") if recap.get("arca_series_champion") not in (None, "N/A") else None,
+            "arca_series_champion_wins": _lower_series_season_wins("arca", year, recap.get("arca_series_champion")),
+            **_history_number_fields("arca_series_champion", *_lower_series_season_number(
+                "arca", year, recap.get("arca_series_champion"))),
+            "ev_series_champion": recap.get("ev_series_champion") if recap.get("ev_series_champion") not in (None, "N/A") else None,
+            "ev_series_champion_wins": _lower_series_season_wins("ev", year, recap.get("ev_series_champion")),
+            **_history_number_fields("ev_series_champion", *_lower_series_season_number(
+                "ev", year, recap.get("ev_series_champion"))),
+            "junior_series_champion": recap.get("junior_series_champion") if recap.get("junior_series_champion") not in (None, "N/A") else None,
+            "junior_series_champion_wins": _lower_series_season_wins("junior", year, recap.get("junior_series_champion")),
+            **_history_number_fields("junior_series_champion", *_lower_series_season_number(
+                "junior", year, recap.get("junior_series_champion"))),
+            "rookie_of_year": recap.get("rookie_of_year"),
+            **_history_number_fields("rookie_of_year", *_cup_season_number(
+                standings_list, recap.get("rookie_of_year"))),
+        })
+    # Real-life champions for the seasons before the league began.
+    rows = _real_life_champion_rows() + rows
+    return rows
+
+
+def api_race_winner_lookup_by_year(year: int):
+    if year not in engine.race_winner_history:
+        return None
+    season_results = engine.race_winner_history[year]
+    rows = []
+
+    clash_cache = engine.clash_result_cache if engine.clash_result_cache and engine.clash_result_cache.get("year") == year \
+        else engine.clash_result_cache_history.get(year)
+    clash_winner = clash_cache["results"][0] if clash_cache and clash_cache.get("results") else None
+    rows.append({
+        "race_number": None,
+        "race_name": "The Clash",
+        "type": "exhibition",
+        "completed": bool(clash_winner),
+        "winner": f"#{clash_winner['number']} {clash_winner['driver']}" if clash_winner else None,
+        "winner_name": clash_winner["driver"] if clash_winner else None,
+        "winner_number": clash_winner.get("number") if clash_winner else None,
+        "winner_number_colors": engine.get_number_colors_for_driver(clash_winner["driver"]) if clash_winner else None,
+        "pole": None,
+        "pole_number": None,
+        "pole_number_colors": None,
+        "most_laps_led_driver": None,
+        "most_laps_led": None,
+        "lead_changes": None,
+        "stage_1_winner": None,
+        "stage_2_winner": None,
+        "is_clash": True,
+    })
+
+    for i, race in enumerate(engine.schedule):
+        saved_result = season_results[i] if i < len(season_results) else None
+        if saved_result:
+            _attach_saved_race_colors(saved_result, year, i)
+        rows.append({
+            "race_number": i + 1,
+            "race_name": (saved_result.get("race_name") if saved_result else None)
+                or engine.get_race_display_name(race),
+            "type": race.get("type"),
+            "completed": bool(saved_result),
+            "winner": engine.format_saved_winner(saved_result) if saved_result else None,
+            "winner_name": saved_result.get("winner") if saved_result else None,
+            "winner_number": saved_result.get("winner_number") if saved_result else None,
+            "winner_number_colors": saved_result.get("winner_number_colors") if saved_result else None,
+            "pole": saved_result.get("pole") if saved_result else None,
+            "pole_number": saved_result.get("pole_number") if saved_result else None,
+            "pole_number_colors": saved_result.get("pole_number_colors") if saved_result else None,
+            "most_laps_led_driver": saved_result.get("most_laps_led_driver") if saved_result else None,
+            "most_laps_led": saved_result.get("most_laps_led") if saved_result else None,
+            "lead_changes": saved_result.get("lead_changes") if saved_result else None,
+            "stage_1_winner": saved_result.get("stage_1_winner") if saved_result else None,
+            "stage_2_winner": saved_result.get("stage_2_winner") if saved_result else None,
+            "stage_3_winner": saved_result.get("stage_3_winner") if saved_result else None,
+            "is_clash": False,
+        })
+    return rows
+
+
+def api_race_winner_lookup_by_track(query: str):
+    track_query = query.strip().lower()
+    matches = []
+    for item in engine.get_completed_race_stream():
+        race = item.get("race", {})
+        track = str(race.get("track", ""))
+        race_name = str(race.get("race_name", ""))
+        if track_query in track.lower() or track_query in race_name.lower():
+            year = item.get("year")
+            race_index = (item.get("race_number") or 1) - 1
+            _attach_saved_race_colors(race, year, race_index)
+            matches.append({
+                "year": year,
+                "race_number": item.get("race_number"),
+                "race_name": race.get("race_name", race.get("track", "Unknown")),
+                "winner": engine.format_saved_winner(race),
+                "winner_name": race.get("winner"),
+                "winner_number": race.get("winner_number"),
+                "winner_number_colors": race.get("winner_number_colors"),
+                "pole": race.get("pole", "N/A"),
+                "pole_number": race.get("pole_number"),
+                "pole_number_colors": race.get("pole_number_colors"),
+                "full_result": race,
+            })
+    return matches
+
+
+# ---------------------------------------------------------------------------
+# Season Recap (offseason screen + Silly Seasons history lookup)
+# ---------------------------------------------------------------------------
+# The raw offseason event log, turned into recap "cards": a headline, a
+# one-line detail and the car's number badge, grouped into the sections the
+# recap shows. Signings come from comparing the full-time Cup lineup at the
+# end of the season with the lineup for the next one, so each card can say
+# what happened to the driver who had the car before.
+
+import re as _re
+
+RECAP_SEASON_RACES = 36
+
+
+def _recap_no_hash(text):
+    return _re.sub(r"#(?=\w)", "", text or "").strip()
+
+
+def _recap_split(text):
+    """(headline, detail): the first sentence and the rest."""
+    text = " ".join(_recap_no_hash(text).split())
+    parts = _re.split(r"(?<=[a-z0-9\)])\. (?=[A-Z0-9])", text, maxsplit=1)
+    head = parts[0].rstrip(".") + "."
+    return head, (parts[1].strip() if len(parts) > 1 else "")
+
+
+def _recap_last_name(name):
+    parts = [p for p in (name or "").split() if p not in ("Jr.", "Sr.", "II", "III", "IV")]
+    return parts[-1] if parts else (name or "")
+
+
+def _recap_plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def _recap_full_time_lineup(races, first_only=False):
+    """{(team, number): {"driver", "colors"}} for a season's full-time Cup
+    cars (chartered or full-time open, in at least half the races): the
+    driver who raced it most over the last five races (or, with
+    first_only, the driver in its first race)."""
+    races = [r for r in races or [] if r and r.get("results")]
+    if not races:
+        return {}
+    counts, recent, first, colors = {}, {}, {}, {}
+    for i, race in enumerate(races):
+        for row in race.get("results") or []:
+            if row.get("entry_status") not in ("chartered", "charter") and not row.get("open_full_time"):
+                continue
+            key = (row.get("team"), str(row.get("number")))
+            counts[key] = counts.get(key, 0) + 1
+            first.setdefault(key, row.get("driver"))
+            colors[key] = row.get("number_colors") or colors.get(key)
+            if i >= len(races) - 5:
+                tally = recent.setdefault(key, {})
+                tally[row.get("driver")] = tally.get(row.get("driver"), 0) + 1 + i / 1000.0
+    lineup = {}
+    need = 1 if first_only else max(1, len(races) // 2)
+    for key, n in counts.items():
+        if n < need or not key[0]:
+            continue
+        if first_only:
+            driver = first[key]
+        else:
+            tally = recent.get(key) or {first[key]: 1}
+            driver = max(tally, key=tally.get)
+        lineup[key] = {"driver": driver, "colors": colors.get(key)}
+    return lineup
+
+
+def _recap_after_lineup(year):
+    """The full-time Cup lineup that started the season after `year`."""
+    nxt = year + 1
+    races = engine.race_winner_history.get(nxt)
+    if not races and nxt == engine.current_year:
+        races = engine.race_history
+    if races and any(r and r.get("results") for r in races):
+        return _recap_full_time_lineup(races[:1], first_only=True)
+    lineup = {}
+    if nxt != engine.current_year:
+        return lineup
+    for team_data in engine.teams:
+        for seat in team_data.get("seats", []) or []:
+            if not seat.get("driver"):
+                continue
+            if not (engine.is_chartered_seat(seat) or seat.get("open_full_time")):
+                continue
+            lineup[(team_data.get("name"), str(seat.get("number")))] = {
+                "driver": seat.get("driver"), "colors": seat.get("number_colors")}
+    return lineup
+
+
+def _recap_seasons_in_car(driver, team, number, year, first_year):
+    """Consecutive seasons through `year` the driver ran this team's car
+    (league seasons, plus a real driver's pre-league seasons in that number
+    when the run reaches back to the league's first season)."""
+    yearly = engine.driver_yearly_stats.get(driver) or {}
+    seasons, y = 0, year
+    while True:
+        row = yearly.get(y) or yearly.get(str(y))
+        if not row or row.get("team") != team or str(row.get("number")) != str(number):
+            break
+        seasons += 1
+        y -= 1
+    if seasons and y < first_year:
+        real = (engine.REAL_CUP_NUMBER_STARTS.get(driver) or {}).get(str(number), 0)
+        seasons += int(round(real / RECAP_SEASON_RACES))
+    return max(seasons, 1)
+
+
+def _recap_lower_series_next(driver, year):
+    """Label of the lower series a driver runs full-time the season after
+    `year`, or None."""
+    nxt = year + 1
+    for key in engine.ALL_LOWER_SERIES_KEYS:
+        if nxt == engine.current_year:
+            try:
+                if not engine.is_series_enabled(key):
+                    continue
+                if driver in engine.get_lower_series_regular_entries(key):
+                    return engine.get_series_name(key)
+            except Exception:
+                continue
+        else:
+            row = (engine.lower_series_standings_dict(key).get(nxt) or {}).get(driver)
+            if row and row.get("full_time"):
+                return engine.get_series_name(key)
+    return None
+
+
+def _recap_lower_series_last(driver, year):
+    """(series label, row) of the lower series a driver raced most in
+    `year`, or (None, None)."""
+    best = (None, None, 0)
+    for key in engine.ALL_LOWER_SERIES_KEYS:
+        row = (engine.lower_series_standings_dict(key).get(year) or {}).get(driver)
+        if row and (row.get("starts") or 0) > best[2]:
+            best = (engine.get_series_name(key), row, row.get("starts") or 0)
+    return best[0], best[1]
+
+
+def _recap_badge(number, colors):
+    if not engine.has_car_number(number):
+        return {"number": None, "number_colors": None}
+    return {"number": str(number), "number_colors": colors or engine.get_historical_number_colors(str(number))}
+
+
+def _recap_last_number(driver, year):
+    """A driver's number badge from his last season raced through `year`:
+    Cup first, then the lower series."""
+    yearly = engine.driver_yearly_stats.get(driver) or {}
+    years = sorted((int(y) for y in yearly if int(y) <= year and (yearly[y].get("starts") or 0) > 0), reverse=True)
+    if years:
+        row = yearly.get(years[0]) or yearly.get(str(years[0]))
+        return _recap_badge(row.get("number"), row.get("number_colors"))
+    for y in range(year, year - 6, -1):
+        _label, row = _recap_lower_series_last(driver, y)
+        if row:
+            return _recap_badge(row.get("number"), row.get("number_colors"))
+    number, colors = engine.get_display_number_and_colors(driver)
+    return _recap_badge(number, colors)
+
+
+def _recap_car_badge(team, number, lineups):
+    for lineup in lineups:
+        car = lineup.get((team, str(number)))
+        if car and car.get("colors"):
+            return _recap_badge(number, car["colors"])
+    team_data = next((t for t in engine.teams if t.get("name") == team), None)
+    for seat in (team_data or {}).get("seats", []) or []:
+        if str(seat.get("number")) == str(number) and seat.get("number_colors"):
+            return _recap_badge(number, seat["number_colors"])
+    return _recap_badge(number, None)
+
+
+def _recap_cup_champion_years(driver):
+    years = {y for y, by in (engine.REAL_LIFE_CHAMPIONS or {}).items() if (by.get("cup") or (None, None))[1] == driver}
+    for y, rows in (engine.standings_history or {}).items():
+        if rows and rows[0].get("driver") == driver and y not in engine.REAL_LIFE_CHAMPIONS:
+            years.add(int(y))
+    return sorted(years)
+
+
+def _recap_join(items):
+    items = list(items)
+    if len(items) <= 1:
+        return "".join(items)
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return ", ".join(items[:-1]) + f", and {items[-1]}"
+
+
+def _recap_career_line(driver, crown_jewels):
+    """One line on a retiring driver's career."""
+    last = _recap_last_name(driver)
+    titles = _recap_cup_champion_years(driver)
+    if titles:
+        return f"{last} was the {_recap_join(str(y) for y in titles)} Cup Series champion."
+    stats = _driver_career_totals(driver)
+    starts, wins = stats.get("starts", 0) or 0, stats.get("wins", 0) or 0
+    if starts:
+        jewels = sorted(((y, race) for race, years in (crown_jewels.get(driver) or {}).items() for y in years))
+        if wins and jewels:
+            listed = _recap_join(f"{y} {race}" for y, race in jewels[:2])
+            more = f" among {len(jewels)} crown jewel wins" if len(jewels) > 2 else ""
+            return f"{last} won {_recap_plural(wins, 'Cup Series race')}, including the {listed}{more}."
+        return f"{last} won {wins} Cup Series race{'' if wins == 1 else 's'} in {_recap_plural(starts, 'career start')}."
+    lower = engine.get_driver_lower_series_career_totals(driver)
+    if lower:
+        series, t = max(lower.items(), key=lambda kv: (kv[1].get("starts", 0), kv[1].get("wins", 0)))
+        if t.get("championships"):
+            return f"{last} won {_recap_plural(t['championships'], f'{series} championship')} in {_recap_plural(t['seasons'], 'season')}."
+        return f"{last} won {t.get('wins', 0)} {series} race{'' if t.get('wins', 0) == 1 else 's'} in {_recap_plural(t.get('starts', 0), 'career start')}."
+    return ""
+
+
+def _recap_charter_card(text, lineups):
+    t = " ".join(_recap_no_hash(text).split())
+    head, detail, team, number = None, None, None, None
+    m = _re.match(r"CHARTER SALE: (.+?) buys a charter for the (\w+) car\. (.+?) (?:shuts down|keeps) the (\w+)(?: car)? (.*)$", t)
+    if m:
+        team, number = m.group(1), m.group(2)
+        head = f"{team} buys a charter for the {number} car."
+        rest = m.group(5)
+        if "part-time" in rest:
+            detail = f"{m.group(3)} keeps the {m.group(4)} car as a part-time open entry."
+        elif "full-time open" in rest:
+            detail = f"{m.group(3)} keeps the {m.group(4)} car as a full-time open entry."
+        else:
+            detail = f"{m.group(3)} shuts down the {m.group(4)} car."
+    if head is None:
+        m = _re.match(r"(.+?) shuts down its remaining (\w+) open car after running without a charter\.$", t)
+        if m:
+            team, number = m.group(1), m.group(2)
+            head = f"{team} shuts down the {number} car."
+            detail = "The open car ran without a charter."
+    if head is None:
+        m = _re.match(r"(.+?) starts (.+?), buys a charter from (.+?), and takes the (\w+) with him as an owner-driver\. ?(.*)$", t)
+        if m:
+            team, number = m.group(2), m.group(4)
+            head = f"{m.group(1)} starts {team} as a driver-owner."
+            detail = f"{_recap_last_name(m.group(1))} takes the {number} with him and buys a charter from {m.group(3)}."
+            if m.group(5):
+                detail += " " + m.group(5)
+    if head is None:
+        m = _re.match(r"(.+?) with \d+ career wins? starts (.+?) as an owner-driver, running the (\w+) as a full-time open entry\.$", t)
+        if m:
+            team, number = m.group(2), m.group(3)
+            head = f"{m.group(1)} starts {team} as a driver-owner."
+            detail = f"{_recap_last_name(m.group(1))} runs the {number} as a full-time open entry."
+    if head is None:
+        m = _re.match(r"After (\d+) seasons, (.+?) winds down its Cup Series operation\.$", t)
+        if m:
+            head = f"{m.group(2)} closes its doors."
+            detail = f"The team is shutting down after {m.group(1)} seasons in the Cup Series."
+    if head is None:
+        m = _re.match(r"(.+?) closes its Cup operation and sells the (\w+) charter to (.+?), which keeps the \w+ car number\.$", t)
+        if m:
+            team, number = m.group(3), m.group(2)
+            head = f"{team} buys the {number} charter."
+            detail = f"{m.group(1)} sells the charter as it closes, and the car keeps the {number}."
+    if head is None:
+        m = _re.match(r"(.+?) stays with the (\w+) as it continues as a full-time open car\.$", t)
+        if m:
+            number = m.group(2)
+            head = f"{m.group(1)} stays with the {number} car."
+            detail = f"The {number} carries on as a full-time open car."
+            stays = _recap_last_number(m.group(1), engine.current_year)
+            if stays.get("number") == number:
+                return {"headline": head, "detail": detail, **stays}
+    if head is None:
+        m = _re.match(r"(.+?) and (.+?) merge to form (.+?), keeping (\d+) charters?\.$", t)
+        if m:
+            head = f"{m.group(1)} and {m.group(2)} merge to form {m.group(3)}."
+            detail = f"The new team keeps {_recap_plural(int(m.group(4)), 'charter')}."
+    if head is None:
+        m = _re.match(r"(.+?) buys a stake in (.+?) and becomes locked into the (\w+) car as a driver-owner\.$", t)
+        if m:
+            team, number = m.group(2), m.group(3)
+            head = f"{m.group(1)} buys a stake in {team}."
+            detail = f"{_recap_last_name(m.group(1))} becomes a driver-owner, locked into the {number} car."
+    if head is None:
+        head, detail = _recap_split(text)
+        m = _re.search(r"the (\w+) car", head)
+        number = m.group(1) if m else None
+        team = next((t_.get("name") for t_ in engine.teams if t_.get("name") and head.startswith(t_.get("name"))), None)
+    badge = _recap_car_badge(team, number, lineups) if team and number else {"number": None, "number_colors": None}
+    return {"headline": head, "detail": detail or "", **badge}
+
+
+def _recap_manufacturer_card(text):
+    t = " ".join(_recap_no_hash(text).split())
+    m = _re.match(r"(.+?) switches from (\w+) to (\w+) in a factory deal, receiving a significant investment after \w+ looked to strengthen its Cup Series presence\.$", t)
+    if m:
+        return {"headline": f"{m.group(1)} switches from {m.group(2)} to {m.group(3)}.",
+                "detail": f"A factory deal brings a significant investment as {m.group(3)} looks to strengthen its Cup Series presence.",
+                "number": None, "number_colors": None}
+    head, detail = _recap_split(text)
+    return {"headline": head, "detail": detail, "number": None, "number_colors": None}
+
+
+def _recap_promotion_card(text, year):
+    t = " ".join(_recap_no_hash(text).split())
+    driver, series, detail = None, None, ""
+    m = _re.match(r"(.+?) Series champion (.+?) moves up to the (.+?)\.$", t)
+    if m:
+        driver, series = m.group(2), m.group(3)
+        detail = f"The {m.group(1)} Series champion makes the jump."
+    else:
+        m = _re.match(r"(.+?) moves up to the (.+?) after (.+?)\.$", t)
+        if m:
+            driver, series, why = m.group(1), m.group(2), m.group(3)
+            p = _re.match(r"finishing P(\d+) in (.+?) points$", why)
+            w = _re.match(r"an? (\d+)-win (.+?) season$", why)
+            if p:
+                detail = f"Finished {ordinal_text(int(p.group(1)))} in {p.group(2)} points."
+            elif w:
+                label = w.group(2) if w.group(2).endswith("Series") else f"{w.group(2)} Series"
+                detail = f"Won {_recap_plural(int(w.group(1)), label + ' race')} last season."
+            else:
+                detail = why[0].upper() + why[1:] + "."
+    if not driver:
+        head, detail = _recap_split(text)
+        return {"headline": head, "detail": detail, "number": None, "number_colors": None}
+    _label, row = _recap_lower_series_last(driver, year)
+    badge = _recap_badge(row.get("number"), row.get("number_colors")) if row else {"number": None, "number_colors": None}
+    return {"headline": f"{driver} moves up to the {series}.", "detail": detail, **badge}
+
+
+def ordinal_text(n):
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _recap_schedule_item(change):
+    text = (change or "").strip()
+    m = _re.match(r"([^:]{3,60}): (.+)$", text)
+    if m:
+        title = m.group(1).strip()
+        title = " ".join(w if w.isupper() else w[:1].upper() + w[1:] for w in title.split())
+        detail = m.group(2).strip().rstrip(".")
+        return {"title": title, "detail": detail[:1].upper() + detail[1:]}
+    return {"title": "Schedule Change", "detail": text.rstrip(".")}
+
+
+def build_offseason_recap(year, events, recap):
+    """The Season Recap screen's sections for the season `year` and the
+    offseason after it."""
+    events = engine.recap_offseason_events(events)
+    first_year = min((int(y) for y in (engine.standings_history or {})), default=year)
+    before = _recap_full_time_lineup(engine.race_winner_history.get(year))
+    after = _recap_after_lineup(year)
+    seat_after = {car["driver"]: key for key, car in after.items()}
+    texts_by_cat = {}
+    for ev in events:
+        texts_by_cat.setdefault(ev.get("category", "other"), []).append(ev)
+
+    # Champions
+    champions = []
+    cup_rows = engine.standings_history.get(year) or []
+    if recap and recap.get("champion") not in (None, "", "N/A", "No Champion"):
+        row = cup_rows[0] if cup_rows and cup_rows[0].get("driver") == recap["champion"] else {}
+        champions.append({"series": engine.get_series_name("cup"), "driver": recap["champion"],
+                          **_recap_badge(row.get("number"), row.get("number_colors"))})
+    for key, field in (("national", "oreilly_series_champion"), ("truck", "truck_series_champion"),
+                       ("arca", "arca_series_champion"), ("ev", "ev_series_champion"),
+                       ("junior", "junior_series_champion")):
+        name = (recap or {}).get(field)
+        if not name or name in ("N/A", "No Champion"):
+            continue
+        row = (engine.lower_series_standings_dict(key).get(year) or {}).get(name) or {}
+        champions.append({"series": engine.get_series_name(key), "driver": name,
+                          **_recap_badge(row.get("number"), row.get("number_colors"))})
+
+    # Retirements
+    # Drivers who retired in this offseason (a record from that offseason,
+    # or a retirement event naming them).
+    retired_names = {r.get("name") for r in engine.retired_drivers_history or []
+                     if r.get("retired_year") in (year, year + 1)}
+    crown_jewels = engine.get_crown_jewel_wins_by_driver()
+    retirements = []
+    announced = set()
+    for ev in texts_by_cat.get("retirement", []) + texts_by_cat.get("prospect_retirement", []):
+        text = " ".join((ev.get("text") or "").split())
+        m = _re.match(r"(.+?) announces (\d{4}) will be (?:his|her|their) final season, (.+)$", text)
+        if m:
+            driver = m.group(1)
+            announced.add(driver)
+            retirements.append({"headline": f"{driver} announces {m.group(2)} will be his final season.",
+                                "detail": _recap_no_hash(m.group(3)[:1].upper() + m.group(3)[1:]),
+                                "sort": (1, 0, driver), **_recap_last_number(driver, year)})
+            continue
+        m = _re.match(r"(.+?) has retired\b", text)
+        driver = (ev.get("driver") or (m.group(1) if m else None))
+        if not driver:
+            head, detail = _recap_split(text)
+            retirements.append({"headline": head, "detail": detail, "sort": (3, 0, head), "number": None, "number_colors": None})
+            continue
+        retired_names.add(driver)
+        cup = (_driver_career_totals(driver) or {})
+        retirements.append({"headline": f"{driver} has retired.", "detail": _recap_career_line(driver, crown_jewels),
+                            "sort": (0 if cup.get("starts") else 2, -(cup.get("championships", 0) * 1000 + cup.get("wins", 0)), driver),
+                            **_recap_last_number(driver, year)})
+    # Cup drivers retired this offseason without an event of their own.
+    cup_season = {e.get("driver"): e for e in engine.standings_history.get(year) or []}
+    listed = {c["headline"][:-len(" has retired.")] for c in retirements if c["headline"].endswith(" has retired.")}
+    for record in engine.retired_drivers_history or []:
+        driver = record.get("name")
+        if record.get("retired_year") not in (year, year + 1) or not driver or driver in listed:
+            continue
+        if driver in announced or driver in seat_after:
+            continue
+        if record.get("reason") == "Stepped away from racing" or not (cup_season.get(driver) or {}).get("starts"):
+            continue
+        cup = _driver_career_totals(driver) or {}
+        retirements.append({"headline": f"{driver} has retired.", "detail": _recap_career_line(driver, crown_jewels),
+                            "sort": (0, -(cup.get("championships", 0) * 1000 + cup.get("wins", 0)), driver),
+                            **_recap_last_number(driver, year)})
+    retirements.sort(key=lambda c: c.pop("sort"))
+
+    free_agent_names = set()
+    for ev in texts_by_cat.get("free_agent", []):
+        m = _re.match(r"(.+?) becomes a free agent", ev.get("text") or "")
+        if m:
+            free_agent_names.add(m.group(1))
+
+    def fate(old, team, number):
+        """What became of the driver who had this car."""
+        seasons = _recap_seasons_in_car(old, team, number, year, first_year)
+        new_key = seat_after.get(old)
+        if new_key and new_key != (team, str(number)):
+            if new_key[0] == team:
+                return f"{old} moves to the {new_key[1]} car."
+            return f"{old} departs for {new_key[0]} after {_recap_plural(seasons, 'season')} in the {number} car."
+        if old in retired_names:
+            cup_seasons = sum(1 for r in (engine.driver_yearly_stats.get(old) or {}).values() if (r.get("starts") or 0) > 0)
+            real = sum((engine.REAL_CUP_NUMBER_STARTS.get(old) or {}).values())
+            cup_seasons += int(round(real / RECAP_SEASON_RACES))
+            return f"{old} retires after {_recap_plural(max(cup_seasons, 1), 'season')} in the Cup Series."
+        lower = _recap_lower_series_next(old, year)
+        if lower:
+            return f"{old} will race in the {lower} next season."
+        if old in free_agent_names:
+            return f"{old} becomes a free agent after {_recap_plural(seasons, 'season')} in the {number} car."
+        return f"{old} is out of the {number} car after {_recap_plural(seasons, 'season')}."
+
+    def background(new):
+        """Where a driver taking over a new car came from."""
+        for key, car in before.items():
+            if car["driver"] == new:
+                return f"{new} leaves {key[0]}'s {key[1]} car."
+        label, _row = _recap_lower_series_last(new, year)
+        if label:
+            return f"{new} moves up from the {label}."
+        if (_driver_career_totals(new) or {}).get("starts"):
+            return f"{new} returns to a full-time Cup Series ride."
+        return f"{new} makes his Cup Series debut."
+
+    # Silly season: every full-time car with a new driver.
+    signings = []
+    team_order = {t.get("name"): i for i, t in enumerate(engine.teams)}
+    for key in sorted(after, key=lambda k: (team_order.get(k[0], 999), k[1].zfill(3))):
+        team, number = key
+        new = after[key]["driver"]
+        old_car = before.get(key)
+        if old_car and old_car["driver"] == new:
+            continue
+        detail = fate(old_car["driver"], team, number) if old_car else background(new)
+        signings.append({"headline": f"{team} signs {new}.", "detail": detail,
+                         **_recap_badge(number, after[key].get("colors") or (old_car or {}).get("colors"))})
+
+    # Contract extensions
+    extensions = []
+    for ev in texts_by_cat.get("extension", []):
+        text = ev.get("text") or ""
+        m = _re.match(r"(.+?) re-signs with (.+?) in the #?(\w+) car for (\d+) years?", text)
+        if not m:
+            head, detail = _recap_split(text)
+            extensions.append({"headline": head, "detail": detail, "number": None, "number_colors": None})
+            continue
+        driver, team, number, years = m.group(1), m.group(2), m.group(3), int(m.group(4))
+        data = engine.get_driver_data(driver) or next(
+            (r for r in engine.retired_drivers_history or [] if r.get("name") == driver), {})
+        age = None
+        if isinstance(data.get("age"), int):
+            age = data["age"] - max(0, engine.current_year - (year + 1))
+        elif isinstance(data.get("birth_year"), int):
+            age = year + 1 - data["birth_year"]
+        who = f"The {age}-year-old" if isinstance(age, int) else _recap_last_name(driver)
+        extensions.append({"headline": f"{driver} re-signs with {team}.",
+                           "detail": f"{who} signs a contract extension to stay in the {number} car through {year + years}.",
+                           **_recap_car_badge(team, number, (after, before))})
+
+    lineups = (after, before)
+    charter = [_recap_charter_card(ev.get("text"), lineups)
+               for ev in texts_by_cat.get("charter", []) + texts_by_cat.get("ownership", [])]
+    manufacturer = [_recap_manufacturer_card(ev.get("text")) for ev in texts_by_cat.get("manufacturer", [])]
+    development = [_recap_promotion_card(ev.get("text"), year) for ev in texts_by_cat.get("lower_series_promotion", [])]
+    for ev in texts_by_cat.get("free_agent", []):
+        if (ev.get("event_type") or "") == "prospect_affiliation" or "development rights" in (ev.get("text") or "") \
+                or "unaffiliated prospect" in (ev.get("text") or ""):
+            text = " ".join(_recap_no_hash(ev.get("text")).split()).rstrip(".")
+            m = _re.match(r"(.+?) after (.+)$", text)
+            if m:
+                head, detail = m.group(1) + ".", m.group(2)[:1].upper() + m.group(2)[1:] + "."
+            else:
+                head, detail = _recap_split(text)
+            development.append({"headline": head, "detail": detail, "number": None, "number_colors": None})
+
+    # Cup drivers still without a full-time ride: they lost a full-time car
+    # or raced in the Cup Series this season. (Lower-series drivers coming
+    # free aren't listed.)
+    cup_rows = {e.get("driver"): e for e in engine.standings_history.get(year) or []}
+    free_agents = []
+    for ev in texts_by_cat.get("free_agent", []):
+        m = _re.match(r"(.+?) becomes a free agent(.*)$", " ".join((ev.get("text") or "").split()))
+        if not m or m.group(1) in seat_after or m.group(1) in retired_names:
+            continue
+        driver = m.group(1)
+        old_key = next((k for k, car in before.items() if car["driver"] == driver), None)
+        why = _recap_no_hash(m.group(2)).strip(" .")
+        if not old_key and not (cup_rows.get(driver) or {}).get("starts"):
+            continue
+        label, row = _recap_lower_series_last(driver, year)
+        if old_key:
+            detail = f"Leaves the {old_key[1]} car at {old_key[0]}."
+        elif why.startswith("after leaving "):
+            detail = "Leaves " + why[len("after leaving "):] + "."
+        elif why.startswith("after "):
+            detail = why[6:7].upper() + why[7:] + "."
+        elif why:
+            detail = why[:1].upper() + why[1:] + "."
+        elif row:
+            detail = f"Ran {_recap_plural(row.get('starts') or 0, label + ' race')} in {year}."
+        else:
+            detail = ""
+        badge = _recap_badge(old_key[1], before[old_key].get("colors")) if old_key else _recap_last_number(driver, year)
+        free_agents.append({"headline": f"{driver} becomes a free agent.", "detail": detail, **badge})
+
+    other = []
+    for cat, evs in texts_by_cat.items():
+        if cat in ("charter", "ownership", "manufacturer", "lower_series_promotion", "free_agent", "extension",
+                   "retirement", "prospect_retirement", "signing", "move"):
+            continue
+        for ev in evs:
+            head, detail = _recap_split(ev.get("text"))
+            other.append({"headline": head, "detail": detail, "number": None, "number_colors": None})
+
+    return {
+        "year": year,
+        "champions": champions,
+        "charter": charter,
+        "manufacturer": manufacturer,
+        "retirements": retirements,
+        "signings": signings,
+        "extensions": extensions,
+        "development": development,
+        "free_agents": free_agents,
+        "other": other,
+        "schedule": [_recap_schedule_item(c) for c in (recap or {}).get("schedule_changes") or []],
+    }
+
+
+def api_season_recap_lookup(year: int):
+    recap = engine.season_recap_history.get(year)
+    silly_events = engine.silly_season_history.get(year, [])
+    if recap is None and not silly_events:
+        return None
+    return {
+        "season_recap": recap,
+        "silly_season_events": engine.recap_offseason_events(silly_events),
+        "offseason_recap": build_offseason_recap(year, silly_events, recap),
+        "known_driver_names": sorted(_get_all_known_driver_names()),
+        "known_team_names": sorted(_get_all_known_team_names()),
+        "known_manufacturer_names": sorted(_get_all_known_manufacturer_names()),
+    }
+
+
+def api_season_recap_latest():
+    """The most recent completed silly season's lookup (same shape as
+    api_season_recap_lookup() plus "year"), or None before the league's
+    first offseason. Shown on the Silly Seasons page before any search."""
+    years = [y for y, events in engine.silly_season_history.items() if events]
+    if not years:
+        years = list(engine.season_recap_history.keys())
+    if not years:
+        return None
+    year = max(years)
+    result = api_season_recap_lookup(year)
+    if result is None:
+        return None
+    return {"year": year, **result}
+
+
+def get_team_win_and_championship_log(team_name):
+    """Every individual race win and championship credited to this team,
+    with the driver and car number who earned it -- for the Team Lookup
+    page/card. Built the same way build_team_history_record() attributes
+    wins/championships to a team in the first place (via standings_history,
+    which anchors "this driver drove for this team in this year"), cross-
+    referenced with race_winner_history for the specific race each win
+    came in. Matches that same existing completed-seasons-only scope --
+    the aggregate win/championship counts shown elsewhere already only
+    reflect finished seasons, so this stays consistent with that rather
+    than mixing in a partial in-progress season.
+    """
+    driver_years = set()
+    championships = []
+    # Includes any name the team raced under before a rename.
+    history_names = engine.get_team_name_aliases(team_name)
+    for year, entries in engine.standings_history.items():
+        for entry in entries:
+            if entry.get("team") not in history_names:
+                continue
+            driver_name = entry.get("driver", "Unknown")
+            driver_years.add((driver_name, year))
+            if entry.get("position") == 1:
+                championships.append({
+                    "year": year,
+                    "driver": driver_name,
+                    "number": entry.get("number"),
+                    "number_colors": entry.get("number_colors") or engine.get_historical_number_colors(entry.get("number")),
+                })
+
+    wins = []
+    for year, races in engine.race_winner_history.items():
+        for race in races:
+            if not race:
+                continue
+            winner = race.get("winner")
+            if winner and (winner, year) in driver_years:
+                number = race.get("winner_number")
+                wins.append({
+                    "year": year,
+                    "race_name": race.get("race_name", race.get("track", "Unknown")),
+                    "driver": winner,
+                    "number": number,
+                    "number_colors": race.get("winner_number_colors") or engine.get_historical_number_colors(number),
+                })
+
+    wins.sort(key=lambda w: (w["year"], w["race_name"]), reverse=True)
+    championships.sort(key=lambda c: c["year"], reverse=True)
+    return wins, championships
+
+
+def _is_known_driver(name):
+    """Same test api_driver_lookup() uses -- True when the driver popup can
+    show this name."""
+    return bool(name) and (
+        engine.get_driver_data(name) is not None
+        or any(r.get("name") == name for r in engine.retired_drivers_history)
+        or name in engine.driver_yearly_stats
+        or name in engine.career_stats
+        or any(p.get("name") == name for p in engine.prospects)
+    )
+
+
+def _team_owner_rows(team_data):
+    owners = team_data.get("owners")
+    if not isinstance(owners, list):
+        owners = engine.get_default_team_owners(team_data)
+    return [
+        {"name": o.get("name"), "since": o.get("since"), "is_driver": _is_known_driver(o.get("name"))}
+        for o in owners if o.get("name")
+    ]
+
+
+def _team_prospect_rows(team_data):
+    """A team's prospects (17+, the age prospects become visible), with the
+    car number and series each one is running this season and their
+    overall rating, sorted by rating (best first)."""
+    rows = []
+    for p in engine.prospects:
+        if p.get("age", 99) < 17 or not engine.prospect_team_matches(p, team_data):
+            continue
+        name = p.get("name")
+        series_key, number, colors = engine.get_driver_current_lower_series_number(name)
+        if series_key in engine.LOWER_SERIES_KEYS:
+            series = engine.LOWER_SERIES_LABELS[series_key]
+        else:
+            series = engine.get_lower_series_name(p.get("skill", 0))
+        has_number = engine.has_car_number(number)
+        rows.append({
+            "name": name,
+            "age": p.get("age"),
+            "number": number if has_number else None,
+            "number_colors": (colors or engine.get_historical_number_colors(number)) if has_number else None,
+            "series": series,
+            "skill": p.get("skill"),
+        })
+    # Best-rated first.
+    rows.sort(key=lambda r: (-(r["skill"] or 0), r["name"]))
+    return rows
+
+
+def api_team_lookup(query: str):
+    search = query.strip().lower()
+    # Exact match first (case-insensitive) -- this is what click-through
+    # uses, passing the team's real name verbatim, and must be
+    # deterministic even if that name happens to be a substring of another
+    # team's name (e.g. a newly-created manufacturer team during silly
+    # season). Substring search below is the fallback for the manual
+    # Team Lookup search box, where the user may type a partial name.
+    current_match = next(
+        (team_data for team_data in engine.teams if team_data.get("name", "").lower() == search),
+        None,
+    )
+    if not current_match:
+        current_match = next(
+            (team_data for team_data in engine.teams if search in team_data.get("name", "").lower()),
+            None,
+        )
+    if not current_match:
+        # A team's old name (e.g. a link from a past season's standings)
+        # leads to the renamed team, whose history includes those seasons.
+        former_matches = [
+            team_data for team_data in engine.teams
+            if any(search == str(n).lower() for n in (team_data.get("former_names") or []))
+        ] or [
+            team_data for team_data in engine.teams
+            if any(search in str(n).lower() for n in (team_data.get("former_names") or []))
+        ]
+        if former_matches:
+            current_match = former_matches[0]
+    history_name = None
+    if current_match:
+        history_name = current_match["name"]
+    else:
+        exact_history_matches = [name for name in engine.team_history.keys() if name.lower() == search]
+        if exact_history_matches:
+            history_name = exact_history_matches[0]
+        else:
+            matches = [name for name in engine.team_history.keys() if search in name.lower()]
+            if matches:
+                history_name = matches[0]
+    if not history_name:
+        return None
+
+    record = engine.build_team_history_record(history_name)
+    current_team = current_match or next(
+        (team_data for team_data in engine.teams if team_data.get("name") == history_name),
+        None,
+    )
+
+    driver_history_rows = []
+    for driver_name, info in record.get("drivers", {}).items():
+        years = sorted(info.get("years", []))
+        numbers = sorted(
+            info.get("numbers", []),
+            key=lambda value: int(value) if str(value).isdigit() else 999,
+        )
+        number_colors_by_number = info.get("number_colors_by_number", {})
+        driver_history_rows.append({
+            "driver": driver_name,
+            "numbers": numbers,
+            "number_colors_list": [
+                number_colors_by_number.get(str(n)) or engine.get_historical_number_colors(n)
+                for n in numbers
+            ],
+            "years": years,
+            "starts": info.get("starts", 0),
+            "wins": info.get("wins", 0),
+            "top5": info.get("top5", 0),
+            "top10": info.get("top10", 0),
+            "championships": info.get("championships", 0),
+        })
+    # Sort by first year with the team (chronological), then driver name as
+    # tiebreaker for drivers who joined in the same year.
+    driver_history_rows.sort(key=lambda row: (min(row["years"]) if row["years"] else 9999, row["driver"]))
+
+    current_lineup = []
+    if current_team:
+        for seat in current_team.get("seats", []):
+            if engine.is_inactive_seat(seat):
+                continue
+            current_lineup.append({
+                "number": seat.get("number", "?"),
+                "driver": seat.get("driver") or "Open",
+                "status": engine.get_seat_status(seat),
+                "skill": (engine.get_driver_data(seat.get("driver")) or {}).get("skill") if seat.get("driver") else None,
+            })
+        current_lineup.sort(key=lambda row: engine.sort_car_number_value(row["number"]))
+
+    win_log, championship_log = get_team_win_and_championship_log(history_name)
+
+    return {
+        "name": history_name,
+        "manufacturer": current_team.get("manufacturer") if current_team else None,
+        "manufacturer_history": engine.get_team_manufacturer_history(history_name),
+        "car_rating": current_team.get("car_rating") if current_team else None,
+        "founded_year": current_team.get("founded_year") if current_team else None,
+        "headquarters": engine.get_team_headquarters(current_team) if current_team else engine.TEAM_DEFAULT_HEADQUARTERS,
+        "closed_year": engine.get_team_closed_year(current_team, history_name) if (not current_team or current_team.get("closed")) else None,
+        "poles": _team_pole_count([history_name] + list((current_team or {}).get("former_names") or [])),
+        "owners": _team_owner_rows(current_team) if current_team else [],
+        "is_active": current_team is not None and not current_team.get("closed"),
+        "starts": record.get("starts", 0),
+        "wins": record.get("wins", 0),
+        "top5": record.get("top5", 0),
+        "top10": record.get("top10", 0),
+        "championships": record.get("championships", 0),
+        "driver_history": driver_history_rows,
+        "win_log": win_log,
+        "championship_log": championship_log,
+        "prospects": _team_prospect_rows(current_team) if current_team else [],
+        "current_lineup": [
+            {**row, "number_colors": engine.get_number_colors_for_driver(row["driver"]) if row["driver"] != "Open" else None}
+            for row in current_lineup
+        ],
+    }
+
+
+def api_known_driver_names():
+    """Standalone endpoint for the full known-driver-names list, for any
+    frontend view that needs to highlight driver names inside free text
+    (HighlightedText) but doesn't already get the list bundled into its
+    main response the way silly season results / season recap do."""
+    return sorted(_get_all_known_driver_names())
+
+
+def _completed_races_by_year_and_number():
+    """{(year, race number): saved race} for every completed race."""
+    return {
+        (item.get("year"), item.get("race_number")): item.get("race") or {}
+        for item in engine.get_completed_race_stream()
+    }
+
+
+def _driver_number_in_race(races_by_key, year, race_number, driver):
+    """The number (and that race's colors) a driver ran in one saved race,
+    for the number icons on Misc. Stats tables."""
+    race = races_by_key.get((year, race_number)) or {}
+    row = next((r for r in race.get("results", []) if r.get("driver") == driver), None)
+    if not row:
+        return {"number": None, "number_colors": None, "number_colors_alt": None}
+    number = row.get("number")
+    return {
+        "number": number,
+        "number_colors": row.get("number_colors") or engine.get_historical_number_colors(number),
+        "number_colors_alt": row.get("number_colors_alt"),
+    }
+
+
+def _with_number(row, prefix, number_info):
+    for key, value in number_info.items():
+        row[f"{prefix}{key}"] = value
+    return row
+
+
+# A race counts as dominant when one driver led more than this share of it.
+DOMINANT_RACE_SHARE = 0.67
+
+
+def api_misc_dominant_races():
+    """Cup races where one driver led more than 67% of the laps: year, race,
+    driver, laps led, share and where they finished (chronological; the
+    page can also sort by share)."""
+    out = []
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        laps = race.get("race_laps") or race.get("scheduled_laps") or 0
+        if not laps:
+            continue
+        for row in race.get("results") or []:
+            led = row.get("laps_led") or 0
+            if led / laps > DOMINANT_RACE_SHARE:
+                out.append({
+                    "year": item["year"],
+                    "race_number": item["race_number"],
+                    "race_index": item["race_number"] - 1,
+                    "race_name": race.get("race_name") or race.get("track"),
+                    "driver": row.get("driver"),
+                    "number": row.get("number"),
+                    "number_colors": row.get("number_colors") or engine.get_number_colors_for_driver(row.get("driver")),
+                    "number_colors_alt": row.get("number_colors_alt", False),
+                    "laps_led": led,
+                    "race_laps": laps,
+                    "percent": round(100.0 * led / laps, 1),
+                    "finish": row.get("position"),
+                    "status": row.get("status") or "",
+                })
+    out.sort(key=lambda r: (r["year"], r["race_number"]))
+    return out
+
+
+def api_misc_pole_awards():
+    """Each Cup season's pole leader(s) -- the driver(s) with the most poles
+    -- newest first, with every pole that season (race by race) for the
+    season's pop-up."""
+    seasons = {}
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        pole = race.get("pole")
+        if not pole or pole == "N/A":
+            continue
+        row = next((r for r in race.get("results") or [] if r.get("driver") == pole), {})
+        number = row.get("number")
+        seasons.setdefault(item["year"], []).append({
+            "race_number": item["race_number"],
+            "race_index": item["race_number"] - 1,
+            "race_name": race.get("race_name") or race.get("track"),
+            "track": race.get("track"),
+            "driver": pole,
+            "number": number,
+            "number_colors": row.get("number_colors") or engine.get_number_colors_for_driver(pole),
+            "team": row.get("team"),
+        })
+    out = []
+    for year in sorted(seasons, reverse=True):
+        poles = sorted(seasons[year], key=lambda p: p["race_number"])
+        counts = {}
+        for p in poles:
+            counts[p["driver"]] = counts.get(p["driver"], 0) + 1
+        most = max(counts.values())
+        leaders = []
+        for name in [d for d, c in counts.items() if c == most]:
+            last = [p for p in poles if p["driver"] == name][-1]
+            leaders.append({"driver": name, "number": last["number"], "number_colors": last["number_colors"], "team": last["team"]})
+        out.append({"year": year, "poles": most, "races": len(poles), "leaders": leaders, "pole_list": poles,
+                    "complete": year != engine.current_year})
+    return out
+
+
+def api_misc_flips():
+    races_by_key = _completed_races_by_year_and_number()
+    rows = []
+    for entry in engine.flip_database:
+        row = dict(entry)
+        rows.append(_with_number(row, "", _driver_number_in_race(
+            races_by_key, row.get("year"), row.get("race_number"), row.get("driver"))))
+    return rows
+
+
+def api_misc_photo_finishes():
+    races_by_key = _completed_races_by_year_and_number()
+    rows = []
+    for entry in sorted(engine.photo_finish_database, key=lambda finish: finish.get("margin", 999)):
+        row = dict(entry)
+        for role in ("winner", "runner_up", "third"):
+            if row.get(role):
+                _with_number(row, f"{role}_", _driver_number_in_race(
+                    races_by_key, row.get("year"), row.get("race_number"), row[role]))
+        rows.append(row)
+    return rows
+
+
+def api_misc_injury_history():
+    rows = [dict(entry) for entry in engine.injury_history]
+    for row in rows:
+        if not row.get("number_colors"):
+            row["number_colors"] = engine.get_historical_number_colors(row.get("number"))
+    return rows
+
+
+def api_misc_suspension_history():
+    rows = [dict(entry) for entry in engine.suspension_history]
+    for row in rows:
+        if not row.get("number_colors"):
+            row["number_colors"] = engine.get_historical_number_colors(row.get("number"))
+    return rows
+
+
+def api_misc_win_streaks():
+    races = engine.get_completed_race_stream()
+    streaks = []
+    current_driver = None
+    current_streak = []
+    for item in races:
+        winner = item["race"].get("winner")
+        if not winner:
+            continue
+        if winner == current_driver:
+            current_streak.append(item)
+        else:
+            if current_driver and len(current_streak) >= 2:
+                streaks.append((current_driver, list(current_streak)))
+            current_driver = winner
+            current_streak = [item]
+    if current_driver and len(current_streak) >= 2:
+        streaks.append((current_driver, list(current_streak)))
+    streaks.sort(key=lambda item: len(item[1]), reverse=True)
+
+    rows = []
+    for driver, streak in streaks:
+        first, last = streak[0], streak[-1]
+        # The number(s) he won with during the streak, in order.
+        numbers = []
+        for item in streak:
+            race = item["race"]
+            row = next((r for r in race.get("results", []) if r.get("driver") == driver), {})
+            number = race.get("winner_number", row.get("number"))
+            if number in (None, "", "?") or any(str(n["number"]) == str(number) for n in numbers):
+                continue
+            numbers.append({
+                "number": number,
+                "number_colors": race.get("winner_number_colors") or row.get("number_colors")
+                or engine.get_historical_number_colors(number),
+            })
+        rows.append({
+            "driver": driver,
+            "numbers": numbers,
+            "length": len(streak),
+            "start_year": first["year"],
+            "start_race_number": first["race_number"],
+            "start_race_name": first["race"].get("race_name", first["race"].get("track", "Unknown")),
+            "end_year": last["year"],
+            "end_race_number": last["race_number"],
+            "end_race_name": last["race"].get("race_name", last["race"].get("track", "Unknown")),
+        })
+    return rows
+
+
+def api_misc_winless_streaks():
+    races = engine.get_completed_race_stream()
+    if not races:
+        return []
+    active_names = engine.get_active_driver_names()
+    previous_winners = {item["race"].get("winner") for item in races if item["race"].get("winner")}
+    eligible = [name for name in active_names if name in previous_winners]
+    total_races = len(races)
+    rows = []
+    for driver_name in eligible:
+        last_win_position = None
+        last_win_item = None
+        for position, item in enumerate(races, start=1):
+            if item["race"].get("winner") == driver_name:
+                last_win_position = position
+                last_win_item = item
+        if last_win_position is None:
+            continue
+        number = engine.get_driver_number(driver_name)
+        rows.append({
+            "driver": driver_name,
+            # Active drivers: their current car.
+            "number": number,
+            "number_colors": engine.get_number_colors_for_driver(driver_name),
+            "races_since_win": total_races - last_win_position,
+            "last_win_year": last_win_item["year"],
+            "last_win_race_number": last_win_item["race_number"],
+            "last_win_race_name": last_win_item["race"].get(
+                "race_name", last_win_item["race"].get("track", "Unknown")
+            ),
+        })
+    rows.sort(key=lambda row: row["races_since_win"], reverse=True)
+    return rows[:10]
+
+
+def api_misc_transfer_history():
+    years = sorted(set(engine.charter_transfer_history.keys()) | set(engine.manufacturer_change_history.keys()))
+    return [
+        {
+            "year": year,
+            "charter_transfers": engine.charter_transfer_history.get(year, []),
+            "manufacturer_changes": engine.manufacturer_change_history.get(year, []),
+        }
+        for year in years
+    ]
+
+
+def api_misc_first_time_winners():
+    races = engine.get_completed_race_stream()
+    if not races:
+        return []
+
+    known_driver_names = set()
+    known_driver_names.update(d.get("name") for d in engine.drivers if d.get("name"))
+    known_driver_names.update(r.get("name") for r in engine.retired_drivers_history if r.get("name"))
+    known_driver_names.update(engine.driver_yearly_stats.keys())
+    known_driver_names.update(engine.career_stats.keys())
+    for item in races:
+        winner_name = item.get("race", {}).get("winner")
+        if winner_name and winner_name != "N/A":
+            known_driver_names.add(winner_name)
+
+    known_win_totals = {
+        name: engine.get_pre_2026_cup_stats(name).get("wins", 0) for name in known_driver_names
+    }
+    # Cumulative career starts entering each race, seeded from real pre-2026
+    # career starts (same seeding pattern as known_win_totals above) then
+    # incremented by one for every race a driver actually appears in --
+    # so "this was their Nth career start" stays accurate across the whole
+    # save, not just starts since some arbitrary tracking point.
+    known_start_totals = {
+        name: engine.get_pre_2026_cup_stats(name).get("starts", 0) for name in known_driver_names
+    }
+
+    first_time_winners = []
+    for item in races:
+        race = item.get("race", {})
+        winner = race.get("winner")
+        results = race.get("results", [])
+        if not winner or winner == "N/A":
+            for r in results:
+                driver_name = r.get("driver")
+                if driver_name:
+                    known_start_totals[driver_name] = known_start_totals.get(driver_name, 0) + 1
+            continue
+        previous_wins = known_win_totals.get(winner, engine.get_pre_2026_cup_stats(winner).get("wins", 0))
+        is_first_time_winner = race.get("first_time_winner")
+        if is_first_time_winner is None:
+            is_first_time_winner = previous_wins == 0
+        winner_start_number = known_start_totals.get(winner, 0) + 1
+        if is_first_time_winner:
+            winner_result = next(
+                (r for r in results if r.get("driver") == winner), {}
+            )
+            first_time_winners.append({
+                "driver": winner,
+                "number": race.get("winner_number", winner_result.get("number", "?")),
+                "number_colors": race.get("winner_number_colors"),
+                "team": winner_result.get("team", engine.get_driver_team_name(winner)),
+                "year": item.get("year", "?"),
+                "race_number": item.get("race_number", race.get("race_number", "?")),
+                "race_name": race.get("race_name", race.get("track", "Unknown")),
+                "track": race.get("track", "Unknown"),
+                "start_number": winner_start_number,
+            })
+        known_win_totals[winner] = previous_wins + 1
+        for r in results:
+            driver_name = r.get("driver")
+            if driver_name:
+                known_start_totals[driver_name] = known_start_totals.get(driver_name, 0) + 1
+    return first_time_winners
+
+
+def api_misc_grand_slams():
+    """A 'Grand Slam' weekend: the same driver wins the pole, both stages
+    and the race, leads the most laps and turns the fastest lap. Scans every completed race across every season
+    via get_completed_race_stream() -- pole/stage_1_winner/stage_2_winner/
+    winner are all saved on every race result (build_saved_race_result()),
+    so this is a simple exact-match scan, no separate tracking needed."""
+    races = engine.get_completed_race_stream()
+    if not races:
+        return []
+
+    grand_slams = []
+    for item in races:
+        race = item.get("race", {})
+        winner = race.get("winner")
+        pole = race.get("pole")
+        stage_1_winner = race.get("stage_1_winner")
+        stage_2_winner = race.get("stage_2_winner")
+        if not winner or winner in (None, "N/A"):
+            continue
+        if not (winner == pole == stage_1_winner == stage_2_winner):
+            continue
+        if race.get("stage_3_winner") not in (None, "N/A", winner):
+            continue  # the World 600's third stage too
+        winner_result = next(
+            (r for r in race.get("results", []) if r.get("driver") == winner), {}
+        )
+        # ...and led the most laps (no one led more) and turned the fastest lap.
+        most_led = max((r.get("laps_led") or 0 for r in race.get("results", [])), default=0)
+        if not most_led or (winner_result.get("laps_led") or 0) < most_led:
+            continue
+        fastest = (race.get("fastest_lap") or {}).get("driver") or next(
+            (r.get("driver") for r in race.get("results", []) if r.get("fastest_lap")), None)
+        if fastest != winner:
+            continue
+        grand_slams.append({
+            "driver": winner,
+            "number": race.get("winner_number", winner_result.get("number", "?")),
+            "number_colors": race.get("winner_number_colors"),
+            "team": winner_result.get("team", engine.get_driver_team_name(winner)),
+            "year": item.get("year", "?"),
+            "race_number": item.get("race_number", race.get("race_number", "?")),
+            "race_name": race.get("race_name", race.get("track", "Unknown")),
+            "track": race.get("track", "Unknown"),
+        })
+    return grand_slams
+
+
+WEEKEND_SWEEP_SERIES = (("cup", "Cup"), ("national", "National"), ("truck", "Truck"), ("arca", "ARCA"))
+
+
+def api_misc_weekend_sweeps():
+    """Every weekend where one driver won races in two or more series --
+    the Cup race plus the National, Truck and/or ARCA Series race run that
+    same week -- oldest first. Cup winners come from each season's saved race
+    results (get_completed_race_stream()), National/Truck winners from
+    lower_series_win_history plus this season's results. One row per
+    sweep, with the series won listed in Cup / National / Truck / ARCA order and
+    the car number for each of those wins in the same order."""
+    wins = {}   # (year, race_index) -> {series_key: win dict}
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        winner = race.get("winner")
+        if not winner or winner == "N/A":
+            continue
+        race_index = (item.get("race_number") or race.get("race_number") or 1) - 1
+        wins.setdefault((item["year"], race_index), {})["cup"] = {
+            "driver": winner,
+            "number": race.get("winner_number"),
+            "number_colors": race.get("winner_number_colors") or engine.get_historical_number_colors(race.get("winner_number")),
+            "track": race.get("track"),
+            "race_name": race.get("race_name"),
+        }
+
+    def lower_number(series_key, year, driver):
+        standings = engine.lower_series_standings_dict(series_key)
+        row = (standings.get(year) or {}).get(driver) or {}
+        return row.get("number"), row.get("number_colors")
+
+    for year, year_wins in engine.lower_series_win_history.items():
+        for w in year_wins:
+            number, colors = w.get("number"), w.get("number_colors")
+            if number in (None, ""):
+                number, colors = lower_number(w["series"], year, w["driver"])
+            wins.setdefault((year, w["race_index"]), {})[w["series"]] = {
+                "driver": w["driver"], "number": number,
+                "number_colors": colors or engine.get_lower_series_fallback_colors(number, w["driver"]),
+                "track": w.get("track"),
+            }
+    # This season's results too (covers a save from before the permanent
+    # win record existed).
+    for series_key in ("national", "truck", "arca"):
+        history = engine.lower_series_results_history_list(series_key)
+        for race_index, result in enumerate(history):
+            if not result or not result.get("results"):
+                continue
+            top = result["results"][0]
+            key = (result.get("year", engine.current_year), race_index)
+            wins.setdefault(key, {}).setdefault(series_key, {
+                "driver": top["driver"], "number": top.get("number"),
+                "number_colors": top.get("number_colors"), "track": result.get("track"),
+            })
+
+    rows = []
+    for (year, race_index), by_series in wins.items():
+        by_driver = {}
+        for series_key, label in WEEKEND_SWEEP_SERIES:
+            win = by_series.get(series_key)
+            if win:
+                by_driver.setdefault(win["driver"], []).append((series_key, label, win))
+        for driver, won in by_driver.items():
+            if len(won) < 2:
+                continue
+            track = next((w.get("track") for key, _, w in won if key == "cup" and w.get("track")), None) or won[0][2].get("track")
+            rows.append({
+                "driver": driver,
+                "year": year,
+                "week": race_index + 1,
+                "track": track or "Unknown",
+                "series": [label for _, label, _ in won],
+                "numbers": [{"series": label, "number": w.get("number"), "number_colors": w.get("number_colors")} for _, label, w in won],
+                "series_count": len(won),
+            })
+    rows.sort(key=lambda r: (r["year"], r["week"], r["driver"]))
+    return rows
+
+
+def _race_row_colors(row):
+    return row.get("number_colors") or engine.get_historical_number_colors(row.get("number"))
+
+
+def _season_chase_setup(year, races):
+    """(format, chase field in seed order, regular-season race count) for a
+    season, or (None, [], None) if it had no Chase. The current season
+    reads the live Chase field; completed seasons read standings_history."""
+    settings = engine.owner_chase_settings_history.get(year)
+    if year == engine.current_year and year not in engine.race_winner_history:
+        if not engine.chase_active:
+            return None, [], None
+        field = list(engine.chase_field)
+    else:
+        entries = [e for e in (engine.standings_history.get(year) or []) if e.get("made_chase")]
+        entries.sort(key=lambda e: e.get("regular_season_position") or 999)
+        field = [e.get("driver") for e in entries]
+        if not field:
+            return None, [], None
+    fmt = (settings or {}).get("format") or ("playoffs" if engine.championship_format == "playoffs" else "chase")
+    reg = (settings or {}).get("regular_season_races") or engine.REGULAR_SEASON_RACES
+    return fmt, field, reg
+
+
+def _rebuild_points_leaders(year, races):
+    """Points leader after each race of a season, rebuilt from the saved
+    results (for races saved before the leader itself was recorded): race
+    points, Daytona Duel points where the race kept them, post-race points
+    penalties, and the Chase reset / Playoffs round reseeds, ranked with the
+    standings' tiebreakers (wins, average finish, top 5s, top 10s)."""
+    fmt, field, reg = _season_chase_setup(year, races)
+    points, wins, top5, top10, fin, starts = {}, {}, {}, {}, {}, {}
+    alive, playoff_round = list(field), 1
+    chase_races = max(1, len(races) - (reg or 0))
+    leaders = []
+
+    def ranked(names):
+        return sorted(names, key=lambda d: (
+            -points.get(d, 0), -wins.get(d, 0),
+            (fin[d] / starts[d]) if starts.get(d) else 999.0,
+            -top5.get(d, 0), -top10.get(d, 0), d))
+
+    for idx, race in enumerate(races):
+        if not race:
+            leaders.append(None)
+            continue
+        for r in race.get("results", []):
+            d = r.get("driver")
+            pos = r.get("position")
+            race_points = r.get("race_points", 0) or 0
+            points[d] = points.get(d, 0) + race_points
+            if idx == 0 and "owner_points" in r and race_points > 0:
+                points[d] += max(0, (r.get("owner_points") or 0) - race_points)  # Duel points
+            if isinstance(pos, int):
+                starts[d] = starts.get(d, 0) + 1
+                fin[d] = fin.get(d, 0) + pos
+                wins[d] = wins.get(d, 0) + (pos == 1)
+                top5[d] = top5.get(d, 0) + (pos <= 5)
+                top10[d] = top10.get(d, 0) + (pos <= 10)
+        for dq in race.get("disqualifications") or []:
+            if dq.get("points_penalty"):
+                points[dq.get("driver")] = points.get(dq.get("driver"), 0) - dq["points_penalty"]
+        if fmt == "playoffs" and reg is not None and idx >= reg and playoff_round < 4:
+            r1, r2, r3, _ = _owner_playoff_boundaries(chase_races)
+            if idx - reg == {1: r1, 2: r2, 3: r3}[playoff_round]:
+                target = max(4, round(len(field) * {1: 0.75, 2: 0.5, 3: 0.25}[playoff_round]))
+                alive = ranked(alive)[:target]
+                playoff_round += 1
+                if playoff_round < 4:
+                    for seed_points, d in zip(engine.build_seed_points_table(len(alive)), alive):
+                        points[d] = seed_points
+        if fmt == "playoffs" and playoff_round == 4 and idx == len(races) - 1:
+            finish = [r.get("driver") for r in race.get("results", []) if r.get("driver") in alive]
+            if finish:
+                points[finish[0]] = max((v for k, v in points.items() if k != finish[0]), default=0) + 1000
+        leader = ranked([d for d in points if starts.get(d)])[0] if starts else None
+        leaders.append({"driver": leader, "points": points.get(leader)} if leader else None)
+        if fmt and reg is not None and idx == reg - 1:
+            # Chase reset happens after this race's leader is decided.
+            for seed_points, d in zip(engine.build_seed_points_table(len(field)), field):
+                points[d] = seed_points
+    return leaders
+
+
+def api_misc_points_leaders():
+    """Misc. Stats -> Points Leaders: for every season, each driver who led
+    the Cup standings after at least one race, and which races."""
+    seasons = {year: engine.race_winner_history.get(year) or [] for year in engine.race_winner_history}
+    if engine.current_year not in seasons and any(engine.race_history):
+        seasons[engine.current_year] = engine.race_history
+    out = []
+    for year in sorted(seasons):
+        races = seasons[year]
+        rebuilt = None
+        drivers = {}
+        last_index = max((i for i, r in enumerate(races) if r), default=None)
+        for idx, race in enumerate(races):
+            if not race:
+                continue
+            leader = race.get("points_leader")
+            if leader is None:
+                if rebuilt is None:
+                    rebuilt = _rebuild_points_leaders(year, races)
+                leader = rebuilt[idx]
+            if not leader or not leader.get("driver"):
+                continue
+            name = leader["driver"]
+            row = next((r for r in race.get("results", []) if r.get("driver") == name), {})
+            entry = drivers.setdefault(name, {
+                "driver": name, "races": [], "number": None, "number_colors": None, "first_race": idx + 1,
+            })
+            entry["races"].append({"race_number": idx + 1, "race_name": race.get("race_name") or race.get("track")})
+            if row:
+                entry["number"] = row.get("number")
+                entry["number_colors"] = _race_row_colors(row)
+            entry["led_after_last_race"] = idx == last_index
+        if not drivers:
+            continue
+        leaders = sorted(drivers.values(), key=lambda e: e["first_race"])
+        for e in leaders:
+            e["races_led"] = len(e["races"])
+            e.setdefault("led_after_last_race", False)
+        out.append({
+            "year": year,
+            "in_progress": year == engine.current_year and year not in engine.race_winner_history,
+            "races_run": sum(1 for r in races if r),
+            "leaders": leaders,
+        })
+    return out
+
+
+def _driver_career_totals(name):
+    total = engine.career_stats.get(name)
+    if not total:
+        for retired in engine.retired_drivers_history:
+            if retired.get("name") == name:
+                total = retired.get("stats", {})
+                break
+    return total or {}
+
+
+def api_misc_crown_jewels():
+    """Misc. Stats -> Crown Jewels: drivers who've won every crown jewel
+    (real-world history + this league; a 1970-1993 Talladega 500 counts as
+    one), and active drivers one crown jewel away."""
+    races = list(engine.crown_jewel_race_names)
+    wins = engine.get_crown_jewel_wins_by_driver()
+    active = {d.get("name") for d in engine.drivers}
+    known = set(engine.career_stats) | set(engine.driver_yearly_stats) | {r.get("name") for r in engine.retired_drivers_history} | active
+    complete, one_away = [], []
+    for driver, by_race in wins.items():
+        status = engine.get_driver_crown_jewel_status(by_race)
+        won = [{"race": race, "years": years, "label": f"{engine.format_year_list(years)} {race}"} for race, years in status["won"]]
+        if status["needed"] and status["count"] >= status["needed"]:
+            complete.append({"driver": driver, "year": status["completed_year"], "won": won, "linkable": driver in known})
+        elif status["needed"] >= 2 and status["count"] == status["needed"] - 1 and driver in active:
+            number, colors = engine.get_display_number_and_colors(driver)
+            one_away.append({
+                "driver": driver, "won": won, "missing": status["missing"], "linkable": True,
+                "number": number if engine.has_car_number(number) else None,
+                "number_colors": colors if engine.has_car_number(number) else None,
+            })
+    complete.sort(key=lambda r: (r["year"] or 0, r["driver"]))
+    one_away.sort(key=lambda r: r["driver"])
+    return {"races": races, "complete": complete, "one_away": one_away}
+
+
+RAZZIE_MIN_STARTS_FOR_AVG = 100
+
+
+def api_misc_razzies():
+    """Misc. Stats -> Razzies: all-time top-10 lists of dubious Cup Series
+    distinctions, from every driver's career totals (active and retired,
+    including pre-2026 careers)."""
+    from collections import Counter
+    careers = {}
+    for name, stats in (engine.career_stats or {}).items():
+        careers[name] = stats or {}
+    for retired in engine.retired_drivers_history:
+        name = retired.get("name")
+        if name and name not in careers:
+            careers[name] = retired.get("stats", {}) or {}
+
+    runner_up = Counter()
+    for year, entries in (engine.standings_history or {}).items():
+        if entries and len(entries) > 1 and entries[1].get("driver"):
+            runner_up[entries[1]["driver"]] += 1
+    dq_count = Counter(r.get("driver") for r in api_misc_disqualifications() if r.get("driver"))
+
+    def g(stats, key):
+        return stats.get(key, 0) or 0
+
+    def avg_finish(stats):
+        n = stats.get("avg_finish_starts", 0) or 0
+        return round(stats.get("finish_total", 0) / n, 1) if n else None
+
+    def top10(title, label, value_fn, keep_fn=lambda n, st: True):
+        rows = []
+        for name, st in careers.items():
+            value = value_fn(name, st)
+            if value is None or not keep_fn(name, st):
+                continue
+            if value <= 0:
+                continue
+            rows.append((name, value, st))
+        rows.sort(key=lambda r: (-r[1], -g(r[2], "starts"), r[0]))
+        out = []
+        for name, value, st in rows[:10]:
+            number, colors = engine.get_display_number_and_colors(name)
+            out.append({
+                "driver": name, "value": value,
+                "number": number if engine.has_car_number(number) else None,
+                "number_colors": colors if engine.has_car_number(number) else None,
+                "starts": g(st, "starts"),
+            })
+        return {"title": title, "label": label, "rows": out}
+
+    no_win = lambda n, st: g(st, "wins") == 0
+    no_title = lambda n, st: g(st, "championships") == 0
+    return [
+        top10("Most Starts Without a Win", "Starts", lambda n, st: g(st, "starts"), no_win),
+        top10("Most Wins Without a Title", "Wins", lambda n, st: g(st, "wins"), no_title),
+        top10("Most DNQ's", "DNQs", lambda n, st: g(st, "dnqs")),
+        top10("Most Top 5s Without a Win", "Top 5s", lambda n, st: g(st, "top5"), no_win),
+        top10("Most Laps Led Without a Win", "Laps Led", lambda n, st: g(st, "laps_led"), no_win),
+        top10("Most Starts Without a Top 10", "Starts", lambda n, st: g(st, "starts"), lambda n, st: g(st, "top10") == 0),
+        top10("Most Runner-Up Points Finishes Without a Title", "Runner-Ups", lambda n, st: runner_up.get(n, 0), no_title),
+        top10("Most Disqualifications", "DQs", lambda n, st: dq_count.get(n, 0)),
+        top10(f"Worst Career Average Finish (min. {RAZZIE_MIN_STARTS_FOR_AVG} starts)", "Avg Fin", lambda n, st: avg_finish(st),
+              lambda n, st: (st.get("avg_finish_starts", 0) or 0) >= RAZZIE_MIN_STARTS_FOR_AVG),
+    ]
+
+
+def api_misc_rookie_classes():
+    """Misc. Stats -> Rookie Classes: every season's Cup rookie class (from
+    the rookie flag on each season's stats row; the season in progress uses
+    the live rookie check) with each member's Cup career stats and the
+    class totals. A driver belongs to the first season he or she was a
+    rookie. class_rank: 1 = greatest class (most championships, then wins,
+    then top 5s, then top 10s); the season in progress is unranked."""
+    first_rookie_year = {}
+    season_info = {}
+    for name, yearly in (engine.driver_yearly_stats or {}).items():
+        for year, row in (yearly or {}).items():
+            try:
+                year = int(year)
+            except (TypeError, ValueError):
+                continue
+            if row.get("rookie") and (name not in first_rookie_year or year < first_rookie_year[name]):
+                first_rookie_year[name] = year
+                season_info[name] = row
+    current = engine.current_year
+    for name in engine.get_full_time_driver_names():
+        if name in first_rookie_year:
+            continue
+        if engine.season_stats.get(name, {}).get("starts", 0) > 0 and engine.is_rookie_driver(name):
+            team, number, colors = engine.get_driver_season_team_and_number(name)
+            first_rookie_year[name] = current
+            season_info[name] = {"team": team, "number": number, "number_colors": colors}
+
+    classes = {}
+    for name, year in first_rookie_year.items():
+        t = _driver_career_totals(name)
+        info = season_info.get(name) or {}
+        starts = t.get("starts", 0) or 0
+        avg_starts = t.get("avg_finish_starts", starts) or 0
+        number = info.get("number")
+        classes.setdefault(year, []).append({
+            "driver": name,
+            "team": info.get("team"),
+            "number": number,
+            "number_colors": info.get("number_colors") or (engine.get_historical_number_colors(number) if number else None),
+            "starts": starts,
+            "wins": t.get("wins", 0) or 0,
+            "top5": t.get("top5", 0) or 0,
+            "top10": t.get("top10", 0) or 0,
+            "championships": t.get("championships", 0) or 0,
+            "avg_finish": round(t.get("finish_total", 0) / avg_starts, 1) if avg_starts else None,
+        })
+    out = []
+    for year, drivers in classes.items():
+        drivers.sort(key=lambda d: (-d["championships"], -d["wins"], -d["top5"], -d["top10"], d["driver"]))
+        totals = {k: sum(d[k] for d in drivers) for k in ("starts", "wins", "top5", "top10", "championships")}
+        out.append({"year": year, "in_progress": year == current, "size": len(drivers), "totals": totals, "drivers": drivers})
+    # The season in progress isn't ranked -- its rookies have barely raced.
+    for c in out:
+        c["class_rank"] = None
+    ranked = sorted([c for c in out if not c["in_progress"]], key=lambda c: (-c["totals"]["championships"], -c["totals"]["wins"],
+                                        -c["totals"]["top5"], -c["totals"]["top10"], c["year"]))
+    for i, c in enumerate(ranked, start=1):
+        c["class_rank"] = i
+    out.sort(key=lambda c: c["year"])
+    return out
+
+
+_SCHEDULE_CHANGE_NO_CHANGE = "No major schedule changes were announced for next season."
+
+
+def api_misc_schedule_changes():
+    """Misc. Stats -> Schedule Changes: every offseason's schedule changes,
+    listed under the season they took effect. Changes announced after the
+    2026 season are filed under 2027."""
+    out = []
+    for year, changes in (engine.schedule_change_history or {}).items():
+        try:
+            announced = int(year)
+        except (TypeError, ValueError):
+            continue
+        items = []
+        for text in changes or []:
+            text = str(text).strip()
+            if not text or text == _SCHEDULE_CHANGE_NO_CHANGE:
+                continue
+            kind, sep, detail = text.partition(": ")
+            if not sep:
+                kind, detail = "", text
+            items.append({"kind": kind, "detail": detail})
+        out.append({"year": announced + 1, "announced_after": announced, "changes": items})
+    out.sort(key=lambda r: r["year"])
+    return out
+
+
+def api_misc_disqualifications():
+    """Every Cup Series car disqualified in post-race inspection, oldest
+    first. A team-wide DQ is one row per car with type "Team"."""
+    rows = []
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        dqs = race.get("disqualifications") or []
+        if not dqs:
+            continue
+        by_driver = {r.get("driver"): r for r in race.get("results", [])}
+        for dq in dqs:
+            result_row = by_driver.get(dq.get("driver")) or {}
+            rows.append({
+                "year": item["year"],
+                "race_number": item["race_number"],
+                "race": race.get("race_name") or race.get("track"),
+                "track": race.get("track"),
+                "driver": dq.get("driver"),
+                "number": dq.get("number"),
+                "number_colors": _race_row_colors(result_row) if result_row else engine.get_historical_number_colors(dq.get("number")),
+                "team": dq.get("team"),
+                "finished": dq.get("finished"),
+                "type": dq.get("type", "Single car"),
+                "points_penalty": dq.get("points_penalty", 0) or 0,
+                "won_race": dq.get("finished") == 1,
+            })
+    return rows
+
+
+def api_misc_post_race_fights():
+    """Every post-race fight on pit road (the FIGHT line in a Cup race's
+    Race Events), oldest first. Only races run since fights were added
+    have them."""
+    rows = []
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        fights = [ev for ev in race.get("race_events") or [] if ev.get("tag") == "Fight"]
+        if not fights:
+            continue
+        by_driver = {r.get("driver"): r for r in race.get("results", [])}
+        for ev in fights:
+            names = ev.get("drivers") or ([ev["driver"]] if ev.get("driver") else [])
+            cars = []
+            for name in names:
+                row = by_driver.get(name) or {}
+                cars.append({
+                    "driver": name,
+                    "number": row.get("number"),
+                    "number_colors": _race_row_colors(row) if row else None,
+                    "team": row.get("team"),
+                })
+            rows.append({
+                "year": item["year"],
+                "race_number": item["race_number"],
+                "race": race.get("race_name") or race.get("track"),
+                "drivers": cars,
+                "text": ev.get("text", ""),
+            })
+    return rows
+
+
+def api_misc_one_two_finishes():
+    """Cup races where one team took the top two (1-2) or top three (1-2-3)
+    spots, oldest first. A 1-2-3 is listed only under 1-2-3 finishes."""
+    one_two_three, one_two = [], []
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        results = race.get("results") or []
+        if len(results) < 2:
+            continue
+        team_name = results[0].get("team")
+        if not team_name or team_name in ("N/A", "Free Agent") or results[1].get("team") != team_name:
+            continue
+        def place(row):
+            return {"driver": row.get("driver"), "number": row.get("number"), "number_colors": _race_row_colors(row)}
+        row = {
+            "year": item["year"],
+            "race_number": item["race_number"],
+            "race": race.get("race_name") or race.get("track"),
+            "track": race.get("track"),
+            "team": team_name,
+            "first": place(results[0]),
+            "second": place(results[1]),
+        }
+        if len(results) >= 3 and results[2].get("team") == team_name:
+            row["third"] = place(results[2])
+            one_two_three.append(row)
+        else:
+            one_two.append(row)
+    return {"one_two_three": one_two_three, "one_two": one_two}
+
+
+def api_misc_female_drivers():
+    """Every female driver who's ever raced in the Cup Series in this
+    save -- active or retired -- with career stats, sorted by wins
+    (most first). Prospects who haven't been promoted to Cup yet are
+    left out since they have no career stats to show; get_driver_gender()
+    already looks at prospects too, so a female prospect who's since been
+    promoted or retired is still correctly picked up via the drivers/
+    retired_drivers_history checks below."""
+    names = {d.get("name") for d in engine.drivers} | {r.get("name") for r in engine.retired_drivers_history}
+    names.discard(None)
+
+    female = [name for name in names if engine.get_driver_gender(name) == "female"]
+    # Poles aren't part of career_stats, so count them from every completed
+    # Cup race on record in this league.
+    poles = {}
+    if female:
+        female_set = set(female)
+        for item in engine.get_completed_race_stream():
+            pole = item["race"].get("pole")
+            if pole in female_set:
+                poles[pole] = poles.get(pole, 0) + 1
+
+    rows = []
+    for name in female:
+        # career_stats is popped the moment a driver retires -- their stats
+        # get moved into retired_drivers_history instead (see e.g.
+        # add_retired_driver_record()), so a retired driver needs that
+        # fallback or they'd show up as all zeros. Same pattern
+        # api_driver_lookup()/api_misc_families() already use.
+        stats = engine.career_stats.get(name)
+        is_active = engine.get_driver_data(name) is not None
+        if not stats:
+            for retired in engine.retired_drivers_history:
+                if retired.get("name") == name:
+                    stats = retired.get("stats", {})
+                    break
+        stats = stats or {}
+        number, number_colors = engine.get_display_number_and_colors(name)
+        rows.append({
+            "name": name,
+            "number": number,
+            "number_colors": number_colors,
+            "team": engine.get_driver_team_name(name) if is_active else "Retired",
+            "wins": stats.get("wins", 0),
+            "top5": stats.get("top5", 0),
+            "top10": stats.get("top10", 0),
+            "starts": stats.get("starts", 0),
+            "poles": poles.get(name, 0),
+            "championships": stats.get("championships", 0),
+            "is_active": is_active,
+        })
+
+    rows.sort(key=lambda r: (-r["wins"], -r["top5"], -r["starts"], r["name"]))
+    return rows
+
+
+def api_misc_families():
+    """Every family with 2+ traceable members (father/brothers/son links --
+    see get_all_family_units()), each member's own career stats, plus the
+    family's combined totals. Sorted by combined wins, most accomplished
+    racing family first."""
+    families = engine.get_all_family_units()
+    result = []
+    for members in families:
+        member_rows = []
+        totals = {"wins": 0, "top5": 0, "top10": 0, "starts": 0, "championships": 0}
+        for name in sorted(members):
+            # career_stats is popped the moment a driver retires -- their
+            # stats get moved into retired_drivers_history instead (see
+            # e.g. add_retired_driver_record()), so a retired family
+            # member needs that fallback or they'd show up as all zeros.
+            # Same pattern api_driver_lookup() already uses.
+            stats = engine.career_stats.get(name)
+            if not stats:
+                for retired in engine.retired_drivers_history:
+                    if retired.get("name") == name:
+                        stats = retired.get("stats", {})
+                        break
+            stats = stats or {}
+            number, number_colors = engine.get_display_number_and_colors(name)
+            row = {
+                "name": name,
+                "number": number,
+                "number_colors": number_colors,
+                "wins": stats.get("wins", 0),
+                "top5": stats.get("top5", 0),
+                "top10": stats.get("top10", 0),
+                "starts": stats.get("starts", 0),
+                "championships": stats.get("championships", 0),
+                "active": any(d.get("name") == name for d in engine.drivers),
+                "prospect": any(p.get("name") == name for p in engine.prospects),
+            }
+            for key in totals:
+                totals[key] += row[key]
+            member_rows.append(row)
+
+        last_names = [engine.get_driver_last_name(name) for name in members]
+        common_last_name = max(set(last_names), key=last_names.count)
+        result.append({
+            "family_name": f"{common_last_name} Family",
+            "members": member_rows,
+            "total_wins": totals["wins"],
+            "total_top5": totals["top5"],
+            "total_top10": totals["top10"],
+            "total_starts": totals["starts"],
+            "total_championships": totals["championships"],
+        })
+
+    result.sort(key=lambda f: (-f["total_wins"], -f["total_championships"], f["family_name"]))
+    return result
+
+
+def api_all_time_records():
+    """All-time records dashboard. Merges seeded real-world historical data
+    (pre-sim) with the sim's own accumulated results so records update
+    organically as the game progresses."""
+
+    # ── Pre-sim seed data ────────────────────────────────────────────────────
+    # Real-world records that existed before the sim starts. The sim's results
+    # are merged on top; any sim record that beats a seed entry displaces it.
+
+    SEED_WINS_SEASON = [
+        {"driver": "Richard Petty",    "year": 1967, "wins": 27},
+        {"driver": "Richard Petty",    "year": 1968, "wins": 22},
+        {"driver": "David Pearson",    "year": 1968, "wins": 21},
+        {"driver": "Tim Flock",        "year": 1955, "wins": 18},
+        {"driver": "Bobby Isaac",      "year": 1969, "wins": 17},
+        {"driver": "Ned Jarrett",      "year": 1964, "wins": 15},
+        {"driver": "Buck Baker",       "year": 1956, "wins": 14},
+        {"driver": "Jeff Gordon",      "year": 1998, "wins": 13},
+        {"driver": "Ned Jarrett",      "year": 1965, "wins": 13},
+        {"driver": "Junior Johnson",   "year": 1965, "wins": 13},
+        {"driver": "Darrell Waltrip",  "year": 1982, "wins": 12},
+        {"driver": "Darrell Waltrip",  "year": 1981, "wins": 12},
+        {"driver": "Herb Thomas",      "year": 1954, "wins": 12},
+        {"driver": "Herb Thomas",      "year": 1953, "wins": 12},
+        {"driver": "Dale Earnhardt",   "year": 1987, "wins": 11},
+        {"driver": "Bill Elliott",     "year": 1985, "wins": 11},
+        {"driver": "Bobby Allison",    "year": 1971, "wins": 11},
+        {"driver": "Bobby Isaac",      "year": 1970, "wins": 11},
+        {"driver": "Lee Petty",        "year": 1959, "wins": 11},
+        {"driver": "Kyle Larson",      "year": 2021, "wins": 10},
+        {"driver": "Jimmie Johnson",   "year": 2007, "wins": 10},
+        {"driver": "Jeff Gordon",      "year": 1997, "wins": 10},
+        {"driver": "Jeff Gordon",      "year": 1996, "wins": 10},
+        {"driver": "Rusty Wallace",    "year": 1993, "wins": 10},
+        {"driver": "Cale Yarborough",  "year": 1978, "wins": 10},
+        {"driver": "Cale Yarborough",  "year": 1974, "wins": 10},
+        {"driver": "Bobby Allison",    "year": 1972, "wins": 10},
+        {"driver": "Buck Baker",       "year": 1957, "wins": 10},
+        {"driver": "Kevin Harvick",    "year": 2020, "wins":  9},
+        {"driver": "Carl Edwards",     "year": 2008, "wins":  9},
+    ]
+
+    SEED_WINS_CAREER = [
+        {"driver": "Richard Petty",   "wins": 200},
+        {"driver": "David Pearson",   "wins": 105},
+        {"driver": "Jeff Gordon",     "wins":  93},
+        {"driver": "Bobby Allison",   "wins":  84},
+        {"driver": "Darrell Waltrip", "wins":  84},
+        {"driver": "Cale Yarborough", "wins":  83},
+        {"driver": "Jimmie Johnson",  "wins":  83},
+        {"driver": "Dale Earnhardt",  "wins":  76},
+        {"driver": "Ned Jarrett",     "wins":  50},
+        {"driver": "Lee Petty",       "wins":  54},
+        {"driver": "Junior Johnson",  "wins":  50},
+        {"driver": "Herb Thomas",     "wins":  48},
+        {"driver": "Buck Baker",      "wins":  46},
+        {"driver": "Tim Flock",       "wins":  40},
+        {"driver": "Bobby Isaac",     "wins":  37},
+        {"driver": "Bill Elliott",    "wins":  44},
+        {"driver": "Mark Martin",     "wins":  40},
+        {"driver": "Rusty Wallace",   "wins":  55},
+        {"driver": "Rex White",       "wins":  28},
+        {"driver": "Fred Lorenzen",   "wins":  26},
+        {"driver": "Jim Paschal",     "wins":  25},
+        {"driver": "Joe Weatherly",   "wins":  25},
+        {"driver": "Speedy Thompson", "wins":  20},
+        {"driver": "Jack Smith",      "wins":  21},
+        {"driver": "Tony Stewart",    "wins":  49},
+        {"driver": "Kurt Busch",      "wins":  34},
+        {"driver": "Martin Truex Jr.","wins":  34},
+        {"driver": "Fireball Roberts","wins":  33},
+        {"driver": "Dale Jarrett",    "wins":  32},
+        {"driver": "Kyle Larson",     "wins":  32},
+    ]
+
+    SEED_CHAMP_DRIVER = [
+        {"driver": "Jimmie Johnson",  "championships": 7},
+        {"driver": "Dale Earnhardt",  "championships": 7},
+        {"driver": "Richard Petty",   "championships": 7},
+        {"driver": "Jeff Gordon",     "championships": 4},
+        {"driver": "Joey Logano",     "championships": 3},
+        {"driver": "Tony Stewart",    "championships": 3},
+        {"driver": "Darrell Waltrip", "championships": 3},
+        {"driver": "Cale Yarborough", "championships": 3},
+        {"driver": "David Pearson",   "championships": 3},
+        {"driver": "Lee Petty",       "championships": 3},
+        {"driver": "Kyle Larson",     "championships": 2},
+        {"driver": "Kyle Busch",      "championships": 2},
+        {"driver": "Terry Labonte",   "championships": 2},
+        {"driver": "Ned Jarrett",     "championships": 2},
+        {"driver": "Joe Weatherly",   "championships": 2},
+    ]
+
+    SEED_CHAMP_TEAM = [
+        {"team": "Hendrick Motorsports",        "championships": 15},
+        {"team": "Petty Enterprises",           "championships": 10},
+        {"team": "Richard Childress Racing",    "championships":  6},
+        {"team": "Junior Johnson & Associates", "championships":  6},
+        {"team": "Joe Gibbs Racing",            "championships":  5},
+        {"team": "Team Penske",                 "championships":  5},
+        {"team": "Holman-Moody Racing",         "championships":  2},
+        {"team": "Stewart-Haas Racing",         "championships":  2},
+        {"team": "Bud Moore Engineering",       "championships":  2},
+        {"team": "RFK Racing",                  "championships":  2},
+    ]
+
+    SEED_YOUNGEST = [
+        {"driver": "Joey Logano",      "age": 19, "year": 2009, "race": "New Hampshire 301"},
+        {"driver": "Trevor Bayne",     "age": 20, "year": 2011, "race": "Daytona 500"},
+        {"driver": "Kyle Busch",       "age": 20, "year": 2005, "race": "Auto Club 400"},
+        {"driver": "Donald Thomas",    "age": 20, "year": 1952, "race": "Lakewood"},
+        {"driver": "Fireball Roberts", "age": 21, "year": 1950, "race": "Occoneechee"},
+    ]
+
+    SEED_OLDEST = [
+        {"driver": "Harry Gant",    "age": 52, "year": 1992, "race": "Michigan 500"},
+        {"driver": "Morgan Shepherd","age": 51, "year": 1993, "race": "Atlanta 500"},
+        {"driver": "Mark Martin",   "age": 50, "year": 2009, "race": "New Hampshire 301"},
+        {"driver": "Bobby Allison", "age": 50, "year": 1988, "race": "Daytona 500"},
+        {"driver": "Dale Earnhardt","age": 49, "year": 2000, "race": "Talladega 500"},
+    ]
+
+    # ── Sim-generated data ───────────────────────────────────────────────────
+
+    # Most wins in a single season (sim)
+    sim_season_wins = {}
+    for year, year_races in engine.race_winner_history.items():
+        for race in year_races:
+            if not race:
+                continue
+            w = race.get("winner")
+            if w:
+                sim_season_wins[(w, year)] = sim_season_wins.get((w, year), 0) + 1
+    sim_wins_season = [{"driver": k[0], "year": k[1], "wins": v}
+                       for k, v in sim_season_wins.items()]
+
+    # Merge: combine seed + sim, sort, deduplicate to best entry per (driver, year)
+    all_wins_season = {}
+    for row in SEED_WINS_SEASON + sim_wins_season:
+        key = (row["driver"], row["year"])
+        if row["wins"] > all_wins_season.get(key, {}).get("wins", -1):
+            all_wins_season[key] = row
+    most_wins_season = sorted(all_wins_season.values(), key=lambda r: r["wins"], reverse=True)[:30]
+
+    # Most career wins (sim) — include retired drivers whose stats were popped
+    # from career_stats on retirement but preserved in retired_drivers_history
+    sim_career_wins = {}
+    for name, stats in engine.career_stats.items():
+        if stats.get("wins", 0) > 0:
+            sim_career_wins[name] = {"driver": name, "wins": stats["wins"]}
+    for retired in engine.retired_drivers_history:
+        name = retired.get("name")
+        if not name:
+            continue
+        wins = retired.get("stats", {}).get("wins", 0)
+        if wins > 0 and (name not in sim_career_wins or wins > sim_career_wins[name]["wins"]):
+            sim_career_wins[name] = {"driver": name, "wins": wins}
+
+    # Merge seed + sim career wins
+    all_career_wins = {row["driver"]: row.copy() for row in SEED_WINS_CAREER}
+    for name, row in sim_career_wins.items():
+        if name in all_career_wins:
+            all_career_wins[name]["wins"] = max(all_career_wins[name]["wins"], row["wins"])
+        else:
+            all_career_wins[name] = row
+    most_wins_career = sorted(all_career_wins.values(), key=lambda r: r["wins"], reverse=True)[:30]
+
+    # Most career wins -- National / Truck Series: real all-time totals
+    # before the league began, plus every win in this save.
+    def lower_series_most_wins(series_key, limit=10):
+        totals = get_lower_series_career_wins(series_key)
+        ranked = sorted(totals.items(), key=lambda item: -item[1])  # stable: ties keep the real list's order
+        return [{"driver": d, "wins": w} for d, w in ranked[:limit]]
+
+    most_wins_national = lower_series_most_wins("national")
+    most_wins_truck = lower_series_most_wins("truck")
+    most_wins_arca = lower_series_most_wins("arca")
+
+    # Most championships — driver (sim, including retired)
+    sim_champ_driver = {}
+    for name, stats in engine.career_stats.items():
+        if stats.get("championships", 0) > 0:
+            sim_champ_driver[name] = {"driver": name, "championships": stats["championships"]}
+    for retired in engine.retired_drivers_history:
+        name = retired.get("name")
+        if not name:
+            continue
+        champs = retired.get("stats", {}).get("championships", 0)
+        if champs > 0 and (name not in sim_champ_driver or champs > sim_champ_driver[name]["championships"]):
+            sim_champ_driver[name] = {"driver": name, "championships": champs}
+    all_champ_driver = {row["driver"]: row.copy() for row in SEED_CHAMP_DRIVER}
+    for name, row in sim_champ_driver.items():
+        if name in all_champ_driver:
+            # career_stats is pre-seeded with real-life totals, so it already
+            # includes history. Use max to avoid double-counting.
+            all_champ_driver[name]["championships"] = max(
+                all_champ_driver[name]["championships"], row["championships"]
+            )
+        else:
+            all_champ_driver[name] = row
+    most_champ_driver = sorted(all_champ_driver.values(),
+                               key=lambda r: r["championships"], reverse=True)[:15]
+
+    # Most championships — team (sim from team_history)
+    sim_champ_team = {}
+    for team_name, history in engine.team_history.items():
+        champs = history.get("championships", 0)
+        if champs > 0:
+            sim_champ_team[team_name] = champs
+    # Seed rows use each team's real-world name; fold them into the team's
+    # current name if it has since been renamed, so its titles stay together.
+    all_champ_team = {}
+    seed_champ_team = [dict(row) for row in SEED_CHAMP_TEAM]
+    if engine.uses_real_2026_season():
+        # The real 2026 owner title, for leagues that open in 2027.
+        owner_team = engine.OWNER_CHAMPION_2026["team"]
+        row = next((r for r in seed_champ_team if r["team"] == owner_team), None)
+        if row:
+            row["championships"] += 1
+        else:
+            seed_champ_team.append({"team": owner_team, "championships": 1})
+    for row in seed_champ_team:
+        current_name = engine.get_current_team_name_for(row["team"])
+        if current_name in all_champ_team:
+            all_champ_team[current_name]["championships"] += row["championships"]
+        else:
+            all_champ_team[current_name] = {"team": current_name, "championships": row["championships"]}
+    for team_name, champs in sim_champ_team.items():
+        if team_name in all_champ_team:
+            all_champ_team[team_name]["championships"] += champs
+        else:
+            all_champ_team[team_name] = {"team": team_name, "championships": champs}
+    most_champ_team = sorted(all_champ_team.values(),
+                             key=lambda r: r["championships"], reverse=True)[:10]
+
+    # Youngest / oldest winners (sim)
+    all_driver_data = {d["name"]: d for d in engine.drivers}
+    for r in engine.retired_drivers_history:
+        all_driver_data.setdefault(r["name"], r)
+
+    sim_youngest, sim_oldest = [], []
+    races = engine.get_completed_race_stream()
+    seen_youngest, seen_oldest = set(), set()
+    for item in races:
+        winner = item["race"].get("winner")
+        year = item["year"]
+        if not winner:
+            continue
+        d = all_driver_data.get(winner)
+        if not d:
+            continue
+        birth_year = d.get("birth_year") or (engine.current_year - d.get("age", 0))
+        if not birth_year:
+            continue
+        win_age = year - birth_year
+        race_name = item["race"].get("race_name") or item["race"].get("track", "Unknown")
+        entry = {"driver": winner, "age": win_age, "year": year, "race": race_name}
+        if winner not in seen_youngest:
+            sim_youngest.append(entry)
+            seen_youngest.add(winner)
+        if winner not in seen_oldest:
+            sim_oldest.append(entry)
+            seen_oldest.add(winner)
+
+    sim_youngest.sort(key=lambda x: x["age"])
+    sim_oldest.sort(key=lambda x: x["age"], reverse=True)
+
+    # Merge youngest: seed + sim, keep youngest age per driver
+    merged_y = {row["driver"]: row.copy() for row in SEED_YOUNGEST}
+    for row in sim_youngest:
+        if row["driver"] not in merged_y or row["age"] < merged_y[row["driver"]]["age"]:
+            merged_y[row["driver"]] = row
+    youngest_winners = sorted(merged_y.values(), key=lambda x: x["age"])[:10]
+
+    # Merge oldest: seed + sim, keep oldest age per driver
+    merged_o = {row["driver"]: row.copy() for row in SEED_OLDEST}
+    for row in sim_oldest:
+        if row["driver"] not in merged_o or row["age"] > merged_o[row["driver"]]["age"]:
+            merged_o[row["driver"]] = row
+    oldest_winners = sorted(merged_o.values(), key=lambda x: x["age"], reverse=True)[:10]
+
+    return {
+        "most_wins_season": most_wins_season,
+        "most_wins_career": most_wins_career,
+        "most_wins_national": most_wins_national,
+        "most_wins_truck": most_wins_truck,
+        "most_wins_arca": most_wins_arca,
+        "most_starts": {key: get_most_starts(key) for key in ("cup", "national", "truck")},
+        "most_champ_driver": most_champ_driver,
+        "most_champ_team": most_champ_team,
+        "youngest_winners": youngest_winners,
+        "oldest_winners": oldest_winners,
+    }
+    """Compile all-time league records into a single response for the
+    records dashboard: most wins in a season, most career starts, most
+    career laps led, youngest/oldest winner, biggest single-season jump."""
+    races = engine.get_completed_race_stream()
+
+    # Most wins in a single season
+    season_wins = {}
+    for year, year_races in engine.race_winner_history.items():
+        for race in year_races:
+            if not race:
+                continue
+            w = race.get("winner")
+            if w:
+                key = (w, year)
+                season_wins[key] = season_wins.get(key, 0) + 1
+    best_season = sorted(season_wins.items(), key=lambda x: x[1], reverse=True)
+    most_wins_season = [
+        {"driver": k[0], "year": k[1], "wins": v}
+        for k, v in best_season[:10]
+    ]
+
+    # Most career starts
+    starts_rows = sorted(
+        [
+            {"driver": name, "starts": stats.get("starts", 0)}
+            for name, stats in engine.career_stats.items()
+            if stats.get("starts", 0) > 0
+        ],
+        key=lambda x: x["starts"],
+        reverse=True,
+    )[:15]
+
+    # Most career laps led
+    laps_rows = sorted(
+        [
+            {"driver": name, "laps_led": stats.get("laps_led", 0)}
+            for name, stats in engine.career_stats.items()
+            if stats.get("laps_led", 0) > 0
+        ],
+        key=lambda x: x["laps_led"],
+        reverse=True,
+    )[:15]
+
+    # Youngest and oldest winners (by age at time of win, approximated by birth year)
+    all_driver_data = {d["name"]: d for d in engine.drivers}
+    for r in engine.retired_drivers_history:
+        all_driver_data.setdefault(r["name"], r)
+
+    youngest = []
+    oldest = []
+    for item in races:
+        winner = item["race"].get("winner")
+        year = item["year"]
+        if not winner:
+            continue
+        d = all_driver_data.get(winner)
+        if not d:
+            continue
+        birth_year = d.get("birth_year") or (d.get("age", 0) and (engine.current_year - d.get("age", 0)))
+        if not birth_year:
+            continue
+        win_age = year - birth_year
+        race_name = item["race"].get("race_name") or item["race"].get("track", "Unknown")
+        entry = {"driver": winner, "age": win_age, "year": year, "race": race_name}
+        youngest.append(entry)
+        oldest.append(entry)
+
+    youngest.sort(key=lambda x: x["age"])
+    oldest.sort(key=lambda x: x["age"], reverse=True)
+
+    # Deduplicate to youngest/oldest single win per driver
+    seen_y, seen_o = set(), set()
+    youngest_dedup, oldest_dedup = [], []
+    for e in youngest:
+        if e["driver"] not in seen_y:
+            youngest_dedup.append(e)
+            seen_y.add(e["driver"])
+    for e in oldest:
+        if e["driver"] not in seen_o:
+            oldest_dedup.append(e)
+            seen_o.add(e["driver"])
+
+    return {
+        "most_wins_season": most_wins_season,
+        "most_career_starts": starts_rows,
+        "most_career_laps_led": laps_rows,
+        "youngest_winners": youngest_dedup[:10],
+        "oldest_winners": oldest_dedup[:10],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Player team: creation, upgrade shop, charter purchase
+# ---------------------------------------------------------------------------
+# engine.py's create_team()/upgrade_shop()/buy_user_charter() are CLI
+# functions (input()/print()) that this Phase mirrors as pure-data
+# equivalents, reusing the exact same numbers (budget, car ratings, charter
+# cost) and the exact same downstream mechanics (drivers.append, teams.append,
+# initialize_extra_cars, ensure_driver_records) so a player team behaves
+# identically to one created by the original CLI -- including every
+# is_player/is_user_team_data protection already in the engine, which simply
+# never fired in Phase 1 because no driver ever had is_player=True.
+
+def api_team_number_taken(car_number: str):
+    """Check whether a car number is already in use by any active team,
+    so the frontend can validate before submitting team creation."""
+    target = engine.sort_car_number_value(car_number)
+    for team_data in engine.teams:
+        for seat in team_data.get("seats", []):
+            if engine.is_inactive_seat(seat):
+                continue
+            if engine.sort_car_number_value(seat.get("number")) == target:
+                return True
+    return False
+
+
+def _build_player_team_and_driver(team_name: str, car_number: str, driver_name: str, number_colors: dict = None):
+    """Shared by both new-team creation and recreation: builds the driver
+    entry and team entry exactly like engine.create_team(), without the
+    input() calls."""
+    player_team = {
+        "team_name": team_name,
+        "number": car_number,
+        "driver": driver_name,
+        "budget": 500000,
+        "car_rating": 70,
+    }
+
+    engine.drivers.append({
+        "name": driver_name,
+        "age": 25,
+        "skill": 65,
+        "consistency": 71,
+        "aggression": 72,
+        "intermediate": 75,
+        "short_track": 75,
+        "superspeedway": 75,
+        "road_course": 75,
+        "contract_years": 3,
+        "sponsor": "Local Sponsor",
+        "is_player": True,
+    })
+
+    has_custom_colors = isinstance(number_colors, dict) and number_colors.get("bg")
+    seat = {
+        "number": int(car_number) if str(car_number).isdigit() else car_number,
+        "driver": driver_name,
+        "prestige": 60,
+        "chartered": False,
+        "charter": False,
+        "entry_status": "open",
+        "open_full_time": True,
+        "player_team": True,
+    }
+    if has_custom_colors:
+        # Mark as already synced so sync_number_colors() (called on every
+        # state load) doesn't immediately overwrite the player's own pick.
+        seat["number_colors"] = dict(number_colors)
+        seat["_number_colors_driver"] = driver_name
+
+    engine.teams.append({
+        "name": team_name,
+        "manufacturer": "Chevrolet",
+        "player_team": True,
+        "contract_years": 3,
+        "car_rating": 70,
+        "founded_year": engine.current_year,
+        "seats": [seat],
+    })
+
+    engine.initialize_extra_cars()
+    engine.ensure_driver_records(driver_name)
+    engine.sync_number_colors()
+
+    return player_team
+
+
+def api_create_team(team_name: str, car_number: str, driver_name: str, number_colors: dict = None):
+    """First-time team creation for a league that doesn't have a player
+    team yet. Returns None if a player team already exists (use
+    api_recreate_team instead) or the car number is taken."""
+    if engine.team is not None:
+        return None, "A team already exists for this league. Use recreate instead."
+    if not team_name.strip() or not car_number.strip() or not driver_name.strip():
+        return None, "Team name, car number, and driver name are all required."
+    if api_team_number_taken(car_number):
+        return None, f"Car number {car_number} is already in use."
+
+    engine.team = _build_player_team_and_driver(team_name.strip(), car_number.strip(), driver_name.strip(), number_colors)
+    return api_team_status(), None
+
+
+def api_recreate_team(team_name: str, car_number: str, driver_name: str, number_colors: dict = None):
+    """Replace the player's current team/driver with a brand new one.
+
+    Per design: the OLD driver becomes a free agent (not deleted -- they
+    keep racing in the league as an AI-controlled free agent/signing
+    candidate) and the OLD team's seat opens up for the AI to staff
+    normally going forward, rather than being deleted outright. The new
+    team starts completely fresh: $500,000 budget, car rating 70, open
+    (uncharted) entry -- same as a first-time creation, no carryover.
+    """
+    if not team_name.strip() or not car_number.strip() or not driver_name.strip():
+        return None, "Team name, car number, and driver name are all required."
+
+    old_team = engine.team
+    if old_team:
+        old_team_data, old_seat = engine.get_user_primary_seat(old_team)
+        old_driver_name = old_team.get("driver")
+
+        if old_team_data and old_seat:
+            # Open the old seat up for the AI instead of deleting the team --
+            # it's now just another open-car organization going forward.
+            old_seat["driver"] = ""
+            old_seat["player_team"] = False
+            old_team_data["player_team"] = False
+            for seat in old_team_data.get("seats", []):
+                seat["player_team"] = False
+
+        if old_driver_name:
+            old_driver_data = engine.get_driver_data(old_driver_name)
+            if old_driver_data:
+                old_driver_data["is_player"] = False
+            if old_driver_name not in engine.free_agents:
+                engine.free_agents.append(old_driver_name)
+
+        # Recreating uses a new car number, which collision-checking should
+        # ignore the OLD seat for (it's about to be vacated above), so check
+        # after vacating it rather than before.
+        if api_team_number_taken(car_number) and engine.sort_car_number_value(car_number) != engine.sort_car_number_value(old_team.get("number")):
+            return None, f"Car number {car_number} is already in use."
+    elif api_team_number_taken(car_number):
+        return None, f"Car number {car_number} is already in use."
+
+    engine.team = _build_player_team_and_driver(team_name.strip(), car_number.strip(), driver_name.strip(), number_colors)
+    return api_team_status(), None
+
+
+# ---------------------------------------------------------------------------
+# Player team: Multi-car ownership (v1 -- AI teammate)
+# ---------------------------------------------------------------------------
+# The player can expand their organization to field additional cars, up to
+# the Commissioner's max cars per team (engine.MAX_TEAM_CARS). v1 scope: these additional cars are driven by an
+# AI-controlled teammate the player hires from the free-agent/prospect pool
+# and can release later -- the player doesn't personally control their race
+# outcomes, just ownership decisions (who drives it, upgrades, charter).
+#
+# Implementation note: engine.py already marks the player's whole team_data
+# as protected from AI offseason churn via team_data["player_team"] = True
+# (set at creation) -- is_user_team_data() checks that flag at the TEAM
+# level, so any additional seat we append to that same team_data inherits
+# full protection automatically. No changes needed to the ~60 is_user_team_data
+# call sites scattered through engine.py.
+
+def _expansion_cost(nth_car):
+    """Cost to add the Nth car: $2M for the 2nd, $4M for the 3rd, $6M for
+    the 4th, and so on ($2M more per car) up to the Commissioner's max."""
+    return 2000000 * (nth_car - 1) if nth_car >= 2 else None
+
+
+def _get_player_team_data():
+    if engine.team is None:
+        return None
+    team_data, _ = engine.get_user_primary_seat(engine.team)
+    return team_data
+
+
+def _seat_summary(team_data, seat, primary_number):
+    driver_name = seat.get("driver", "")
+    return {
+        "number": seat.get("number"),
+        "driver": driver_name or None,
+        "is_primary": str(seat.get("number")) == str(primary_number),
+        "is_chartered": engine.is_chartered_seat(seat),
+        "is_open": engine.is_open_seat(seat),
+        "effective_rating": engine.get_effective_car_rating(team_data, seat) if driver_name else None,
+        "number_colors": seat.get("number_colors") if driver_name else None,
+    }
+
+
+def api_team_status():
+    """Current player team snapshot: budget, car rating, charter status,
+    driver, etc. -- the data the Upgrade Shop and menu/dashboard need.
+    Returns None if no player team exists yet. `cars` lists every seat the
+    player's organization owns (primary car first, then any teammate cars)."""
+    if engine.team is None:
+        return None
+    team_data, seat = engine.get_user_primary_seat(engine.team)
+    primary_number = engine.team.get("number")
+    all_seats = team_data.get("seats", []) if team_data else ([seat] if seat else [])
+    active_seats = [s for s in all_seats if not engine.is_inactive_seat(s)]
+    ordered_seats = sorted(all_seats, key=lambda s: 0 if str(s.get("number")) == str(primary_number) else 1)
+
+    next_expansion_cost = _expansion_cost(len(active_seats) + 1)
+
+    return {
+        "team_name": engine.team.get("team_name"),
+        "driver": engine.team.get("driver"),
+        "number": engine.team.get("number"),
+        "number_colors": seat.get("number_colors") if seat else None,
+        "budget": engine.team.get("budget"),
+        "car_rating": engine.team.get("car_rating"),
+        "is_chartered": engine.is_chartered_seat(seat) if seat else False,
+        "manufacturer": team_data.get("manufacturer") if team_data else None,
+        "cars": [_seat_summary(team_data, s, primary_number) for s in ordered_seats],
+        "can_expand": len(active_seats) < engine.MAX_TEAM_CARS,
+        "max_cars": engine.MAX_TEAM_CARS,
+        "next_expansion_cost": next_expansion_cost,
+    }
+
+
+def api_expand_team():
+    """Add a new, empty (uncharted, undriven) car to the player's team, for
+    a cost that rises with how many cars they already have. The new seat
+    needs a driver hired via api_hire_teammate() before it can race."""
+    team_data = _get_player_team_data()
+    if not team_data:
+        return None, "No player team exists yet."
+
+    current_count = sum(1 for s in team_data.get("seats", []) if not engine.is_inactive_seat(s))
+    if current_count >= engine.MAX_TEAM_CARS:
+        return None, f"You already have the maximum of {engine.MAX_TEAM_CARS} cars."
+
+    cost = _expansion_cost(current_count + 1)
+    if cost is None:
+        return None, "Cannot expand further."
+    if engine.team["budget"] < cost:
+        return None, f"Not enough money. Adding a car costs ${cost:,}."
+
+    engine.team["budget"] -= cost
+    # The team's unused (inactive) placeholder car comes back first.
+    inactive_seat = next((s for s in team_data.get("seats", []) if engine.is_inactive_seat(s)), None)
+    if inactive_seat is not None:
+        inactive_seat.update({
+            "driver": "",
+            "prestige": max(45, team_data.get("car_rating", 70) - 15),
+            "chartered": False,
+            "charter": False,
+            "entry_status": "open",
+            "open_full_time": True,
+            "player_team": True,
+        })
+        return api_team_status(), None
+    number = engine.get_available_extra_number(team_data)
+    team_data["seats"].append({
+        "number": number,
+        "driver": "",
+        "prestige": max(45, team_data.get("car_rating", 70) - 15),
+        "chartered": False,
+        "charter": False,
+        "entry_status": "open",
+        "open_full_time": True,
+        "player_team": True,
+    })
+
+    return api_team_status(), None
+
+
+def api_teammate_candidates():
+    """Free agents + eligible prospects the player can hire into an open
+    teammate seat, with an estimated signing cost for each."""
+    if engine.team is None:
+        return None
+
+    def free_agent_cost(driver):
+        return max(50000, driver.get("skill", 65) * 8000)
+
+    def prospect_cost(prospect):
+        return 50000
+
+    free_agent_list = []
+    for name in engine.free_agents:
+        driver = engine.get_driver_data(name)
+        if not driver:
+            continue
+        free_agent_list.append({
+            "name": name,
+            "type": "free_agent",
+            "skill": driver.get("skill", 65),
+            "age": driver.get("age"),
+            "cost": free_agent_cost(driver),
+        })
+    free_agent_list.sort(key=lambda d: d["skill"], reverse=True)
+
+    prospect_list = []
+    for prospect in engine.prospects:
+        if prospect.get("age", 0) >= 25:
+            continue
+        prospect_list.append({
+            "name": prospect.get("name"),
+            "type": "prospect",
+            "skill": prospect.get("skill", 60),
+            "age": prospect.get("age"),
+            "cost": prospect_cost(prospect),
+        })
+    prospect_list.sort(key=lambda d: d["skill"], reverse=True)
+
+    return {
+        "free_agents": free_agent_list[:15],
+        "prospects": prospect_list[:10],
+    }
+
+
+def api_hire_teammate(seat_number, driver_name: str):
+    """Hire a free agent or prospect into an empty seat on the player's team."""
+    team_data = _get_player_team_data()
+    if not team_data:
+        return None, "No player team exists yet."
+
+    target_seat = None
+    for seat in team_data.get("seats", []):
+        if str(seat.get("number")) == str(seat_number):
+            target_seat = seat
+            break
+    if not target_seat:
+        return None, f"Car #{seat_number} not found on your team."
+    if target_seat.get("driver"):
+        return None, f"Car #{seat_number} already has a driver."
+
+    driver_data = engine.get_driver_data(driver_name)
+    if not driver_data:
+        return None, "Unknown driver."
+
+    is_free_agent = driver_name in engine.free_agents
+    is_prospect = any(p.get("name") == driver_name for p in engine.prospects)
+    if not is_free_agent and not is_prospect:
+        return None, "That driver isn't available to hire (not a free agent or eligible prospect)."
+
+    cost = max(50000, driver_data.get("skill", 65) * 8000) if is_free_agent else 50000
+    if engine.team["budget"] < cost:
+        return None, f"Not enough money. Signing {driver_name} costs ${cost:,}."
+
+    engine.team["budget"] -= cost
+    target_seat["driver"] = driver_name
+    if is_free_agent:
+        engine.free_agents.remove(driver_name)
+    engine.ensure_driver_records(driver_name)
+    engine.sync_number_colors()
+
+    return api_team_status(), None
+
+
+def api_release_teammate(seat_number):
+    """Release a teammate car's driver back to free agency, leaving the
+    seat open for a new hire. Cannot release the player's own primary car
+    this way -- use Recreate Team for that."""
+    team_data = _get_player_team_data()
+    if not team_data:
+        return None, "No player team exists yet."
+    if str(seat_number) == str(engine.team.get("number")):
+        return None, "Use 'Start A Different Team' to change your own primary car/driver."
+
+    target_seat = None
+    for seat in team_data.get("seats", []):
+        if str(seat.get("number")) == str(seat_number):
+            target_seat = seat
+            break
+    if not target_seat:
+        return None, f"Car #{seat_number} not found on your team."
+    if not target_seat.get("driver"):
+        return None, f"Car #{seat_number} doesn't have a driver to release."
+
+    engine.move_driver_to_free_agent_or_prospect(target_seat["driver"], team_data.get("name", ""), reason="released_by_owner")
+    target_seat["driver"] = ""
+
+    return api_team_status(), None
+
+
+UPGRADE_OPTIONS = {
+    # Costs rebalanced from the original CLI's $1,000,000 / $2,750,000 /
+    # $9,000,000 (and the original $50,000,000 charter), which were far too
+    # steep for a new uncharted team -- a realistic uncharted-team season
+    # earns roughly $1.0-1.15M total in prize money (confirmed by directly
+    # simulating several full seasons), so the original Engine upgrade
+    # alone cost more than a whole season's earnings, and the charter was
+    # essentially unreachable. Rebalanced so the cheapest upgrade (Aero) is
+    # affordable by roughly the halfway point of a realistic first season
+    # (~$295-450k earned by then, simulated directly), while Engine and
+    # Headquarters still require real saving across a season or more, and
+    # the charter remains a genuine multi-season goal -- not trivial, but
+    # not effectively locked out either. Preserves the original's
+    # per-rating-point efficiency curve (bigger upgrades cost slightly LESS
+    # per rating point, rewarding saving toward them) rather than just
+    # scaling every price down by the same factor.
+    "aero": {"label": "Aero Upgrade", "cost": 450000, "rating_gain": 1},
+    "engine": {"label": "Engine Upgrade", "cost": 1250000, "rating_gain": 3},
+    "headquarters": {"label": "New Headquarters", "cost": 3700000, "rating_gain": 10},
+}
+
+
+def api_upgrade_shop_status():
+    """What the Upgrade Shop screen needs: current status plus the menu of
+    available upgrades (so the frontend doesn't hardcode prices)."""
+    status = api_team_status()
+    if status is None:
+        return None
+    return {
+        "team": status,
+        "upgrades": [
+            {"key": key, "label": opt["label"], "cost": opt["cost"], "rating_gain": opt["rating_gain"]}
+            for key, opt in UPGRADE_OPTIONS.items()
+        ],
+        "charter_cost": engine.USER_CHARTER_PURCHASE_COST,
+    }
+
+
+def api_buy_upgrade(upgrade_key: str):
+    """Mirrors upgrade_shop()'s options 1-3 (engine/aero/headquarters)."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    option = UPGRADE_OPTIONS.get(upgrade_key)
+    if not option:
+        return None, "Unknown upgrade."
+    if engine.team["budget"] < option["cost"]:
+        return None, f"Not enough money. This upgrade costs ${option['cost']:,}."
+
+    engine.team["budget"] -= option["cost"]
+    engine.team["car_rating"] = min(99, engine.team["car_rating"] + option["rating_gain"])
+
+    for team_data in engine.teams:
+        if team_data["name"] == engine.team["team_name"]:
+            team_data["car_rating"] = engine.team["car_rating"]
+            break
+
+    return api_team_status(), None
+
+
+def api_buy_charter(car_number=None):
+    """Mirrors buy_user_charter(). If car_number is given, charters that
+    specific car on the player's team (e.g. a hired teammate's car);
+    otherwise defaults to the player's own primary car."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    team_data, primary_seat = engine.get_user_primary_seat(engine.team)
+    if not team_data:
+        return None, "Could not find your team's car."
+
+    seat = primary_seat
+    if car_number is not None:
+        seat = next((s for s in team_data.get("seats", []) if str(s.get("number")) == str(car_number)), None)
+    if not seat:
+        return None, "Could not find that car on your team."
+    if engine.is_chartered_seat(seat):
+        return None, "That car already has a charter."
+    charter_limit = engine.get_team_charter_limit(team_data)
+    if engine.get_charter_count(team_data) >= charter_limit:
+        return None, f"Your team already has the maximum of {charter_limit} charter{'s' if charter_limit != 1 else ''}."
+    if engine.team["budget"] < engine.USER_CHARTER_PURCHASE_COST:
+        return None, f"Not enough money. A charter costs ${engine.USER_CHARTER_PURCHASE_COST:,}."
+
+    engine.team["budget"] -= engine.USER_CHARTER_PURCHASE_COST
+    engine.set_seat_status(seat, "chartered")
+    engine.adjust_league_charter_total(1)
+    seat["open_full_time"] = False
+    seat["player_team"] = True
+    seat["prestige"] = max(seat.get("prestige", 60), team_data.get("car_rating", engine.team.get("car_rating", 70)))
+
+    return api_team_status(), None
+
+
+# ---------------------------------------------------------------------------
+# Player team: Upgrade Driver
+# ---------------------------------------------------------------------------
+# 7 stats actually affect race outcomes (confirmed by reading run_qualifying/
+# run_race directly, not assumed): "skill" (full weight every race),
+# "intermediate"/"short_track"/"superspeedway"/"road_course" (weighted by
+# the track being raced -- 0.25-0.45x normally, 0.55-1.0x equivalent on
+# road courses specifically), "consistency" (straightforwardly reduces
+# wreck chance and boosts performance, no downside), and "aggression"
+# (boosts overtaking/performance above a threshold but ALSO raises wreck
+# and spin chance above that same threshold -- a real risk/reward stat,
+# not simply "higher is better" like the other six).
+#
+# Cost scales per point with the stat's CURRENT value (cheap early gains,
+# steeply pricier approaching the elite tier real top drivers occupy --
+# verified the real driver pool tops out around 94-99 on most stats, so
+# upgrades are capped at 99 rather than the higher 120 ceiling aging/
+# development mechanics use elsewhere, to keep the player in the same
+# realistic range as the league's best, not beyond it).
+
+DRIVER_STAT_LABELS = {
+    "skill": "Overall Skill",
+    "consistency": "Consistency",
+    "aggression": "Aggression",
+    "intermediate": "Intermediate",
+    "short_track": "Short Track",
+    "superspeedway": "Superspeedway",
+    "road_course": "Road Course",
+}
+
+DRIVER_STAT_MIN = 60
+DRIVER_STAT_MAX = 99
+
+
+def _driver_stat_point_cost(current_value):
+    """Cost in dollars for the NEXT +1 point on a stat currently at
+    current_value. Exponential growth anchored at the practical floor (60),
+    so going from 65->80 costs well under $1M (achievable within a season
+    alongside Upgrade Team spending), while pushing toward 99 costs several
+    million -- comparable to the priciest team upgrades, a genuine
+    multi-season investment rather than a quick grind."""
+    base = 15000
+    growth = 1.09
+    raw = base * (growth ** (current_value - 60))
+    return max(5000, round(raw / 1000) * 1000)
+
+
+def _driver_stat_total_cost(current_value, points):
+    """Total cost to buy `points` consecutive +1 increments starting from
+    current_value, respecting DRIVER_STAT_MAX (can't price/buy past it)."""
+    total = 0
+    value = current_value
+    bought = 0
+    while bought < points and value < DRIVER_STAT_MAX:
+        total += _driver_stat_point_cost(value)
+        value += 1
+        bought += 1
+    return total, bought
+
+
+def _resolve_player_driver(driver_name=None):
+    """Return the driver_data for an upgrade-driver action. Defaults to the
+    player's own primary driver; if driver_name is given, it must belong to
+    one of the player's own cars (primary or a hired teammate)."""
+    if engine.team is None:
+        return None
+    if not driver_name:
+        return engine.get_driver_data(engine.team.get("driver"))
+
+    team_data = _get_player_team_data()
+    owned_names = {s.get("driver") for s in team_data.get("seats", [])} if team_data else set()
+    owned_names.add(engine.team.get("driver"))
+    if driver_name not in owned_names:
+        return None
+    return engine.get_driver_data(driver_name)
+
+
+def api_upgrade_driver_status(driver_name=None):
+    """What the Upgrade Driver screen needs: current value, next-point
+    cost, and cost-to-max for each of the 7 stats. Defaults to the
+    player's own driver; pass driver_name to manage a hired teammate."""
+    if engine.team is None:
+        return None
+    driver_data = _resolve_player_driver(driver_name)
+    if not driver_data:
+        return None
+
+    stats = []
+    for key, label in DRIVER_STAT_LABELS.items():
+        current = driver_data.get(key, 75)
+        # Clamp display for any stat that's (rarely) already above the
+        # player-upgrade ceiling, e.g. a 120-cap category that aged up past
+        # 99 naturally -- still shown, just not further purchasable.
+        next_cost = _driver_stat_point_cost(current) if current < DRIVER_STAT_MAX else None
+        cost_to_max, points_to_max = _driver_stat_total_cost(current, DRIVER_STAT_MAX - current) if current < DRIVER_STAT_MAX else (0, 0)
+        stats.append({
+            "key": key,
+            "label": label,
+            "current": current,
+            "max": DRIVER_STAT_MAX,
+            "next_point_cost": next_cost,
+            "cost_to_max": cost_to_max if points_to_max > 0 else 0,
+            "points_to_max": points_to_max,
+        })
+
+    return {
+        "driver_name": driver_data.get("name"),
+        "budget": engine.team.get("budget"),
+        "stats": stats,
+    }
+
+
+def api_quote_driver_upgrade(stat_key: str, points: int, driver_name=None):
+    """Returns the total cost to buy `points` increments of a stat, without
+    actually buying -- lets the frontend show a live total as the user
+    adjusts the quantity input before confirming."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    if stat_key not in DRIVER_STAT_LABELS:
+        return None, "Unknown stat."
+    if points <= 0:
+        return None, "Points must be positive."
+    driver_data = _resolve_player_driver(driver_name)
+    if not driver_data:
+        return None, "Could not find that driver on your team."
+
+    current = driver_data.get(stat_key, 75)
+    total_cost, points_buyable = _driver_stat_total_cost(current, points)
+    return {
+        "stat": stat_key,
+        "current": current,
+        "requested_points": points,
+        "points_buyable": points_buyable,
+        "total_cost": total_cost,
+        "capped": points_buyable < points,
+        "new_value": current + points_buyable,
+    }, None
+
+
+def api_buy_driver_upgrade(stat_key: str, points: int, driver_name=None):
+    """Buy `points` increments of a driver stat. If the player's budget
+    can't cover the full requested amount, buys as many points as the
+    budget allows (at least 1) rather than rejecting the whole purchase --
+    mirrors how a player would actually want this to behave with a
+    quantity input (e.g. they type 10 but can only afford 6)."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    if stat_key not in DRIVER_STAT_LABELS:
+        return None, "Unknown stat."
+    if points <= 0:
+        return None, "Points must be positive."
+    driver_data = _resolve_player_driver(driver_name)
+    if not driver_data:
+        return None, "Could not find that driver on your team."
+
+    current = driver_data.get(stat_key, 75)
+    if current >= DRIVER_STAT_MAX:
+        return None, f"{DRIVER_STAT_LABELS[stat_key]} is already at its maximum ({DRIVER_STAT_MAX})."
+
+    budget = engine.team["budget"]
+    value = current
+    spent = 0
+    bought = 0
+    while bought < points and value < DRIVER_STAT_MAX:
+        next_cost = _driver_stat_point_cost(value)
+        if spent + next_cost > budget:
+            break
+        spent += next_cost
+        value += 1
+        bought += 1
+
+    if bought == 0:
+        cheapest = _driver_stat_point_cost(current)
+        return None, f"Not enough money. The next point costs ${cheapest:,}."
+
+    driver_data[stat_key] = value
+    engine.team["budget"] -= spent
+
+    return {
+        "stat": stat_key,
+        "points_bought": bought,
+        "points_requested": points,
+        "spent": spent,
+        "new_value": value,
+        "team": api_team_status(),
+    }, None
+
+
+# ---------------------------------------------------------------------------
+# Commissioner Mode
+# ---------------------------------------------------------------------------
+# Soft league-management tools: constraints bias silly-season signing scores
+# and team-closure candidates rather than forcing outcomes; rules scale the
+# frequency of retirements/schedule changes/charter-market activity. Every
+# change is recorded to the audit log via engine.log_commissioner_action().
+
+COMMISSIONER_RULE_KEYS = {
+    "retirement_multiplier": "Retirement rate",
+    "schedule_change_multiplier": "Schedule change frequency",
+    "charter_market_multiplier": "Charter market frequency",
+}
+
+
+def api_series_info():
+    """Every series' name and whether it runs this season (and any change
+    waiting for next season)."""
+    rows = []
+    for key in engine.SERIES_KEYS:
+        rows.append({
+            "key": key,
+            "name": engine.get_series_name(key),
+            "default_name": engine.SERIES_DEFAULT_NAMES[key],
+            "enabled": engine.is_series_enabled(key),
+            "next_season": (engine.series_enabled_next or {}).get(key),
+            "can_disable": key != "cup",
+            # Has it ever raced in this save (its stats stay on driver pages).
+            "has_history": key == "cup" or any((engine.lower_series_standings_dict(key) or {}).values()),
+        })
+    return {"series": rows, "applies_now": engine.series_toggle_applies_now()}
+
+
+def api_update_series(key: str, name: str = None, enabled: bool = None):
+    if key not in engine.SERIES_KEYS:
+        return None, "Unknown series."
+    changed = []
+    if name is not None:
+        name = str(name).strip()[:40]
+        if not name:
+            return None, "A series needs a name."
+        if any(engine.get_series_name(k).lower() == name.lower() for k in engine.SERIES_KEYS if k != key):
+            return None, "Another series already has that name."
+        old = engine.get_series_name(key)
+        if name == engine.SERIES_DEFAULT_NAMES[key]:
+            engine.series_names.pop(key, None)
+        else:
+            engine.series_names[key] = name
+        if name != old:
+            changed.append(f"{old} renamed {name}")
+    if enabled is not None:
+        if key == "cup":
+            return None, "The Cup Series can't be turned off."
+        now = engine.set_series_enabled(key, bool(enabled))
+        label = engine.get_series_name(key)
+        state_word = "on" if enabled else "off"
+        changed.append(f"{label} turned {state_word}" + ("" if now else " from next season"))
+    if changed:
+        engine.log_commissioner_action("series", "; ".join(changed), series=key)
+    return api_series_info(), None
+
+
+def api_commissioner_status():
+    return {
+        "constraints": engine.commissioner_constraints,
+        "rules": {**{k: 1.0 for k in COMMISSIONER_RULE_KEYS}, **engine.commissioner_rules},
+        "rule_labels": COMMISSIONER_RULE_KEYS,
+        "championship_format": engine.championship_format,
+        "chase_active": engine.chase_active,
+        "chase_field_size": engine.CHASE_FIELD_SIZE,
+        "national_chase_field_size": engine.NATIONAL_SERIES_CHASE_FIELD_SIZE,
+        "truck_chase_field_size": engine.TRUCK_SERIES_CHASE_FIELD_SIZE,
+        "national_chase_races": engine.NATIONAL_SERIES_CHASE_RACES,
+        "truck_chase_races": engine.TRUCK_SERIES_CHASE_RACES,
+        "national_chase_active": engine.is_lower_series_chase_active("national"),
+        "truck_chase_active": engine.is_lower_series_chase_active("truck"),
+        "race_field_size": engine.MAX_RACE_FIELD_SIZE,
+        "charter_system_enabled": engine.charter_system_enabled,
+        "max_team_cars": engine.MAX_TEAM_CARS,
+        "max_team_charters": engine.DEFAULT_CHARTER_LIMIT,
+        "max_team_cars_range": list(engine.MAX_TEAM_CARS_RANGE),
+        "silly_season_enabled": engine.silly_season_enabled,
+        "stages_enabled": engine.stages_enabled,
+        "stage_cautions_enabled": engine.stage_cautions_enabled,
+        "points_system": list(engine.POINTS_SYSTEM),
+        "chase_seed_points": list(engine.build_seed_points_table(engine.CHASE_FIELD_SIZE)),
+        "default_chase_seed_points": engine.default_seed_points_table(engine.CHASE_FIELD_SIZE),
+        "stage_points_system": list(engine.STAGE_POINTS_SYSTEM),
+    }
+
+
+def api_add_commissioner_constraint(constraint_type: str, driver: str = None, team: str = None):
+    if constraint_type not in ("keep_driver_at_team", "protect_team"):
+        return None, "Unknown constraint type."
+
+    if team and not engine.get_team_by_name(team):
+        return None, f"Unknown team: {team}."
+
+    if constraint_type == "keep_driver_at_team":
+        if not driver or not team:
+            return None, "Both a driver and a team are required for this constraint."
+        if not engine.get_driver_data(driver):
+            return None, f"Unknown driver: {driver}."
+    else:
+        if not team:
+            return None, "A team is required for this constraint."
+        driver = None
+
+    for c in engine.commissioner_constraints:
+        if c.get("type") == constraint_type and c.get("driver") == driver and c.get("team") == team:
+            return api_commissioner_status(), None  # already exists, no-op
+
+    constraint = {"type": constraint_type, "driver": driver, "team": team, "created_year": engine.current_year}
+    engine.commissioner_constraints.append(constraint)
+
+    if constraint_type == "keep_driver_at_team":
+        description = f"Commissioner: added constraint to keep {driver} at {team}."
+    else:
+        description = f"Commissioner: added constraint protecting {team} from closure or merger."
+    engine.log_commissioner_action("constraint_added", description, constraint=constraint)
+
+    return api_commissioner_status(), None
+
+
+def api_remove_commissioner_constraint(constraint_type: str, driver: str = None, team: str = None):
+    before = len(engine.commissioner_constraints)
+    engine.commissioner_constraints[:] = [
+        c for c in engine.commissioner_constraints
+        if not (c.get("type") == constraint_type and c.get("driver") == driver and c.get("team") == team)
+    ]
+    if len(engine.commissioner_constraints) == before:
+        return None, "Constraint not found."
+
+    engine.log_commissioner_action(
+        "constraint_removed",
+        f"Commissioner: removed constraint ({constraint_type}, driver={driver or 'None'}, team={team or 'None'})."
+    )
+    return api_commissioner_status(), None
+
+
+def api_update_commissioner_rules(rules: dict):
+    changed = []
+    for key, value in (rules or {}).items():
+        if key not in COMMISSIONER_RULE_KEYS:
+            continue
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            continue
+        value = max(0.0, min(3.0, value))
+        engine.commissioner_rules[key] = value
+        changed.append(f"{COMMISSIONER_RULE_KEYS[key]} set to {value:.2f}x")
+
+    if changed:
+        engine.log_commissioner_action("rules_updated", "Commissioner: " + "; ".join(changed) + ".")
+
+    return api_commissioner_status(), None
+
+
+def api_commissioner_update_format(
+    championship_format: str = None,
+    race_field_size: int = None,
+    chase_field_size: int = None,
+    points_system: list = None,
+    stage_points_system: list = None,
+    charter_system_enabled: bool = None,
+    silly_season_enabled: bool = None,
+    stages_enabled: bool = None,
+    stage_cautions_enabled: bool = None,
+    national_chase_field_size: int = None,
+    truck_chase_field_size: int = None,
+    chase_seed_points: list = None,
+    max_team_cars: int = None,
+    max_team_charters: int = None,
+):
+    """Mid-game changes to the four Commissioner "format" settings.
+    Anything left as None is unchanged. Field size, points, and charter
+    system changes apply starting with the next race scored -- they just
+    repoint the same MAX_RACE_FIELD_SIZE/POINTS_SYSTEM/
+    STAGE_POINTS_SYSTEM/charter_system_enabled values everything else
+    already reads live. Championship format can only be changed between
+    seasons (while the Chase/Playoffs hasn't started yet this year) --
+    switching formats partway through an active Chase/Playoffs would
+    leave chase_field/playoff_round in a nonsensical state for whichever
+    format wasn't running.
+    """
+    changed = []
+
+    if charter_system_enabled is not None:
+        charter_system_enabled = bool(charter_system_enabled)
+        if charter_system_enabled != engine.charter_system_enabled:
+            engine.charter_system_enabled = charter_system_enabled
+            changed.append(f"Charter System turned {'on' if charter_system_enabled else 'off'}")
+
+    if max_team_cars is not None or max_team_charters is not None:
+        lo, hi = engine.MAX_TEAM_CARS_RANGE
+        try:
+            cars = engine.MAX_TEAM_CARS if max_team_cars is None else int(max_team_cars)
+            charters = engine.DEFAULT_CHARTER_LIMIT if max_team_charters is None else int(max_team_charters)
+        except (TypeError, ValueError):
+            return None, "Max cars and max charters must be whole numbers."
+        if not (lo <= cars <= hi):
+            return None, f"Max cars per team must be between {lo} and {hi}."
+        if not (1 <= charters <= cars):
+            return None, f"Max charters per team must be between 1 and the max cars per team ({cars})."
+        # Takes effect for new cars/charters right away; teams already over
+        # a lowered limit are brought down to it in the next offseason.
+        if cars != engine.MAX_TEAM_CARS:
+            engine.MAX_TEAM_CARS = cars
+            changed.append(f"max cars per team set to {cars}")
+        if charters != engine.DEFAULT_CHARTER_LIMIT:
+            engine.DEFAULT_CHARTER_LIMIT = charters
+            changed.append(f"max charters per team set to {charters}")
+
+    if silly_season_enabled is not None:
+        silly_season_enabled = bool(silly_season_enabled)
+        if silly_season_enabled != engine.silly_season_enabled:
+            engine.silly_season_enabled = silly_season_enabled
+            changed.append(f"Silly Season turned {'on' if silly_season_enabled else 'off'}")
+
+    if stages_enabled is not None:
+        stages_enabled = bool(stages_enabled)
+        if stages_enabled != engine.stages_enabled:
+            engine.stages_enabled = stages_enabled
+            changed.append(f"Stages turned {'on' if stages_enabled else 'off'}")
+
+    if stage_cautions_enabled is not None:
+        stage_cautions_enabled = bool(stage_cautions_enabled)
+        if stage_cautions_enabled != engine.stage_cautions_enabled:
+            engine.stage_cautions_enabled = stage_cautions_enabled
+            changed.append(f"Stage cautions turned {'on' if stage_cautions_enabled else 'off'}")
+
+    if championship_format is not None:
+        if championship_format not in ("chase", "full_season", "playoffs"):
+            return None, "Unknown championship format."
+        if engine.chase_active and championship_format != engine.championship_format:
+            return None, "Championship format can only be changed between seasons, not while the Chase/Playoffs is active."
+        if championship_format != engine.championship_format:
+            engine.championship_format = championship_format
+            engine.chase_enabled = championship_format in ("chase", "playoffs")
+            label = {"chase": "Chase", "full_season": "Full Season Championship", "playoffs": "Playoffs (2017-2025 format)"}[championship_format]
+            changed.append(f"championship format set to {label}")
+
+    if race_field_size is not None:
+        try:
+            race_field_size = int(race_field_size)
+        except (TypeError, ValueError):
+            return None, "Race field size must be a number."
+        if not (20 <= race_field_size <= 43):
+            return None, "Race field size must be between 20 and 43 cars."
+        if race_field_size != engine.MAX_RACE_FIELD_SIZE:
+            engine.MAX_RACE_FIELD_SIZE = race_field_size
+            changed.append(f"race field size set to {race_field_size} cars")
+
+    if chase_field_size is not None:
+        try:
+            chase_field_size = int(chase_field_size)
+        except (TypeError, ValueError):
+            return None, "Chase field size must be a number."
+        if not (4 <= chase_field_size <= 40):
+            return None, "Chase field size must be between 4 and 40 drivers."
+        if engine.chase_active:
+            return None, "Chase field size can only be changed between seasons, not while the Chase/Playoffs is active."
+        if chase_field_size != engine.CHASE_FIELD_SIZE:
+            engine.CHASE_FIELD_SIZE = chase_field_size
+            # Keeps any custom starting points for the seeds that still
+            # exist; new seeds continue the table (see build_seed_points_table()).
+            engine.CHASE_SEED_POINTS = engine.build_seed_points_table(chase_field_size)
+            changed.append(f"Chase/Playoff field size set to {chase_field_size} drivers")
+
+    for series_key, label, value, attr in (
+        ("national", "National Series", national_chase_field_size, "NATIONAL_SERIES_CHASE_FIELD_SIZE"),
+        ("truck", "Truck Series", truck_chase_field_size, "TRUCK_SERIES_CHASE_FIELD_SIZE"),
+    ):
+        if value is None:
+            continue
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            return None, f"{label} Chase field size must be a number."
+        if not (2 <= value <= 30):
+            return None, f"{label} Chase field size must be between 2 and 30 drivers."
+        if engine.is_lower_series_chase_active(series_key):
+            return None, f"{label} Chase field size can't be changed while its Chase is underway."
+        if value != getattr(engine, attr):
+            setattr(engine, attr, value)
+            changed.append(f"{label} Chase field size set to {value} drivers")
+
+    if chase_seed_points is not None:
+        if engine.chase_active:
+            return None, "Chase starting points can only be changed between seasons, not while the Chase/Playoffs is active."
+        if not isinstance(chase_seed_points, list) or len(chase_seed_points) != engine.CHASE_FIELD_SIZE:
+            return None, f"Enter starting points for all {engine.CHASE_FIELD_SIZE} Chase seeds."
+        values = []
+        for val in chase_seed_points:
+            try:
+                val = int(val)
+            except (TypeError, ValueError):
+                return None, "Chase starting points must be whole numbers."
+            if not (0 <= val <= 99999):
+                return None, "Chase starting points must be between 0 and 99,999."
+            values.append(val)
+        if values != list(engine.CHASE_SEED_POINTS):
+            engine.CHASE_SEED_POINTS = values
+            changed.append("Chase starting points updated (" + ", ".join(str(v) for v in values[:3]) + ("..." if len(values) > 3 else "") + ")")
+
+    if points_system is not None:
+        if not isinstance(points_system, list) or not points_system:
+            return None, "Points system must be a non-empty list."
+        merged = list(engine.POINTS_SYSTEM)
+        for i, val in enumerate(points_system):
+            if i < len(merged) and isinstance(val, (int, float)):
+                merged[i] = max(0, int(val))
+        engine.POINTS_SYSTEM = merged
+        changed.append("race points payout updated")
+
+    if stage_points_system is not None:
+        if not isinstance(stage_points_system, list) or not stage_points_system:
+            return None, "Stage points system must be a non-empty list."
+        merged = list(engine.STAGE_POINTS_SYSTEM)
+        for i, val in enumerate(stage_points_system):
+            if i < len(merged) and isinstance(val, (int, float)):
+                merged[i] = max(0, int(val))
+        engine.STAGE_POINTS_SYSTEM = merged
+        changed.append("stage points payout updated")
+
+    if changed:
+        engine.log_commissioner_action("format_updated", "Commissioner: " + "; ".join(changed) + ".")
+
+    return api_commissioner_status(), None
+
+
+def api_commissioner_audit_log(limit: int = 200):
+    return list(reversed(engine.commissioner_audit_log))[:limit]
+
+
+# ---------------------------------------------------------------------------
+# Editor
+# ---------------------------------------------------------------------------
+
+def api_editor_get_drivers():
+    """All active drivers, free agents, AND prospects with their full
+    editable fields. Prospects are included so the editor can adjust an
+    up-and-coming driver's ratings/name before they're ever promoted to
+    Cup -- previously only active drivers/free agents were editable here."""
+    rows = []
+    for d in engine.drivers:
+        name = d.get("name", "")
+        team_name = engine.get_driver_team_name(name)
+        number = engine.get_driver_number(name)
+        _, sons, _ = engine.get_driver_family_links(name)
+        rows.append({
+            "name": name,
+            "team": team_name,
+            "number": number,
+            "age": d.get("age"),
+            "skill": d.get("skill"),
+            "consistency": d.get("consistency"),
+            "aggression": d.get("aggression"),
+            "intermediate": d.get("intermediate"),
+            "short_track": d.get("short_track"),
+            "superspeedway": d.get("superspeedway"),
+            "road_course": d.get("road_course"),
+            "contract_years": d.get("contract_years"),
+            "is_player": d.get("is_player", False),
+            "is_prospect": False,
+            "gender": engine.get_driver_gender(name),
+            "home": engine.get_driver_home(name),
+            "signature_celebration": engine.signature_celebrations.get(name, ""),
+            "father": d.get("father"),
+            "brothers": d.get("brothers", []),
+            "sons": sons,
+            "lower_series": engine.get_driver_lower_series(name),
+            "lower_series_number": d.get("lower_series_number"),
+            "lower_series_number_colors": d.get("lower_series_number_colors"),
+        })
+    for p in engine.prospects:
+        _, sons, _ = engine.get_driver_family_links(p.get("name", ""))
+        rows.append({
+            "name": p.get("name", ""),
+            "team": engine.normalize_prospect_team_name(p),
+            "number": None,
+            "age": p.get("age"),
+            "skill": p.get("skill"),
+            "consistency": p.get("consistency"),
+            "aggression": p.get("aggression"),
+            "intermediate": p.get("intermediate"),
+            "short_track": p.get("short_track"),
+            "superspeedway": p.get("superspeedway"),
+            "road_course": p.get("road_course"),
+            "contract_years": p.get("contract_years"),
+            "is_player": False,
+            "is_prospect": True,
+            "gender": engine.get_driver_gender(p.get("name", "")),
+            "home": engine.get_driver_home(p.get("name", "")),
+            "signature_celebration": engine.signature_celebrations.get(p.get("name", ""), ""),
+            "father": p.get("father"),
+            "brothers": p.get("brothers", []),
+            "sons": sons,
+            "lower_series": engine.get_driver_lower_series(p.get("name", "")),
+            "lower_series_number": p.get("lower_series_number"),
+            "lower_series_number_colors": p.get("lower_series_number_colors"),
+        })
+    for r in engine.retired_drivers_history:
+        _, sons, _ = engine.get_driver_family_links(r.get("name", ""))
+        rows.append({
+            "name": r.get("name", ""),
+            "team": "Retired",
+            "number": None,
+            "age": r.get("age"),
+            "skill": r.get("skill"),
+            "consistency": r.get("consistency"),
+            "aggression": r.get("aggression"),
+            "intermediate": r.get("intermediate"),
+            "short_track": r.get("short_track"),
+            "superspeedway": r.get("superspeedway"),
+            "road_course": r.get("road_course"),
+            "contract_years": None,
+            "is_player": False,
+            "is_prospect": False,
+            "is_retired": True,
+            "gender": engine.get_driver_gender(r.get("name", "")),
+            "home": engine.get_driver_home(r.get("name", "")),
+            "signature_celebration": engine.signature_celebrations.get(r.get("name", ""), ""),
+            "father": r.get("father"),
+            "brothers": r.get("brothers", []),
+            "sons": sons,
+        })
+    rows.sort(key=lambda r: (r["team"] or "", r["name"]))
+    return rows
+
+
+def api_editor_get_teams():
+    """Every team, including closed/historical ones -- flagged via
+    is_closed so the frontend can show them distinctly (and offer
+    REOPEN instead of SHUT DOWN)."""
+    rows = []
+    for t in engine.teams:
+        owner_names = engine.get_team_driver_owner_names(t)
+        seats = []
+        for seat in t.get("seats", []):
+            seats.append({
+                "number": seat.get("number"),
+                "driver": seat.get("driver", ""),
+                "charter": engine.is_chartered_seat(seat),
+                "entry_status": seat.get("entry_status", "open"),
+                # The Editor only lists active cars (an inactive one is the
+                # unused placeholder for a team's next car).
+                "active": not engine.is_inactive_seat(seat),
+                "number_colors": seat.get("number_colors"),
+                "driver_owner": bool(seat.get("driver") and seat.get("driver") in owner_names),
+            })
+        rows.append({
+            "name": t.get("name"),
+            "short_name": engine.get_team_short_name(t),
+            "manufacturer": t.get("manufacturer"),
+            "car_rating": t.get("car_rating"),
+            "seats": seats,
+            "is_closed": bool(t.get("closed")),
+            "closed_reason": t.get("closed_reason"),
+            "development_car_number": engine.get_team_development_number(t),
+            "max_cars": engine.MAX_TEAM_CARS,
+            "max_charters": engine.get_team_charter_limit(t),
+            "owners": _team_owner_rows(t),
+            # Numbers this team's cars are about to switch to (Legacy's #48
+            # -> #13 after the 2027 Daytona 500), so the Editor treats them
+            # as taken too.
+            "reserved_numbers": [
+                str(entry[2]) for seat in t.get("seats", []) if seat.get("daytona_2027_special")
+                for entry in engine.DAYTONA_2027_SPECIAL_ENTRIES
+                if entry[0] == t.get("name") and str(entry[1]) == str(seat.get("number"))
+            ],
+        })
+    rows.sort(key=lambda r: (r["is_closed"], r["name"]))
+    return rows
+
+
+def api_editor_update_driver(name: str, updates: dict):
+    """Apply edits to a driver OR prospect's fields. Supported keys for both:
+    name, skill, consistency, aggression, intermediate, short_track,
+    superspeedway, road_course, contract_years, age, gender ('male' or
+    'female'), home ("State, USA" or a country; empty for the default),
+    father (name or empty to clear), brothers (list or
+    comma-separated string). Active drivers/free agents additionally
+    support: team (move to a Cup seat), make_free_agent, retire. Prospects
+    aren't on a Cup roster yet, so those three don't apply to them the same
+    way -- "team" instead just updates their lower-series affiliate (free
+    text, not validated against engine.teams)."""
+    driver_data, is_prospect = engine.get_driver_or_prospect_record(name)
+    is_retired = False
+    if not driver_data:
+        driver_data = next((r for r in engine.retired_drivers_history if r.get("name") == name), None)
+        is_retired = driver_data is not None
+    if not driver_data:
+        return None, f"Driver '{name}' not found."
+
+    def _apply_rename():
+        nonlocal name
+        if "new_name" in updates and updates["new_name"].strip():
+            old_name = name
+            new_name = updates["new_name"].strip()
+            if new_name != old_name:
+                # A rename that lands on another existing driver's exact
+                # name would silently merge/overwrite that driver's stats
+                # wherever names are used as dict keys (standings,
+                # career_stats, etc), since a rename can't tell "the same
+                # driver renamed again" apart from "collided with someone
+                # else". Refuse it instead.
+                name_taken = (
+                    engine.get_driver_data(new_name) is not None
+                    or new_name in engine.free_agents
+                    or any(p.get("name") == new_name for p in engine.prospects)
+                    or any(r.get("name") == new_name for r in engine.retired_drivers_history)
+                )
+                if name_taken:
+                    return f"'{new_name}' is already in use by another driver or prospect. Choose a different name."
+                # rename_driver_everywhere() already updates driver_data's
+                # own "name" field too (driver_data is the same object
+                # reachable via drivers/prospects/retired_drivers_history,
+                # which it scans) -- setting it here FIRST used to cause a
+                # double-substitution whenever new_name contained old_name
+                # as a substring (e.g. appending "Jr."): the pre-set value
+                # ("X Jr.") would itself still contain "X", so the
+                # substring-replace pass below would match it AGAIN and
+                # produce "X Jr. Jr.".
+                engine.rename_driver_everywhere(old_name, new_name)
+                name = new_name
+        return None
+
+    def _apply_stats():
+        stat_keys = ["skill", "consistency", "aggression", "intermediate", "short_track",
+                     "superspeedway", "road_course", "contract_years", "age"]
+        for key in stat_keys:
+            if key in updates:
+                try:
+                    driver_data[key] = int(updates[key])
+                except (TypeError, ValueError):
+                    pass
+
+    def _apply_family():
+        # "father"/"brothers" are stored directly on this record. "sons"
+        # are derived (get_driver_family_links scans every other record
+        # for a "father" pointing back here), so there's no direct "sons"
+        # field to write -- adding a son means setting THAT driver's own
+        # "father" field to this driver's name instead.
+        if "father" in updates:
+            father_name = (updates["father"] or "").strip()
+            driver_data["father"] = father_name if father_name else None
+        if "brothers" in updates:
+            raw = updates["brothers"]
+            if isinstance(raw, str):
+                brothers_list = [b.strip() for b in raw.split(",") if b.strip()]
+            elif isinstance(raw, list):
+                brothers_list = [str(b).strip() for b in raw if str(b).strip()]
+            else:
+                brothers_list = []
+            driver_data["brothers"] = brothers_list
+
+    def _apply_celebration():
+        # Free text that follows "[Winner] celebrates the win" in the Race
+        # Events pop-up; blank clears it. Keyed by the (possibly renamed) name.
+        if "signature_celebration" in updates:
+            engine.set_signature_celebration(driver_data.get("name", name), updates["signature_celebration"])
+
+    def _apply_home():
+        # "State, USA" or a country, as get_driver_home() shows it. Blank
+        # goes back to the default (real-life home, or the generated one).
+        if "home" in updates:
+            home = str(updates["home"] or "").strip()
+            if home:
+                driver_data["home"] = home
+            else:
+                driver_data.pop("home", None)
+                driver_data["home"] = engine.get_driver_home(driver_data.get("name"))
+
+    def _apply_gender():
+        if "gender" in updates:
+            gender = str(updates["gender"] or "").strip().lower()
+            if gender in ("male", "female"):
+                driver_data["gender"] = gender
+
+    def _apply_lower_series_number():
+        # A prospect/free agent racing the National or Truck Series
+        # otherwise gets an auto-derived number each race (their Cup
+        # affiliate's number, or an arbitrary stable-per-name fallback --
+        # see build_lower_series_field()), which build_lower_series_field()
+        # only falls back to when this isn't set. Colors default via the
+        # normal number-color system once a number's set, same as any
+        # other car number, unless explicitly given here too.
+        if "lower_series_number" in updates:
+            raw = str(updates["lower_series_number"] if updates["lower_series_number"] is not None else "").strip()
+            driver_data["lower_series_number"] = raw or None
+        if "lower_series_number_colors" in updates:
+            colors = updates["lower_series_number_colors"]
+            if isinstance(colors, dict) and all(k in colors for k in ("bg", "border", "text")):
+                driver_data["lower_series_number_colors"] = colors
+
+    if is_retired:
+        if updates.get("unretire"):
+            new_driver = engine.unretire_driver(name)
+            if not new_driver:
+                return None, f"Could not unretire '{name}'."
+            return {"action": "unretired", "driver": new_driver.get("name", name)}, None
+        error = _apply_rename()
+        if error:
+            return None, error
+        _apply_stats()
+        _apply_family()
+        _apply_gender()
+        _apply_home()
+        _apply_celebration()
+        return {"action": "updated", "driver": driver_data.get("name", name), "is_retired": True}, None
+
+    if is_prospect:
+        error = _apply_rename()
+        if error:
+            return None, error
+        if "team" in updates:
+            driver_data["team"] = updates["team"]
+            engine.reset_current_year_lower_series_numbers(name=driver_data.get("name"))
+        _apply_stats()
+        _apply_family()
+        _apply_gender()
+        _apply_home()
+        _apply_lower_series_number()
+        _apply_celebration()
+        return {"action": "updated", "driver": driver_data.get("name", name), "is_prospect": True}, None
+
+    # Retire
+    if updates.get("retire"):
+        engine.retire_driver_from_free_agent_market(driver_data)
+        engine.remove_driver_from_all_teams(name)
+        if driver_data in engine.drivers:
+            engine.drivers.remove(driver_data)
+        return {"action": "retired", "driver": name}, None
+
+    # Make free agent
+    if updates.get("make_free_agent"):
+        engine.remove_driver_from_all_teams(name)
+        if name not in engine.free_agents:
+            engine.free_agents.append(name)
+        return {"action": "free_agent", "driver": name}, None
+
+    # Move to team
+    if "team" in updates:
+        target_team_name = updates["team"]
+        target_team = next((t for t in engine.teams if t.get("name") == target_team_name), None)
+        if not target_team:
+            return None, f"Team '{target_team_name}' not found."
+        # Find an empty seat or the first non-player seat
+        empty_seat = next((s for s in target_team.get("seats", []) if not s.get("driver") and not engine.is_inactive_seat(s)), None)
+        if not empty_seat:
+            return None, f"No empty seat available at {target_team_name}."
+        engine.remove_driver_from_all_teams(name)
+        empty_seat["driver"] = name
+        if name in engine.free_agents:
+            engine.free_agents.remove(name)
+        engine.ensure_driver_records(name)
+
+    error = _apply_rename()
+    if error:
+        return None, error
+    _apply_stats()
+    _apply_family()
+    _apply_gender()
+    _apply_home()
+    _apply_lower_series_number()
+    _apply_celebration()
+
+    return {"action": "updated", "driver": driver_data.get("name", name)}, None
+
+
+def api_editor_add_car_to_team(team_name: str):
+    """Add a new, empty (open, no driver) seat to an existing team -- the
+    Editor's "Add Car" button. Picks an unused car number automatically;
+    the player then assigns a driver, marks it chartered, sets colors,
+    etc. through the normal seat-editing flow. Capped at the Commissioner's
+    max cars per team (engine.MAX_TEAM_CARS), the same limit
+    trim_team_to_four_cars() enforces everywhere else."""
+    team_data = next((t for t in engine.teams if t.get("name") == team_name), None)
+    if not team_data:
+        return None, f"Team '{team_name}' not found."
+    if team_data.get("closed"):
+        return None, f"'{team_name}' is closed -- reopen it first."
+    seats = team_data.setdefault("seats", [])
+    if sum(1 for s in seats if not engine.is_inactive_seat(s)) >= engine.MAX_TEAM_CARS:
+        return None, f"'{team_name}' already has the maximum of {engine.MAX_TEAM_CARS} cars."
+
+    # The team's unused (inactive) car comes back first, under its number.
+    inactive_seat = next((s for s in seats if engine.is_inactive_seat(s)), None)
+    if inactive_seat is not None:
+        inactive_seat.update({
+            "driver": "",
+            "charter": False,
+            "chartered": False,
+            "entry_status": "open",
+            "open_full_time": False,
+        })
+        return {"action": "added_car", "team": team_name, "number": inactive_seat.get("number")}, None
+
+    # Every other car's number is taken, inactive ones included (see
+    # engine.get_available_extra_number()), and this team's own too.
+    excluded_numbers = engine.get_all_used_car_numbers(include_inactive=True) | {str(s.get("number")) for s in seats}
+    new_number = next((n for n in range(1, 100) if str(n) not in excluded_numbers), None)
+    if new_number is None:
+        return None, f"Couldn't find an available car number for '{team_name}'."
+
+    new_seat = {
+        "number": new_number,
+        "driver": "",
+        "prestige": max(45, team_data.get("car_rating", 75) - 10),
+        "charter": False,
+        "chartered": False,
+        "entry_status": "open",
+        "open_full_time": False,
+    }
+    seats.append(new_seat)
+    return {"action": "added_car", "team": team_name, "number": new_number}, None
+
+
+def api_editor_remove_car_from_team(team_name: str, seat_number):
+    """Remove a specific seat/car from a team -- the Editor's "Remove Car"
+    button. Deliberately allowed on closed teams too (no is_closed guard,
+    unlike Add Car): this is the main way to manually clean up a team
+    that got stuck with a leftover active seat after closing -- e.g. from
+    the charter-sale-closure bug where the buyer pool ran dry partway
+    through selling off every charter, marking the team closed anyway
+    while it still held one it never actually sold."""
+    team_data = next((t for t in engine.teams if t.get("name") == team_name), None)
+    if not team_data:
+        return False, f"Team '{team_name}' not found."
+    seats = team_data.get("seats", [])
+    target_seat = next((s for s in seats if str(s.get("number")) == str(seat_number)), None)
+    if not target_seat:
+        return False, f"Car #{seat_number} not found on '{team_name}'."
+
+    driver_name = target_seat.get("driver", "")
+    if driver_name:
+        if driver_name not in engine.free_agents:
+            engine.free_agents.append(driver_name)
+
+    if engine.is_chartered_seat(target_seat) and not team_data.get("closed"):
+        # Removed on purpose: the league has one charter fewer.
+        engine.adjust_league_charter_total(-1)
+    seats.remove(target_seat)
+    return True, None
+
+
+def _editor_number_key(raw):
+    """A car number as the Editor stores it: "00"/"08" keep their leading
+    zero (distinct numbers); anything else is its plain integer text."""
+    raw = str(raw).strip()
+    if raw.isdigit() and len(raw) > 1 and raw.startswith("0"):
+        return raw
+    try:
+        return str(int(raw))
+    except (TypeError, ValueError):
+        return raw
+
+
+def _editor_car_number_conflicts(team_data, seat_updates):
+    """Car numbers this save would duplicate: another team's active car (or
+    a number one is about to switch to, like Legacy's #48 -> #13 after the
+    2027 Daytona 500), or another of this team's own cars. Returns a list of
+    messages (empty when the numbers are fine)."""
+    new_numbers = {}
+    for update in seat_updates:
+        raw = str(update.get("new_number", "")).strip() if "new_number" in update else ""
+        if raw:
+            new_numbers[str(update.get("number"))] = _editor_number_key(raw)
+    if not new_numbers:
+        return []
+    owners = {}
+    for other in engine.teams:
+        if other is team_data or other.get("closed"):
+            continue
+        for seat in other.get("seats", []):
+            if engine.is_inactive_seat(seat):
+                continue
+            owners.setdefault(_editor_number_key(seat.get("number")), other.get("name"))
+            if seat.get("daytona_2027_special"):
+                for entry in engine.DAYTONA_2027_SPECIAL_ENTRIES:
+                    if entry[0] == other.get("name") and str(entry[1]) == str(seat.get("number")):
+                        owners.setdefault(_editor_number_key(entry[2]), other.get("name"))
+    conflicts = []
+    final_numbers = {}
+    for seat in team_data.get("seats", []):
+        if engine.is_inactive_seat(seat):
+            continue
+        current = str(seat.get("number"))
+        final = new_numbers.get(current, _editor_number_key(current))
+        if final in final_numbers:
+            conflicts.append(f"#{final} would be used by two of this team's cars.")
+        final_numbers[final] = current
+        if current in new_numbers and final != _editor_number_key(current) and final in owners:
+            conflicts.append(f"#{final} is already used by {owners[final]}.")
+    return conflicts
+
+
+def _clean_editor_owners(raw_owners):
+    """Validate the Editor's owners list: [{"name", "since"}]. Blank rows are
+    dropped; names must be unique; "since" is an optional year. Returns
+    (owners, error)."""
+    if not isinstance(raw_owners, list):
+        return None, "Owners must be a list."
+    cleaned, seen = [], set()
+    for entry in raw_owners:
+        if not isinstance(entry, dict):
+            continue
+        name = " ".join(str(entry.get("name") or "").split())
+        if not name:
+            continue
+        if name.lower() in seen:
+            return None, f"'{name}' is listed as an owner twice."
+        seen.add(name.lower())
+        since = entry.get("since")
+        if since in (None, ""):
+            since = None
+        else:
+            try:
+                since = int(since)
+            except (TypeError, ValueError):
+                return None, f"{name}'s \"since\" year must be a year (e.g. {engine.current_year})."
+            if not (1900 <= since <= engine.current_year + 1):
+                return None, f"{name}'s \"since\" year must be between 1900 and {engine.current_year + 1}."
+        cleaned.append({"name": name, "since": since})
+    if not cleaned:
+        return None, "A team needs at least one owner."
+    return cleaned, None
+
+
+def _apply_editor_owners(team_data, owners):
+    """Replace the team's owners list. A driver racing for this team who is
+    added becomes its driver-owner (same as ticking Owner on his car); a
+    driver-owner who is removed stops being one."""
+    team_data["owners"] = owners
+    team_data["owners_merge_checked"] = True
+    names = {o["name"] for o in owners}
+    for seat in team_data.get("seats", []):
+        driver = seat.get("driver")
+        if seat.get("driver_owner") and seat.get("driver_owner") not in names:
+            seat["driver_owner"] = None
+        if driver and driver in names and not engine.is_inactive_seat(seat):
+            seat["driver_owner"] = driver
+    if team_data.get("driver_owner") and team_data.get("driver_owner") not in names:
+        team_data["driver_owner"] = None
+
+
+def api_editor_update_team(team_name: str, updates: dict):
+    """Apply edits to a team. Supported keys: name, short_name, manufacturer,
+    car_rating, seat_updates (list of {number, new_number, charter, driver,
+    driver_owner})."""
+    team_data = next((t for t in engine.teams if t.get("name") == team_name), None)
+    if not team_data:
+        return None, f"Team '{team_name}' not found."
+
+    # Charters after this save may not exceed the team's limit, and no car
+    # may end up with a number another car already uses (both checked up
+    # front, so a rejected save changes nothing).
+    seat_updates = updates.get("seat_updates", []) or []
+    number_conflicts = _editor_car_number_conflicts(team_data, seat_updates)
+    if number_conflicts:
+        return None, "Can't save: " + " ".join(dict.fromkeys(number_conflicts)) + " Pick a different number."
+    new_owners = None
+    if "owners" in updates and updates["owners"] is not None:
+        new_owners, owners_error = _clean_editor_owners(updates["owners"])
+        if owners_error:
+            return None, owners_error
+    charter_changes = {str(u.get("number")): bool(u["charter"]) for u in seat_updates if "charter" in u}
+    if any(charter_changes.values()):
+        projected = sum(
+            1 for s in team_data.get("seats", [])
+            if (charter_changes[str(s.get("number"))] if str(s.get("number")) in charter_changes else engine.is_chartered_seat(s))
+        )
+        limit = engine.get_team_charter_limit(team_data)
+        if projected > limit and projected > engine.get_charter_count(team_data):
+            return None, f"'{team_data.get('name')}' can have at most {limit} charter{'s' if limit != 1 else ''} (Commissioner setting)."
+
+    if "development_car_number" in updates:
+        # Validated up front, before any other edit is applied, so a bad
+        # number can't leave the rest of this save half-applied. Teams are
+        # allowed to share a Development Series Car number, so there's no
+        # uniqueness check -- only one driver can run it in a given race,
+        # which the lower-series field-building already guarantees.
+        raw = str(updates["development_car_number"] if updates["development_car_number"] is not None else "").strip()
+        if raw:
+            if not raw.isdigit() or len(raw) > 2:
+                return None, "The Development Series Car must be a 1-2 digit number."
+            # Keep an intentional leading zero ("00"/"07" are real, distinct
+            # numbers), same as the Cup seat number editing does.
+            normalized = raw if (len(raw) > 1 and raw.startswith("0")) else str(int(raw))
+            team_data["development_car_number"] = normalized
+            # Marks it as the user's own choice so the designated defaults
+            # (ensure_team_development_numbers()) never overwrite it.
+            team_data["development_car_number_source"] = "user"
+        else:
+            # Blank resets to the team's designated default.
+            team_data["development_car_number"] = None
+            team_data["development_car_number_source"] = None
+            engine.ensure_team_development_numbers()
+        # Take effect on the next race rather than waiting for next season.
+        # The team's full-time lower-series drivers keep their numbers; only
+        # whoever holds the new Development Series Car number moves off it.
+        engine.reset_current_year_lower_series_numbers(
+            bump_number=engine.get_team_development_number(team_data)
+        )
+
+    if "new_name" in updates and updates["new_name"].strip():
+        old_name = team_data["name"]
+        new_name = updates["new_name"].strip()
+        if new_name != old_name:
+            clash = engine.get_team_by_name(new_name)
+            if clash is not None and clash is not team_data:
+                return None, f"There's already a team called '{new_name}'."
+            # Same organization under a new name: rename_team_everywhere()
+            # keeps its team history, manufacturer history and past seasons
+            # (via former_names), and moves its prospects/development
+            # drivers -- the Editor used to just swap the name, which left
+            # the team looking brand new with none of its history.
+            if not engine.rename_team_everywhere(old_name, new_name, allow_closed=True):
+                return None, f"Couldn't rename '{old_name}'."
+            if engine.team and engine.team.get("team_name") == old_name:
+                engine.team["team_name"] = new_name
+    if "short_name" in updates:
+        # A blank short name is allowed -- get_team_short_name() falls back
+        # to deriving one from the full name whenever this key is empty,
+        # so clearing the field just resets to that default rather than
+        # leaving the team with a literal empty short name everywhere it's
+        # used in news/silly-season text.
+        cleaned = (updates["short_name"] or "").strip()
+        team_data["short_name"] = cleaned or engine.get_team_short_name({**team_data, "short_name": None})
+    if "manufacturer" in updates:
+        team_data["manufacturer"] = updates["manufacturer"]
+    if "car_rating" in updates:
+        try:
+            team_data["car_rating"] = int(updates["car_rating"])
+        except (TypeError, ValueError):
+            pass
+
+    if new_owners is not None:
+        _apply_editor_owners(team_data, new_owners)
+
+    # Each update's car is found before any number changes, so swapping two
+    # of the team's numbers (#5 <-> #9) edits the right cars.
+    ordered_seats = sorted(team_data.get("seats", []), key=lambda s: 1 if engine.is_inactive_seat(s) else 0)
+    seat_targets = [
+        (seat_update, next((s for s in ordered_seats if str(s.get("number")) == str(seat_update.get("number"))), None))
+        for seat_update in updates.get("seat_updates", [])
+    ]
+    renumbered = False
+    for seat_update, target_seat in seat_targets:
+        if not target_seat:
+            continue
+        if str(seat_update.get("new_number", "")).strip():
+            renumbered = True
+        if "new_number" in seat_update:
+            raw = str(seat_update["new_number"]).strip()
+            if raw.isdigit() and len(raw) > 1 and raw.startswith("0"):
+                # A plain int() cast here would silently strip an
+                # intentional leading zero (int("00") == 0, int("01") == 1)
+                # -- "00"/"01" are real, distinct NASCAR car numbers, not
+                # just padded versions of "0"/"1", so preserve them as
+                # given rather than normalizing away the leading zero.
+                target_seat["number"] = raw
+            else:
+                try:
+                    target_seat["number"] = int(raw)
+                except (TypeError, ValueError):
+                    pass
+        if "charter" in seat_update:
+            status = "chartered" if seat_update["charter"] else "open"
+            was_chartered = engine.is_chartered_seat(target_seat)
+            engine.set_seat_status(target_seat, status)
+            if not team_data.get("closed"):
+                # Charters added/removed in the Editor change the league's count.
+                engine.adjust_league_charter_total(int(engine.is_chartered_seat(target_seat)) - int(was_chartered))
+        if "driver_owner" in seat_update:
+            previous_owner = target_seat.get("driver_owner")
+            if seat_update["driver_owner"] and target_seat.get("driver"):
+                target_seat["driver_owner"] = target_seat["driver"]
+                # Made a driver-owner in the Editor: joins the owners list.
+                engine.add_team_owner(team_data, target_seat["driver"], engine.current_year)
+            else:
+                target_seat["driver_owner"] = None
+                if previous_owner:
+                    engine.remove_team_owner(team_data, previous_owner)
+            # Once seat-level ownership is edited directly, that becomes the
+            # single source of truth for this team -- clear any legacy
+            # team-level driver_owner so get_team_driver_owner_names()
+            # doesn't keep reporting a stale owner alongside the new,
+            # explicitly-set one(s).
+            team_data["driver_owner"] = None
+        if "colors" in seat_update and isinstance(seat_update["colors"], dict):
+            colors = seat_update["colors"]
+            if colors.get("bg") and colors.get("border"):
+                engine.record_number_color_history(target_seat.get("number"), target_seat.get("number_colors"))
+                target_seat["number_colors"] = {
+                    "bg": colors["bg"],
+                    "border": colors["border"],
+                    "text": colors.get("text", colors["border"]),
+                }
+                # Freeze against sync_number_colors()'s driver-change check --
+                # an editor-set color shouldn't get silently overwritten the
+                # next time state loads, same as a player's own custom pick.
+                target_seat["_number_colors_driver"] = target_seat.get("driver")
+
+    if renumbered:
+        # Another team's unused placeholder car that held a number this
+        # team just took moves to a free number.
+        own = {_editor_number_key(s.get("number")) for s in team_data.get("seats", []) if not engine.is_inactive_seat(s)}
+        for other in engine.teams:
+            if other is team_data:
+                continue
+            for seat in other.get("seats", []):
+                if engine.is_inactive_seat(seat) and _editor_number_key(seat.get("number")) in own:
+                    seat["number"] = engine.get_available_extra_number(other)
+
+    return {"action": "updated", "team": team_data.get("name", team_name)}, None
+
+
+def api_editor_get_silly_season_events():
+    """Return the current offseason events for editing (only meaningful
+    when current_race == 0 and offseason events exist)."""
+    events = list(engine.current_offseason_events)
+    return {"events": events, "editable": engine.current_race == 0}
+
+
+def api_editor_move_driver_to_team(driver_name: str, team_name: str, seat_number=None):
+    """Move a driver to a specific team/seat for silly-season editing."""
+    driver_data = engine.get_driver_data(driver_name)
+    if not driver_data:
+        return None, f"Driver '{driver_name}' not found."
+    target_team = next((t for t in engine.teams if t.get("name") == team_name), None)
+    if not target_team:
+        return None, f"Team '{team_name}' not found."
+
+    seats = target_team.get("seats", [])
+    if seat_number is not None:
+        target_seat = next((s for s in seats if str(s.get("number")) == str(seat_number)), None)
+    else:
+        target_seat = next((s for s in seats if not s.get("driver") and not engine.is_inactive_seat(s)), None)
+
+    if not target_seat:
+        return None, "No suitable seat found."
+
+    # Vacate old seat
+    engine.remove_driver_from_all_teams(driver_name)
+    if driver_name in engine.free_agents:
+        engine.free_agents.remove(driver_name)
+
+    # Evict whoever is currently in the target seat to free agents
+    existing = target_seat.get("driver", "")
+    if existing and existing != driver_name:
+        if existing not in engine.free_agents:
+            engine.free_agents.append(existing)
+
+    target_seat["driver"] = driver_name
+    engine.ensure_driver_records(driver_name)
+    return {"action": "moved", "driver": driver_name, "team": team_name}, None
+
+
+def api_editor_promote_prospect_to_team(prospect_name: str, team_name: str, seat_number=None):
+    """Promote a prospect straight to an active Cup seat -- the manual
+    equivalent of what promote_elite_prospects_to_chartered_seats() would
+    otherwise decide on its own during a normal silly season."""
+    prospect_data = next((p for p in engine.prospects if p.get("name") == prospect_name), None)
+    if not prospect_data:
+        return None, f"Prospect '{prospect_name}' not found."
+    target_team = next((t for t in engine.teams if t.get("name") == team_name), None)
+    if not target_team:
+        return None, f"Team '{team_name}' not found."
+
+    seats = target_team.get("seats", [])
+    if seat_number is not None:
+        target_seat = next((s for s in seats if str(s.get("number")) == str(seat_number)), None)
+    else:
+        target_seat = next((s for s in seats if not s.get("driver") and not engine.is_inactive_seat(s)), None)
+    if not target_seat:
+        return None, "No suitable seat found."
+
+    engine.prospects.remove(prospect_data)
+    new_driver = {
+        key: prospect_data[key]
+        for key in ("name", "age", "skill", "consistency", "aggression", "intermediate",
+                    "short_track", "superspeedway", "road_course", "manufacturer",
+                    "contract_years", "gender", "father", "brothers")
+        if key in prospect_data
+    }
+    new_driver.setdefault("contract_years", 2)
+
+    existing = target_seat.get("driver", "")
+    if existing and existing != prospect_name and existing not in engine.free_agents:
+        engine.free_agents.append(existing)
+
+    engine.drivers.append(new_driver)
+    target_seat["driver"] = prospect_name
+    engine.ensure_driver_records(prospect_name)
+    engine.record_offseason_event(
+        "promotion", f"{prospect_name} is promoted to a full-time Cup Series seat with {team_name}."
+    )
+    return {"action": "promoted", "driver": prospect_name, "team": team_name}, None
+
+
+def api_editor_create_team(team: dict):
+    """Start a brand-new team from scratch -- the manual equivalent of a
+    new manufacturer/ownership group entering the series, without going
+    through any of the charter-market or manufacturer-entry machinery."""
+    name = str(team.get("name", "")).strip()
+    if not name:
+        return None, "Team name is required."
+    if any(t.get("name") == name for t in engine.teams):
+        return None, f"A team named '{name}' already exists."
+    manufacturer = str(team.get("manufacturer", "Chevrolet")).strip() or "Chevrolet"
+    try:
+        car_rating = int(team.get("car_rating", 75))
+    except (TypeError, ValueError):
+        car_rating = 75
+    try:
+        num_cars = max(1, min(4, int(team.get("num_cars", 1))))
+    except (TypeError, ValueError):
+        num_cars = 1
+
+    seats = []
+    for _ in range(num_cars):
+        number = engine.get_available_new_team_number(None)
+        seats.append({
+            "number": number,
+            "driver": "",
+            "prestige": max(45, car_rating - 5),
+            "charter": False,
+            "chartered": False,
+            "entry_status": "open",
+            "open_full_time": True,
+        })
+
+    new_team = {
+        "name": name,
+        "short_name": engine.TEAM_SHORT_NAMES.get(name, name.replace(" Racing", "").replace(" Motorsports", "")),
+        "manufacturer": manufacturer,
+        "car_rating": max(40, min(99, car_rating)),
+        "founded_year": engine.current_year,
+        "seats": seats,
+    }
+    engine.teams.append(new_team)
+    engine.record_offseason_event("manufacturer", f"{name} is formed as a new {manufacturer} team.")
+    return new_team, None
+
+
+def api_editor_close_team(team_name: str):
+    """Shut a team down entirely -- the manual equivalent of
+    maybe_zero_charter_teams_close()/a team closing after selling its
+    charters. Every driver on the roster becomes a free agent rather than
+    being deleted outright."""
+    target_team = next((t for t in engine.teams if t.get("name") == team_name), None)
+    if not target_team:
+        return False, f"Team '{team_name}' not found."
+    if engine.is_user_team_data(target_team):
+        return False, "Can't close the team you're playing as."
+    if target_team.get("closed"):
+        return False, f"'{team_name}' is already closed."
+
+    displaced = []
+    for seat in target_team.get("seats", []):
+        driver_name = seat.get("driver", "")
+        if driver_name:
+            displaced.append(driver_name)
+            if driver_name not in engine.free_agents:
+                engine.free_agents.append(driver_name)
+        seat["driver"] = ""
+        engine.set_seat_status(seat, "inactive")
+
+    target_team["closed"] = True
+    target_team["closed_reason"] = "Closed via Editor"
+    note = f"{team_name} shuts down operations."
+    if displaced:
+        note += f" {', '.join(displaced)} become{'s' if len(displaced) == 1 else ''} free agent{'s' if len(displaced) != 1 else ''}."
+    engine.record_offseason_event("closure", note)
+    return True, None
+
+
+def api_editor_reopen_team(team_name: str):
+    """Bring a closed team back. Every seat comes back open (no driver,
+    not chartered) -- same starting point as a freshly created team --
+    since the roster that closed with it already went to free agency and
+    may well be scattered across other teams by now."""
+    target_team = next((t for t in engine.teams if t.get("name") == team_name), None)
+    if not target_team:
+        return False, f"Team '{team_name}' not found."
+    if not target_team.get("closed"):
+        return False, f"'{team_name}' isn't closed."
+
+    target_team["closed"] = False
+    target_team["closed_reason"] = None
+    for seat in target_team.get("seats", []):
+        seat["driver"] = ""
+        engine.set_seat_status(seat, "open")
+    engine.record_offseason_event("reopening", f"{team_name} reopens for business.")
+    return True, None
+
+
+def api_editor_name_lists():
+    """The full name pool generate_prospects() actually draws from, for the
+    Editor's Randomize Name button -- so a manually randomized name has the
+    same variety as a genuinely freshly generated prospect, rather than a
+    smaller separately-curated list. Also includes every name currently in
+    use (active drivers, prospects, retired drivers, and anyone with
+    historical stats) so the frontend can retry until it lands on a name
+    nobody else already has, rather than risking two different drivers
+    ending up with the same name."""
+    return {
+        "male_first_names": engine.PROSPECT_FIRST_NAMES,
+        "female_first_names": engine.FEMALE_PROSPECT_FIRST_NAMES,
+        "last_names": engine.PROSPECT_LAST_NAMES,
+        "used_names": sorted(_get_all_known_driver_names()),
+    }
+
+
+TRACK_POOL_NAMES = {"schedule", "potential_races", "street_courses"}
+TRACK_TYPES = {"superspeedway", "intermediate", "short_track", "road_course", "dirt_track"}
+DIRT_TRACK_LIMIT_ERROR = "The schedule can have only one dirt track at a time."
+
+
+def _get_track_pool(pool):
+    return {
+        "schedule": engine.schedule,
+        "potential_races": engine.potential_races,
+        "street_courses": engine.street_courses,
+    }.get(pool)
+
+
+def api_editor_get_tracks():
+    """Every race-track entry the game knows about, across all three
+    pools: schedule (this season's active calendar), potential_races (the
+    reserve pool schedule swaps and the All-Star Race draw from), and
+    street_courses (a road_course-only rotation pool). A single physical
+    track can host more than one distinct entry (e.g. Daytona's regular-
+    season race and its summer race have different lengths/names), so
+    this is a flat list of race templates, not deduplicated by track
+    name."""
+    rows = []
+    for pool in ("schedule", "potential_races", "street_courses"):
+        for i, track in enumerate(_get_track_pool(pool)):
+            rows.append({
+                "pool": pool,
+                "index": i,
+                "name": track.get("name"),
+                "type": track.get("type"),
+                "track_length": track.get("track_length"),
+                "laps": track.get("laps"),
+                "race_name": track.get("race_name"),
+                "crown_jewel": engine.is_crown_jewel_race(track.get("race_name")),
+                "is_current_or_past": pool == "schedule" and i <= engine.current_race,
+            })
+    return rows
+
+
+def api_editor_update_track(pool: str, index: int, updates: dict):
+    if pool not in TRACK_POOL_NAMES:
+        return None, "Unknown track pool."
+    tracks = _get_track_pool(pool)
+    if tracks is None or not (0 <= index < len(tracks)):
+        return None, "Track not found."
+    track = tracks[index]
+    old_name = track.get("name")
+
+    if "name" in updates and str(updates["name"]).strip():
+        track["name"] = str(updates["name"]).strip()
+    old_race_name = track.get("race_name")
+    if "race_name" in updates and str(updates["race_name"]).strip():
+        track["race_name"] = str(updates["race_name"]).strip()
+        # A crown jewel stays one when it's renamed.
+        if old_race_name != track["race_name"] and engine.is_crown_jewel_race(old_race_name):
+            engine.crown_jewel_race_names[:] = [
+                track["race_name"] if n == old_race_name else n for n in engine.crown_jewel_race_names
+            ]
+    if "crown_jewel" in updates:
+        race_name = track.get("race_name")
+        if updates["crown_jewel"] and race_name and race_name not in engine.crown_jewel_race_names:
+            engine.crown_jewel_race_names.append(race_name)
+        elif not updates["crown_jewel"] and race_name in engine.crown_jewel_race_names:
+            engine.crown_jewel_race_names.remove(race_name)
+    if "type" in updates:
+        track_type = str(updates["type"]).strip()
+        if track_type not in TRACK_TYPES:
+            return None, f"Track type must be one of: {', '.join(sorted(TRACK_TYPES))}."
+        if track_type == engine.DIRT_TRACK_TYPE:
+            # The type applies to every copy of this track (below), so count
+            # the schedule as it would look afterwards.
+            would_be_dirt = sum(
+                1 for i, race in enumerate(engine.schedule)
+                if (pool == "schedule" and i == index) or race.get("name") == old_name
+                or race.get("type") == engine.DIRT_TRACK_TYPE
+            )
+            if would_be_dirt > engine.MAX_DIRT_TRACKS:
+                return None, DIRT_TRACK_LIMIT_ERROR
+        track["type"] = track_type
+    if "track_length" in updates:
+        try:
+            track["track_length"] = float(updates["track_length"])
+        except (TypeError, ValueError):
+            return None, "Track length must be a number."
+    if "laps" in updates:
+        try:
+            laps = int(updates["laps"])
+        except (TypeError, ValueError):
+            return None, "Laps must be a number."
+        if laps <= 0:
+            return None, "Laps must be a positive number."
+        track["laps"] = laps
+
+    # A track's name, type and length belong to the track itself, not this
+    # one race: every pool keeps its own copy of a track (the schedule copies
+    # from the reserve pool when a race is added), so apply them to every
+    # copy. Otherwise the schedule later pulls in a stale copy and the track
+    # "reverts" (e.g. back to the Intermediate the add form defaults to).
+    # Race name and laps stay per race.
+    if old_name:
+        for other_pool in ("schedule", "potential_races", "street_courses"):
+            for other in _get_track_pool(other_pool) or []:
+                if other is track or other.get("name") != old_name:
+                    continue
+                other["name"] = track["name"]
+                other["type"] = track["type"]
+                if track.get("track_length") is not None:
+                    other["track_length"] = track["track_length"]
+
+    return track, None
+
+
+def api_editor_add_track(pool: str, track: dict):
+    if pool not in TRACK_POOL_NAMES:
+        return None, "Unknown track pool."
+    tracks = _get_track_pool(pool)
+    if tracks is None:
+        return None, "Unknown track pool."
+
+    name = str(track.get("name", "")).strip()
+    race_name = str(track.get("race_name", "")).strip()
+    track_type = str(track.get("type", "")).strip()
+    if not name or not race_name:
+        return None, "Track name and race name are required."
+    if track_type not in TRACK_TYPES:
+        return None, f"Track type must be one of: {', '.join(sorted(TRACK_TYPES))}."
+    try:
+        track_length = float(track.get("track_length", 1.5))
+    except (TypeError, ValueError):
+        return None, "Track length must be a number."
+    try:
+        laps = int(track.get("laps", 200))
+    except (TypeError, ValueError):
+        return None, "Laps must be a number."
+    if laps <= 0:
+        return None, "Laps must be a positive number."
+
+    if pool == "schedule" and track_type == engine.DIRT_TRACK_TYPE and engine.count_dirt_tracks() >= engine.MAX_DIRT_TRACKS:
+        return None, DIRT_TRACK_LIMIT_ERROR
+
+    new_track = {"name": name, "type": track_type, "track_length": track_length, "laps": laps, "race_name": race_name}
+    tracks.append(new_track)
+    return new_track, None
+
+
+def api_editor_delete_track(pool: str, index: int):
+    if pool not in TRACK_POOL_NAMES:
+        return False, "Unknown track pool."
+    tracks = _get_track_pool(pool)
+    if tracks is None or not (0 <= index < len(tracks)):
+        return False, "Track not found."
+    if pool == "schedule":
+        if index <= engine.current_race:
+            return False, "Can't delete a race that's already been run (or is this week's race) this season."
+        if len(engine.schedule) <= 4:
+            return False, "A season needs at least a few races on the schedule."
+    tracks.pop(index)
+    return True, None
+
+
+# ---------------------------------------------------------------------------
+# Editor: Schedule tab (one row per week) and Tracks tab (every track in the
+# game with its races). A "race" is identified by its race_name across the
+# schedule, the reserve pool (potential_races) and the street-course pool.
+# ---------------------------------------------------------------------------
+
+MAX_SCHEDULE_WEEKS = 52
+
+
+def _race_catalog():
+    """{race_name: race} for every race the game knows: the reserve pool and
+    street courses first (the templates), then any schedule race that isn't
+    in either (e.g. one added straight to the schedule)."""
+    catalog = {}
+    for pool in (engine.potential_races, engine.street_courses, engine.schedule):
+        for race in pool:
+            name = race.get("race_name")
+            if name and name not in catalog:
+                catalog[name] = race
+    return catalog
+
+
+def _street_track_names():
+    return {race.get("name") for race in engine.street_courses}
+
+
+def _editor_week_locked(index):
+    """Weeks already run (and this week's race) can't change track/race or
+    which series race there."""
+    return index <= engine.current_race
+
+
+def _schedule_week_row(index, race):
+    return {
+        "index": index,
+        "race_name": race.get("race_name"),
+        "track": race.get("name"),
+        "type": race.get("type"),
+        "laps": race.get("laps"),
+        "track_length": race.get("track_length"),
+        "national": bool(race.get("national")),
+        "truck": bool(race.get("truck")),
+        "arca": bool(race.get("arca")),
+        "national_race_name": (race.get("national") or {}).get("race_name") if isinstance(race.get("national"), dict) else None,
+        "truck_race_name": (race.get("truck") or {}).get("race_name") if isinstance(race.get("truck"), dict) else None,
+        "arca_race_name": (race.get("arca") or {}).get("race_name") if isinstance(race.get("arca"), dict) else None,
+        "crown_jewel": engine.is_crown_jewel_race(race.get("race_name")),
+        "untouchable": engine.is_untouchable_race(race),
+        "protected": engine.is_swappable_protected_race(race),
+        "patriotic": engine.get_week_flag(index, "patriotic"),
+        "pink": engine.get_week_flag(index, "pink"),
+        "throwback": engine.get_week_flag(index, "throwback"),
+        "locked": _editor_week_locked(index),
+        "completed": index < engine.current_race,
+    }
+
+
+def api_editor_get_schedule():
+    """The Schedule tab: every week, plus the tracks (and their races) the
+    week dropdowns offer."""
+    weeks = [_schedule_week_row(i, race) for i, race in enumerate(engine.schedule)]
+    on_schedule = {}
+    for i, race in enumerate(engine.schedule):
+        on_schedule.setdefault(race.get("race_name"), []).append(i + 1)
+    tracks = {}
+    street = _street_track_names()
+    for name, race in _race_catalog().items():
+        track = tracks.setdefault(race.get("name"), {
+            "name": race.get("name"), "type": race.get("type"),
+            "street": race.get("name") in street, "races": [],
+        })
+        track["races"].append({"race_name": name, "laps": race.get("laps"), "type": race.get("type"),
+                               "on_schedule": on_schedule.get(name, [])})
+    for track in tracks.values():
+        track["races"].sort(key=lambda r: r["race_name"])
+    return {
+        "weeks": weeks,
+        "tracks": sorted(tracks.values(), key=lambda t: (t["name"] or "").lower()),
+        "current_race": engine.current_race,
+        "regular_season_races": engine.REGULAR_SEASON_RACES,
+        "max_road_courses": engine.MAX_ROAD_COURSES,
+        "max_dirt_tracks": engine.MAX_DIRT_TRACKS,
+        "max_weeks": MAX_SCHEDULE_WEEKS,
+        # All-Star Race: runs before race `allstar_before_race` (1-based).
+        "allstar_before_race": engine.ALLSTAR_BEFORE_RACE_INDEX,
+        "allstar_bounds": list(engine.allstar_week_bounds()),
+        "allstar_locked": _allstar_week_locked(),
+    }
+
+
+def _allstar_week_locked():
+    """The All-Star week can't move once this season's All-Star Race has
+    run, or once its week has passed (it would be skipped or run twice)."""
+    ran = engine.allstar_result_cache is not None and engine.allstar_result_cache.get("year") == engine.current_year
+    return bool(ran) or engine.current_race > engine.ALLSTAR_BEFORE_RACE_INDEX - 1
+
+
+def api_editor_save_schedule(weeks, allstar_before_race=None):
+    """Replace the season's schedule from the Schedule tab: a list of
+    {race_name, national, truck, crown_jewel, untouchable, protected,
+    patriotic, pink, throwback}, one per week. Weeks already run keep their
+    race and series (only their designations can change). Races dropped
+    from the schedule go back to the reserve pool. Checked up front, so a
+    rejected save changes nothing."""
+    if not isinstance(weeks, list) or not weeks:
+        return None, "The schedule needs at least one week."
+    old = engine.schedule
+    locked_count = min(len(old), engine.current_race + 1)
+    if len(weeks) < max(4, locked_count):
+        return None, "A season needs at least 4 races (and every week already run stays)."
+    if len(weeks) > MAX_SCHEDULE_WEEKS:
+        return None, f"A season can have at most {MAX_SCHEDULE_WEEKS} races."
+    catalog = _race_catalog()
+    seen = set()
+    for i, week in enumerate(weeks):
+        if not isinstance(week, dict):
+            return None, "Each week must be an object."
+        name = str(week.get("race_name") or "").strip()
+        if i < locked_count and name != old[i].get("race_name"):
+            return None, f"Race {i + 1} has already been run (or is this week's race) and can't be changed."
+        if name not in catalog:
+            return None, f"Race {i + 1}: unknown race '{name}'."
+        if name in seen:
+            return None, f"'{name}' is on the schedule twice. Each race can only be run once a season."
+        seen.add(name)
+    final_name = str(weeks[-1].get("race_name"))
+    final_race = old[len(weeks) - 1] if len(weeks) - 1 < locked_count else catalog[final_name]
+    if final_race.get("type") == "superspeedway" and len(weeks) - 1 >= locked_count:
+        return None, f"{final_name} is at a superspeedway, which can't be the last race of the season."
+    dirt = sum(1 for w in weeks if catalog[str(w.get("race_name"))].get("type") == engine.DIRT_TRACK_TYPE)
+    if dirt > engine.MAX_DIRT_TRACKS:
+        return None, DIRT_TRACK_LIMIT_ERROR
+
+    # All-Star week (checked against the new schedule's length).
+    new_allstar = None
+    if allstar_before_race is not None and int(allstar_before_race) != engine.ALLSTAR_BEFORE_RACE_INDEX:
+        try:
+            new_allstar = int(allstar_before_race)
+        except (TypeError, ValueError):
+            return None, "The All-Star week must be a race number."
+        if _allstar_week_locked():
+            return None, "This season's All-Star Race has already run (or its week has passed), so it can't move until next season."
+        last = min(engine.REGULAR_SEASON_RACES, len(weeks))
+        if not (2 <= new_allstar <= max(2, last)):
+            return None, f"The All-Star Race must come after Race 1 and before Race {max(2, last)} at the latest (the regular season)."
+        if new_allstar - 1 < engine.current_race:
+            return None, "The All-Star Race can't move to a week that has already been run."
+
+    old_by_name = {race.get("race_name"): race for race in old}
+    new_schedule = []
+    for i, week in enumerate(weeks):
+        name = str(week.get("race_name")).strip()
+        if i < locked_count:
+            race = old[i]
+        else:
+            source = old_by_name.get(name) or catalog[name]
+            race = engine.copy_race(source)
+            template = catalog[name]
+            for series in engine.LOWER_SERIES_KEYS:
+                if week.get(series) and not (series == "arca" and engine.is_street_course(race)):
+                    entry = race.get(series) if isinstance(race.get(series), dict) else template.get(series)
+                    if not (isinstance(entry, dict) and entry.get("race_name")):
+                        bare = {k: v for k, v in race.items() if k not in engine.LOWER_SERIES_KEYS}
+                        entry = engine.lower_series_race_info(bare, series)
+                    race[series] = dict(entry)
+                else:
+                    race[series] = None
+        for key in engine.RACE_FLAG_KEYS + engine.WEEK_FLAG_KEYS:
+            if key in week:
+                race[key] = bool(week[key])
+            elif key in engine.WEEK_FLAG_KEYS and i >= locked_count:
+                race.pop(key, None)
+        if "crown_jewel" in week:
+            if week["crown_jewel"] and name not in engine.crown_jewel_race_names:
+                engine.crown_jewel_race_names.append(name)
+            elif not week["crown_jewel"] and name in engine.crown_jewel_race_names:
+                engine.crown_jewel_race_names.remove(name)
+        new_schedule.append(race)
+
+    dropped = [race for race in old if race.get("race_name") not in seen]
+    engine.schedule[:] = new_schedule
+    engine.ensure_schedule_week_flags()
+    if new_allstar is not None:
+        engine.ALLSTAR_BEFORE_RACE_INDEX = new_allstar
+    if not _allstar_week_locked():
+        engine.clamp_allstar_week()
+    for race in dropped:
+        engine.return_race_to_pool(race)
+    # Week-indexed result lists follow the new length (weeks after this
+    # one haven't been run, so they're empty).
+    for attr in ("race_history", "national_series_results_history", "truck_series_results_history", "arca_series_results_history"):
+        history = getattr(engine, attr)
+        kept = list(history[:locked_count])
+        kept += [None] * (len(new_schedule) - len(kept))
+        history[:] = kept[:len(new_schedule)]
+    return api_editor_get_schedule(), None
+
+
+def _track_catalog_rows():
+    street = _street_track_names()
+    schedule_weeks = {}
+    for i, race in enumerate(engine.schedule):
+        schedule_weeks.setdefault(race.get("race_name"), []).append(i + 1)
+    tracks = {}
+    for name, race in _race_catalog().items():
+        track = tracks.setdefault(race.get("name"), {
+            "name": race.get("name"),
+            "type": race.get("type"),
+            "track_length": race.get("track_length"),
+            "street": race.get("name") in street,
+            "races": [],
+            # Ovals: whether there's an infield road course (the EV Series
+            # races it on that track's Cup weekends) and its length.
+            "road_course": engine.get_track_road_course(race.get("name")) if race.get("type") != "road_course" else None,
+            # The EV Series' race name here (road courses; ovals keep theirs
+            # in road_course) and the Junior Series' (short tracks).
+            "ev_race_name": ((engine.ev_series_track(race) or {}).get("ev") or {}).get("race_name")
+                if race.get("type") == "road_course" else None,
+            "junior_race_name": ((engine.junior_series_track(race) or {}).get("junior") or {}).get("race_name")
+                if race.get("type") == "short_track" else None,
+        })
+        row = {
+            "race_name": name,
+            "laps": race.get("laps"),
+            "crown_jewel": engine.is_crown_jewel_race(name),
+            "on_schedule": schedule_weeks.get(name, []),
+            "has_run": any(w - 1 <= engine.current_race for w in schedule_weeks.get(name, [])),
+        }
+        for series in engine.LOWER_SERIES_KEYS:
+            if series == "arca" and track["street"]:
+                row[series] = None
+                continue
+            info = race.get(series) if isinstance(race.get(series), dict) else engine.lower_series_race_info(
+                {k: v for k, v in race.items() if k not in engine.LOWER_SERIES_KEYS}, series)
+            row[series] = {"race_name": info.get("race_name"), "laps": info.get("laps")} if info else None
+        track["races"].append(row)
+    for track in tracks.values():
+        track["races"].sort(key=lambda r: r["race_name"])
+        track["on_schedule"] = sorted(w for r in track["races"] for w in r["on_schedule"])
+    return sorted(tracks.values(), key=lambda t: (t["name"] or "").lower())
+
+
+def api_editor_get_track_catalog():
+    """The Tracks tab: every track in the game with its races."""
+    return {"tracks": _track_catalog_rows(), "types": sorted(TRACK_TYPES)}
+
+
+def _all_race_copies(predicate):
+    for pool in (engine.schedule, engine.potential_races, engine.street_courses):
+        for race in pool:
+            if predicate(race):
+                yield race
+
+
+def api_editor_update_track_info(track_name, updates):
+    """Track-wide info: name, type, length, and whether it's a street course
+    (street courses rotate through the schedule's street-race slot instead
+    of the reserve pool). Applies to every copy of every race there."""
+    copies = list(_all_race_copies(lambda r: r.get("name") == track_name))
+    if not copies:
+        return None, f"Track '{track_name}' not found."
+    new_name = " ".join(str(updates.get("name", track_name) or "").split()) or track_name
+    if new_name != track_name and any(True for _ in _all_race_copies(lambda r: r.get("name") == new_name)):
+        return None, f"There's already a track named '{new_name}'."
+    track_type = str(updates.get("type", copies[0].get("type")))
+    if track_type not in TRACK_TYPES:
+        return None, f"Track type must be one of: {', '.join(sorted(TRACK_TYPES))}."
+    street = updates.get("street")
+    if street and track_type != "road_course":
+        return None, "Only road courses can be street courses."
+    if track_type == engine.DIRT_TRACK_TYPE:
+        dirt = sum(1 for r in engine.schedule if r.get("type") == engine.DIRT_TRACK_TYPE or r.get("name") == track_name)
+        if dirt > engine.MAX_DIRT_TRACKS:
+            return None, DIRT_TRACK_LIMIT_ERROR
+    length = copies[0].get("track_length")
+    if "track_length" in updates:
+        try:
+            length = float(updates["track_length"])
+        except (TypeError, ValueError):
+            return None, "Track length must be a number."
+        if not (0.1 <= length <= 5):
+            return None, "Track length must be between 0.1 and 5 miles."
+    if track_type == "superspeedway" and engine.schedule and engine.schedule[-1].get("name") == track_name \
+            and len(engine.schedule) - 1 > engine.current_race:
+        return None, f"{track_name} hosts the season finale, and a superspeedway can't be the last race of the season."
+    rc_updates = {}
+    if "has_road_course" in updates:
+        rc_updates["has_road_course"] = bool(updates["has_road_course"])
+    if "road_course_length" in updates:
+        try:
+            rc_length = float(updates["road_course_length"])
+        except (TypeError, ValueError):
+            return None, "Road course length must be a number."
+        if not (0.5 <= rc_length <= 5):
+            return None, "Road course length must be between 0.5 and 5 miles."
+        rc_updates["road_course_length"] = rc_length
+    if "ev_race_name" in updates:
+        ev_name = " ".join(str(updates.get("ev_race_name") or "").split())
+        if not ev_name:
+            return None, "The EV Series race needs a name."
+        rc_updates["ev_race_name"] = ev_name
+    if "junior_race_name" in updates:
+        junior_name = " ".join(str(updates.get("junior_race_name") or "").split())
+        if not junior_name:
+            return None, "The Junior Series race needs a name."
+        if track_type != "short_track":
+            return None, "Only short tracks have a Junior Series race."
+        rc_updates["junior_race_name"] = junior_name
+    if track_type == "road_course" and ({"has_road_course", "road_course_length"} & set(rc_updates)):
+        return None, "Only ovals can have an infield road course."
+    if rc_updates.get("has_road_course") and not (rc_updates.get("road_course_length")
+                                                 or engine.get_track_road_course(track_name).get("road_course_length")):
+        return None, "Give the road course a length."
+    for race in copies:
+        race["name"], race["type"], race["track_length"] = new_name, track_type, length
+    if new_name != track_name and track_name in engine.track_road_courses:
+        engine.track_road_courses[new_name] = engine.track_road_courses.pop(track_name)
+    if new_name != track_name and track_name in engine.OVAL_ROAD_COURSES and new_name not in engine.track_road_courses:
+        # A renamed oval keeps its road course.
+        length0, ev0 = engine.OVAL_ROAD_COURSES[track_name]
+        engine.track_road_courses[new_name] = {"has_road_course": True, "road_course_length": length0, "ev_race_name": ev0}
+    if rc_updates:
+        engine.track_road_courses.setdefault(new_name, {}).update(rc_updates)
+    if street is not None:
+        is_street = new_name in _street_track_names()
+        if street and not is_street:
+            for race in [r for r in engine.potential_races if r.get("name") == new_name]:
+                engine.potential_races.remove(race)
+                engine.street_courses.append(race)
+            # ARCA never races on street courses (this week's race, if it
+            # has started, keeps what it had).
+            for i, race in enumerate(engine.schedule):
+                if race.get("name") == new_name and i > engine.current_race:
+                    race["arca"] = None
+            for race in engine.street_courses:
+                if race.get("name") == new_name:
+                    race["arca"] = None
+        elif not street and is_street:
+            for race in [r for r in engine.street_courses if r.get("name") == new_name]:
+                engine.street_courses.remove(race)
+                engine.potential_races.append(race)
+    return api_editor_get_track_catalog(), None
+
+
+def _clean_lower_entry(raw, series_label):
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict):
+        return None, f"{series_label} race must be an object."
+    name = " ".join(str(raw.get("race_name") or "").split())
+    if not name:
+        return None, f"{series_label} race needs a name."
+    try:
+        laps = int(raw.get("laps"))
+    except (TypeError, ValueError):
+        return None, f"{series_label} laps must be a number."
+    if not (1 <= laps <= 1000):
+        return None, f"{series_label} laps must be between 1 and 1000."
+    return {"race_name": name, "laps": laps}, None
+
+
+def api_editor_update_race_info(race_name, updates):
+    """One race at a track: its name, Cup laps, and the National/Truck races
+    run on its weekend. Applies to the schedule copy too (a week where a
+    series is off stays off)."""
+    copies = list(_all_race_copies(lambda r: r.get("race_name") == race_name))
+    if not copies:
+        return None, f"Race '{race_name}' not found."
+    new_name = " ".join(str(updates.get("race_name", race_name) or "").split()) or race_name
+    if new_name != race_name and any(True for _ in _all_race_copies(lambda r: r.get("race_name") == new_name)):
+        return None, f"There's already a race named '{new_name}'."
+    laps = copies[0].get("laps")
+    if "laps" in updates:
+        try:
+            laps = int(updates["laps"])
+        except (TypeError, ValueError):
+            return None, "Laps must be a number."
+        if not (1 <= laps <= 1000):
+            return None, "Laps must be between 1 and 1000."
+    lower = {}
+    for series, label in (("national", "National Series"), ("truck", "Truck Series"), ("arca", "ARCA Series")):
+        if series in updates:
+            entry, err = _clean_lower_entry(updates[series], label)
+            if err:
+                return None, err
+            if entry is None:
+                return None, f"{label} race needs a name and laps."
+            lower[series] = entry
+    for race in copies:
+        race["race_name"], race["laps"] = new_name, laps
+        for series, entry in lower.items():
+            if any(race is week for week in engine.schedule) and not race.get(series):
+                continue  # that series is off that week
+            if series == "arca" and engine.is_street_course(race):
+                race[series] = None  # ARCA never races on street courses
+                continue
+            race[series] = dict(entry)
+    if new_name != race_name and engine.is_crown_jewel_race(race_name):
+        engine.crown_jewel_race_names[:] = [new_name if n == race_name else n for n in engine.crown_jewel_race_names]
+    return api_editor_get_track_catalog(), None
+
+
+def api_editor_add_catalog_race(track_name, race):
+    """Add a race to a track (or a brand-new track, with track_type/
+    track_length/street). It joins the reserve pool -- or the street-course
+    rotation for a street course -- and the Schedule tab can then put it on
+    any week."""
+    race_name = " ".join(str((race or {}).get("race_name") or "").split())
+    track_name = " ".join(str(track_name or "").split())
+    if not track_name or not race_name:
+        return None, "Track name and race name are required."
+    if any(True for _ in _all_race_copies(lambda r: r.get("race_name") == race_name)):
+        return None, f"There's already a race named '{race_name}'."
+    try:
+        laps = int(race.get("laps", 200))
+    except (TypeError, ValueError):
+        return None, "Laps must be a number."
+    if not (1 <= laps <= 1000):
+        return None, "Laps must be between 1 and 1000."
+    existing = next(_all_race_copies(lambda r: r.get("name") == track_name), None)
+    if existing:
+        track_type, length = existing.get("type"), existing.get("track_length")
+        street = track_name in _street_track_names()
+    else:
+        track_type = str(race.get("type") or "")
+        if track_type not in TRACK_TYPES:
+            return None, f"Track type must be one of: {', '.join(sorted(TRACK_TYPES))}."
+        try:
+            length = float(race.get("track_length", 1.5))
+        except (TypeError, ValueError):
+            return None, "Track length must be a number."
+        if not (0.1 <= length <= 5):
+            return None, "Track length must be between 0.1 and 5 miles."
+        street = bool(race.get("street"))
+        if street and track_type != "road_course":
+            return None, "Only road courses can be street courses."
+    new_race = {"name": track_name, "type": track_type, "track_length": length, "laps": laps, "race_name": race_name}
+    for series, label in (("national", "National Series"), ("truck", "Truck Series"), ("arca", "ARCA Series")):
+        entry, err = _clean_lower_entry(race.get(series), label)
+        if err:
+            return None, err
+        new_race[series] = entry or engine.lower_series_race_info(dict(new_race, **{series: None}), series)
+    if street:
+        new_race["arca"] = None  # ARCA never races on street courses
+    (engine.street_courses if street else engine.potential_races).append(new_race)
+    return api_editor_get_track_catalog(), None
+
+
+def api_editor_delete_catalog_race(race_name):
+    """Remove a race from the game (not while it's on this season's
+    schedule -- take it off in the Schedule tab first)."""
+    if any(r.get("race_name") == race_name for r in engine.schedule):
+        return None, f"'{race_name}' is on this season's schedule. Take it off in the Schedule tab first."
+    found = False
+    for pool in (engine.potential_races, engine.street_courses):
+        for race in [r for r in pool if r.get("race_name") == race_name]:
+            pool.remove(race)
+            found = True
+    if not found:
+        return None, f"Race '{race_name}' not found."
+    if race_name in engine.crown_jewel_race_names:
+        engine.crown_jewel_race_names.remove(race_name)
+    return api_editor_get_track_catalog(), None
+
+
+def api_editor_get_free_agents():
+    return sorted(engine.free_agents)
+
+
+# ---------------------------------------------------------------------------
+# Throwback Lab (Editor): app-wide custom throwback schemes. main.py stores
+# them (db app setting); these helpers only validate and shape them.
+# ---------------------------------------------------------------------------
+
+THROWBACK_EXPORT_TYPE = "nmanager-throwbacks"
+_HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def clean_throwback(raw):
+    """Validated copy of one throwback scheme ({number, year, driver,
+    colors: {bg, border, text}}), or (None, error message)."""
+    if not isinstance(raw, dict):
+        return None, "Each throwback must be an object."
+    number = str(raw.get("number", "")).strip().lstrip("#")
+    if not number.isdigit() or len(number) > 3:
+        return None, "Car number must be 1-3 digits (e.g. 3, 07, 00)."
+    try:
+        year = int(raw.get("year"))
+    except (TypeError, ValueError):
+        return None, "Year must be a number."
+    if not (1900 <= year <= 2999):
+        return None, "Year must be between 1900 and 2999."
+    driver = str(raw.get("driver", "")).strip()
+    if not driver or len(driver) > 60:
+        return None, "Driver name is required (60 characters max)."
+    colors = raw.get("colors") or {}
+    clean_colors = {}
+    for key in ("bg", "border", "text"):
+        value = str(colors.get(key, "")).strip()
+        if not _HEX_COLOR.match(value):
+            return None, f"Colors must be hex codes like #1a3fa0 (bad '{key}')."
+        clean_colors[key] = value.lower()
+    return {"number": number, "year": year, "driver": driver, "colors": clean_colors}, None
+
+
+def _throwback_identity(item):
+    return (item["number"], item["year"], item["driver"].lower(), tuple(item["colors"][k] for k in ("bg", "border", "text")))
+
+
+def merge_imported_throwbacks(existing, payload):
+    """Add a file's throwbacks to the existing list, skipping exact
+    duplicates and invalid entries. Returns (new list, added, skipped, error)."""
+    items = payload.get("throwbacks") if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        return existing, 0, 0, "That file doesn't look like a throwback export."
+    seen = {_throwback_identity(t) for t in existing}
+    merged, added, skipped = list(existing), 0, 0
+    for raw in items:
+        item, error = clean_throwback(raw)
+        if error or _throwback_identity(item) in seen:
+            skipped += 1
+            continue
+        item["id"] = uuid.uuid4().hex
+        merged.append(item)
+        seen.add(_throwback_identity(item))
+        added += 1
+    return merged, added, skipped, None
+
+
+def sort_throwbacks(items):
+    return sorted(items, key=lambda t: (engine.sort_car_number_value(t.get("number")), t.get("year") or 0, t.get("driver") or ""))
+
+
+def api_league_throwback_schemes():
+    """The schemes this league has built up on its own (each car number's
+    past looks, recorded as colors change), with the most recent season and
+    driver that ran each one -- shown read-only in the Throwback Lab."""
+    honorees = _build_throwback_honoree_index()
+    rows = []
+    for number, schemes in engine.number_color_history.items():
+        for colors in schemes:
+            info = honorees.get(_throwback_key(number, colors)) or {}
+            rows.append({"number": number, "colors": dict(colors), "year": info.get("year"), "driver": info.get("driver")})
+    return sort_throwbacks(rows)
+
+
+# ---------------------------------------------------------------------------
+# Track History (History tab) + Race Winners search by driver / NNS / NTS
+# ---------------------------------------------------------------------------
+
+# Cup Series wins at each track before this league began (real-world totals
+# as of 2026). "leaders" were the record holders; "others" are active drivers
+# who weren't -- not shown on Track History, but counted, so an active driver
+# takes the record once his in-game wins push him past it. Tracks not listed
+# had no wins leader yet.
+SEED_TRACK_WINS = {
+    "Atlanta": {"leaders": (["Dale Earnhardt"], 9), "others": (["Ryan Blaney", "William Byron", "Chase Elliott"], 2)},
+    "Bowman Gray": {"leaders": (["Rex White"], 6)},
+    "Bristol": {"leaders": (["Darrell Waltrip"], 12), "others": (["Denny Hamlin"], 4)},
+    "Bristol Dirt": {"leaders": (["Joey Logano", "Kyle Busch", "Christopher Bell"], 1)},
+    "Charlotte": {"leaders": (["Jimmie Johnson"], 8), "others": (["Brad Keselowski"], 2)},
+    "Charlotte ROVAL": {"leaders": (["Chase Elliott", "Kyle Larson"], 2)},
+    "Chicago": {"leaders": (["Shane van Gisbergen"], 2), "others": (["Alex Bowman"], 1)},
+    "Chicagoland": {"leaders": (["Tony Stewart"], 3), "others": (["Brad Keselowski"], 2)},
+    "CoTA": {"leaders": (["Tyler Reddick"], 2), "others": (["Chase Elliott", "Ross Chastain", "William Byron", "Christopher Bell"], 1)},
+    "Darlington": {"leaders": (["David Pearson"], 10), "others": (["Denny Hamlin"], 5)},
+    "Daytona": {"leaders": (["Richard Petty"], 10), "others": (["Denny Hamlin", "William Byron"], 3)},
+    "Daytona RC": {"leaders": (["Chase Elliott", "Christopher Bell"], 1)},
+    "Dover": {"leaders": (["Jimmie Johnson"], 11)},
+    "Five Flags": {"leaders": (["Herb Thomas"], 1)},
+    "Gateway": {"leaders": (["Kyle Busch", "Austin Cindric", "Joey Logano", "Denny Hamlin"], 1)},
+    "Homestead-Miami": {"leaders": (["Greg Biffle", "Denny Hamlin", "Tony Stewart"], 3), "others": (["Kyle Larson"], 2)},
+    "Indianapolis": {"leaders": (["Jeff Gordon"], 5), "others": (["Corey Heim", "Brad Keselowski", "Bubba Wallace", "Kyle Larson"], 1)},
+    "Iowa": {"leaders": (["Ryan Blaney", "William Byron", "Ty Gibbs"], 1)},
+    "Kansas": {"leaders": (["Denny Hamlin", "Kyle Larson"], 4)},
+    "Kentucky": {"leaders": (["Brad Keselowski"], 3)},
+    "Las Vegas": {"leaders": (["Jimmie Johnson", "Joey Logano"], 4), "others": (["Denny Hamlin", "Kyle Larson", "Brad Keselowski"], 3)},
+    "Martinsville": {"leaders": (["Richard Petty"], 15), "others": (["Denny Hamlin"], 6)},
+    "Mexico City": {"leaders": (["Shane van Gisbergen"], 1)},
+    "Michigan": {"leaders": (["David Pearson"], 9), "others": (["Denny Hamlin"], 4)},
+    "Nashville": {"leaders": (["Ryan Blaney", "Ross Chastain", "Chase Elliott", "Kyle Larson", "Joey Logano", "Denny Hamlin"], 1)},
+    "Nashville Fairgrounds": {"leaders": (["Richard Petty"], 9)},
+    "New Hampshire": {"leaders": (["Jeff Burton", "Kevin Harvick"], 4), "others": (["Denny Hamlin"], 3)},
+    "North Wilkesboro": {"leaders": (["Richard Petty"], 15), "others": (["Joey Logano"], 1)},
+    "Phoenix": {"leaders": (["Kevin Harvick"], 9), "others": (["Joey Logano"], 4)},
+    "Pocono": {"leaders": (["Denny Hamlin"], 8)},
+    "Richmond": {"leaders": (["Richard Petty"], 13), "others": (["Denny Hamlin"], 5)},
+    "Road America": {"leaders": (["Tim Flock", "Chase Elliott", "Tyler Reddick"], 1)},
+    "Rockingham": {"leaders": (["Richard Petty"], 11)},
+    "San Diego": {"leaders": (["Corey Heim"], 1)},
+    "Sonoma": {"leaders": (["Jeff Gordon"], 5), "others": (["Kyle Larson", "Shane van Gisbergen"], 2)},
+    "South Boston": {"leaders": (["Richard Petty"], 5)},
+    "Talladega": {"leaders": (["Dale Earnhardt"], 10), "others": (["Brad Keselowski"], 6)},
+    "Texas": {"leaders": (["Jimmie Johnson"], 7), "others": (["Denny Hamlin"], 3)},
+    "Watkins Glen": {"leaders": (["Tony Stewart"], 5), "others": (["Chase Elliott", "Kyle Larson", "Shane van Gisbergen"], 2)},
+}
+
+# The rest of the real 2026 season (the table above runs through Iowa in
+# August): wins that change a track's leaders, for leagues that open in 2027.
+SEED_TRACK_WINS_LATE_2026 = {
+    "Gateway": {"leaders": (["Kyle Busch", "Austin Cindric", "Joey Logano", "Denny Hamlin", "Kyle Larson"], 1)},
+    "Kansas": {"leaders": (["Kyle Larson"], 5), "others": (["Denny Hamlin"], 4)},
+}
+
+
+def get_seed_track_wins(track_name):
+    if engine.uses_real_2026_season() and track_name in SEED_TRACK_WINS_LATE_2026:
+        return SEED_TRACK_WINS_LATE_2026[track_name]
+    return SEED_TRACK_WINS.get(track_name) or {}
+
+
+LOWER_SERIES_SEARCH_PREFIXES = {"nns": "national", "nts": "truck", "arca": "arca", "ev": "ev", "jr": "junior", "junior": "junior"}
+LOWER_SERIES_SEARCH_PATTERN = r"^(nns|nts|arca|ev|jr|junior)\b\s*(.*)$"
+
+
+def _seed_track_wins(track_name):
+    seed = get_seed_track_wins(track_name)
+    wins = {}
+    for key in ("leaders", "others"):
+        if key in seed:
+            names, count = seed[key]
+            for name in names:
+                wins[name] = wins.get(name, 0) + count
+    return wins
+
+
+def _lower_series_win_stream(series_key):
+    """Every National ("national") or Truck ("truck") Series race win, oldest
+    first: {year, week, race_index, track, driver, number, number_colors}.
+    The permanent win record plus this season's results (for a save from
+    before that record existed)."""
+    found = {}
+    for year, wins in engine.lower_series_win_history.items():
+        for win in wins:
+            if win.get("series") == series_key:
+                found[(int(year), win["race_index"])] = {
+                    "track": win.get("track"), "driver": win.get("driver"),
+                    "number": win.get("number"), "number_colors": win.get("number_colors"),
+                    "race_name": win.get("race_name") if " Series @ " not in str(win.get("race_name") or "") else None,
+                }
+    history = engine.lower_series_results_history_list(series_key)
+    for race_index, result in enumerate(history):
+        if result and result.get("results"):
+            top = result["results"][0]
+            found.setdefault((result.get("year", engine.current_year), race_index), {
+                "track": result.get("track"), "driver": top.get("driver"),
+                "number": top.get("number"), "number_colors": top.get("number_colors"),
+                "race_name": result.get("race_name"),
+            })
+    label = engine.LOWER_SERIES_LABELS.get(series_key, "Truck Series")
+    rows = []
+    for (year, race_index), info in sorted(found.items()):
+        saved = lower_series_saved_race(series_key, year, race_index)
+        rows.append({"year": year, "week": race_index + 1, "race_index": race_index, "series": label,
+                     "series_key": series_key, **info,
+                     "race_name": info.get("race_name") or (saved or {}).get("race_name"),
+                     # Clickable when the race's results were kept.
+                     "has_result": bool(saved and saved.get("results"))})
+    return rows
+
+
+def _cup_winner_row(item):
+    race = item.get("race", {})
+    year = item.get("year")
+    race_index = (item.get("race_number") or 1) - 1
+    _attach_saved_race_colors(race, year, race_index)
+    return {
+        "year": year,
+        "race_number": item.get("race_number"),
+        "race_name": race.get("race_name", race.get("track", "Unknown")),
+        "track": race.get("track"),
+        "winner": engine.format_saved_winner(race),
+        "winner_name": race.get("winner"),
+        "winner_number": race.get("winner_number"),
+        "winner_number_colors": race.get("winner_number_colors"),
+        "pole": race.get("pole", "N/A"),
+        "pole_number": race.get("pole_number"),
+        "pole_number_colors": race.get("pole_number_colors"),
+    }
+
+
+def api_race_winner_lookup_by_driver(query: str):
+    """Cup races won by any driver whose name contains the query."""
+    q = query.strip().lower()
+    if len(q) < 3:
+        return []
+    return [
+        _cup_winner_row(item) for item in engine.get_completed_race_stream()
+        if q in str((item.get("race") or {}).get("winner") or "").lower()
+    ]
+
+
+def _winner_term_matches(term, year, texts):
+    """One Race Winners search term: a year (exact) or text found in any of
+    the race's track / race name / winner."""
+    if term.isdigit():
+        return int(term) == int(year or 0)
+    return any(term in str(t or "").lower() for t in texts)
+
+
+def _cup_winner_team(race):
+    """The team of a saved Cup race's winning car."""
+    for row in race.get("results") or []:
+        if row.get("position") == 1:
+            return row.get("team")
+    rows = race.get("results") or []
+    return rows[0].get("team") if rows else None
+
+
+def _team_names_matching(term):
+    """Every name (current and former) of any team whose name contains the
+    search term, so a renamed team's wins under its old name count too."""
+    names = set()
+    for team_data in engine.teams:
+        all_names = [team_data.get("name")] + list(team_data.get("former_names") or [])
+        if any(term in str(n or "").lower() for n in all_names):
+            names.update(n for n in all_names if n)
+    for name in (engine.team_history or {}).keys():
+        if term in str(name).lower():
+            names.add(name)
+    for item in engine.get_completed_race_stream():
+        team = _cup_winner_team(item.get("race") or {})
+        if team and term in team.lower():
+            names.add(team)
+    return names
+
+
+def api_race_winner_multi_search(query: str):
+    """Race Winners search with several comma-separated terms, all of which
+    must match ("Corey Heim, Daytona", "Denny Hamlin, 2026",
+    "Hendrick Motorsports, Martinsville"). Text terms match the track, race
+    name, winner, or the winning team (Cup only -- National/Truck wins
+    don't record a team). A leading
+    NNS / NTS searches the National / Truck Series instead of the Cup
+    Series ("NTS Justin Haley, Daytona")."""
+    import re
+    q = (query or "").strip()
+    series_key = None
+    m = re.match(LOWER_SERIES_SEARCH_PATTERN, q, re.I)
+    if m:
+        series_key = LOWER_SERIES_SEARCH_PREFIXES[m.group(1).lower()]
+        q = m.group(2)
+    terms = [t.strip().lower() for t in q.split(",") if t.strip()]
+    team_aliases = {t: _team_names_matching(t) for t in terms if not t.isdigit()}
+    if series_key:
+        rows = [
+            r for r in _lower_series_win_stream(series_key)
+            if all(_winner_term_matches(t, r["year"], (r.get("track"), r.get("driver"))) for t in terms)
+        ]
+        return {"series": series_key, "rows": rows}
+    rows = []
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        winner_team = _cup_winner_team(race)
+        texts = (race.get("track"), race.get("race_name"), race.get("winner"))
+        if all(
+            _winner_term_matches(t, item.get("year"), texts)
+            or (winner_team and winner_team in team_aliases.get(t, ()))
+            for t in terms
+        ):
+            rows.append(_cup_winner_row(item))
+    return {"series": "cup", "rows": rows}
+
+
+def api_race_winner_lookup_lower(series_key: str, query: str):
+    """National/Truck Series race winners for a Race Winners search after an
+    NNS/NTS prefix: a year, or text matching the track or the winner."""
+    q = query.strip().lower()
+    rows = _lower_series_win_stream(series_key)
+    if not q:
+        return rows
+    if q.isdigit():
+        return [r for r in rows if r["year"] == int(q)]
+    return [r for r in rows if q in str(r.get("track") or "").lower() or (len(q) >= 3 and q in str(r.get("driver") or "").lower())]
+
+
+def _all_track_names():
+    names = {}
+    for pool in (engine.schedule, engine.potential_races, engine.street_courses):
+        for race in pool:
+            if race.get("name"):
+                names.setdefault(race["name"], race.get("type"))
+    for item in engine.get_completed_race_stream():
+        name = (item.get("race") or {}).get("track")
+        if name:
+            names.setdefault(name, (item.get("race") or {}).get("type"))
+    return names
+
+
+def _cup_track_win_counts():
+    counts = {}
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        if race.get("winner") and race.get("track"):
+            per = counts.setdefault(race["track"], {})
+            per[race["winner"]] = per.get(race["winner"], 0) + 1
+    return counts
+
+
+def _track_wins_leaders(track_name, in_game_counts):
+    totals = _seed_track_wins(track_name)
+    for driver, wins in (in_game_counts.get(track_name) or {}).items():
+        totals[driver] = totals.get(driver, 0) + wins
+    if not totals:
+        return [], 0
+    best = max(totals.values())
+    return sorted(d for d, w in totals.items() if w == best), best
+
+
+def _street_track_names():
+    """Tracks any of whose races is a street race (the street-course pool,
+    or e.g. the 2026 schedule's San Diego Street Race)."""
+    races = [r for pool in (engine.schedule, engine.potential_races, engine.street_courses) for r in pool]
+    races += [(item.get("race") or {}) for item in engine.get_completed_race_stream()]
+    return {r.get("name") or r.get("track") for r in races if engine.is_street_course({"name": r.get("name") or r.get("track"), "race_name": r.get("race_name", "")})}
+
+
+def api_track_history():
+    """History -> Track History: every track in the game and its Cup Series
+    wins leader(s) (pre-league totals plus in-game wins)."""
+    counts = _cup_track_win_counts()
+    street = _street_track_names()
+    rows = []
+    for name, track_type in sorted(_all_track_names().items(), key=lambda kv: kv[0].lower()):
+        leaders, wins = _track_wins_leaders(name, counts)
+        rows.append({
+            "track": name,
+            "type": track_type,
+            # Track History's sections: street courses are road courses in
+            # the game, but get their own section.
+            "category": "street_race" if name in street else track_type,
+            "leaders": leaders,
+            "wins": wins,
+            "cup_races": sum((counts.get(name) or {}).values()),
+            "on_schedule": any(r.get("name") == name for r in engine.schedule),
+        })
+    return rows
+
+
+def api_track_history_detail(track_name: str):
+    """One track's race winners in all three series (exact track name)."""
+    counts = _cup_track_win_counts()
+    leaders, wins = _track_wins_leaders(track_name, counts)
+    cup = [_cup_winner_row(item) for item in engine.get_completed_race_stream()
+           if (item.get("race") or {}).get("track") == track_name]
+    lower = {key: [r for r in _lower_series_win_stream(key) if r.get("track") == track_name] for key in engine.ALL_LOWER_SERIES_KEYS}
+    return {
+        "track": track_name,
+        "type": _all_track_names().get(track_name),
+        "leaders": leaders,
+        "wins": wins,
+        "cup": cup,
+        "national": lower["national"],
+        "truck": lower["truck"],
+        "arca": lower["arca"],
+        "ev": lower["ev"],
+        "junior": lower["junior"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# NASCAR Classics (History): races worth watching again, opened straight to
+# their full results with the Race Events playing.
+# ---------------------------------------------------------------------------
+
+CLASSICS_SECTION_SIZE = 8      # races shown per section
+CLASSICS_POOL_SIZE = 30        # the best races a ranked section picks from
+CLASSICS_PREVIOUSLY_AT = 12    # most recent races at the upcoming track
+_LEAD_CHANGE_EVENT_RE = re.compile(r"(passes .+ for the lead|takes the lead|to take the lead|inherits the lead)", re.I)
+
+
+def _events_lead_changes(events):
+    """Lead changes counted from a race's events (races saved before the
+    count was kept with them)."""
+    return sum(1 for ev in events or [] if ev.get("lap") and _LEAD_CHANGE_EVENT_RE.search(str(ev.get("text") or "")))
+
+
+def _events_last_lap_pass(events, race_laps):
+    """Whether the lead changed on the final lap, from the events."""
+    final = int(race_laps or 0)
+    return bool(final) and any(
+        ev.get("lap") == final and _LEAD_CHANGE_EVENT_RE.search(str(ev.get("text") or ""))
+        and "restart" not in str(ev.get("tag") or "").lower()
+        for ev in events or [])
+
+
+def _classic_cup_races():
+    """Every saved Cup race that has Race Events: (year, race_index, race)."""
+    out = []
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        if race.get("race_events"):
+            out.append((item["year"], (item.get("race_number") or 1) - 1, race))
+    return out
+
+
+def _classic_lower_races():
+    """Every kept National/Truck/ARCA/EV/Junior race with Race Events:
+    (series, year, race_index, result). Finished seasons come from the race
+    archive, this season from its results."""
+    out = []
+    seasons = dict(engine.lower_series_race_archive or {})
+    seasons[engine.current_year] = {key: engine.lower_series_results_history_list(key) for key in engine.ALL_LOWER_SERIES_KEYS}
+    for year in sorted(seasons):
+        for series in engine.ALL_LOWER_SERIES_KEYS:
+            for idx, result in enumerate((seasons[year] or {}).get(series) or []):
+                if result and result.get("race_events"):
+                    out.append((series, year, idx, result))
+    return out
+
+
+def _classic_item(series, year, race_index, race_name, detail=None, winner=None):
+    return {"kind": "cup" if series == "cup" else "lower", "series": series, "year": year,
+            "race_index": race_index, "race_name": race_name or "Race", "label": f"{year} {race_name or 'Race'}",
+            "detail": detail, "winner": winner}
+
+
+def _cup_item(year, idx, race, detail=None):
+    return _classic_item("cup", year, idx, race.get("race_name") or race.get("track"), detail, race.get("winner"))
+
+
+def _lower_item(series, year, idx, result, detail=None):
+    top = (result.get("results") or [{}])[0]
+    return _classic_item(series, year, idx, result.get("race_name") or result.get("track"), detail, top.get("driver"))
+
+
+def _lower_lead_changes(result):
+    if result.get("lead_changes") is not None:
+        return result["lead_changes"]
+    return _events_lead_changes(result.get("race_events"))
+
+
+def _pick(pool, rng, count=CLASSICS_SECTION_SIZE):
+    """A random handful of the pool (all of it when it's small), keeping the
+    pool's order."""
+    if len(pool) <= count:
+        return list(pool)
+    chosen = sorted(rng.sample(range(len(pool)), count))
+    return [pool[i] for i in chosen]
+
+
+def _classic_championships(lower_races):
+    """Season finales of finished seasons, closest title fights first:
+    (margin, item)."""
+    out = []
+    for year, races in (engine.race_winner_history or {}).items():
+        finale = races[-1] if races else None
+        if year >= engine.current_year or not finale or not finale.get("race_events"):
+            continue
+        entries = sorted(engine.standings_history.get(year) or [], key=lambda e: e.get("position") or 999)
+        if len(entries) >= 2:
+            margin = (entries[0].get("points") or 0) - (entries[1].get("points") or 0)
+            out.append((margin, _cup_item(year, len(races) - 1, finale,
+                        f"{entries[0].get('driver')} wins the title by {margin} pt{'s' if margin != 1 else ''}")))
+    lower_finales = {}
+    for series, year, idx, result in lower_races:
+        if year < engine.current_year:
+            key = (series, year)
+            if idx >= lower_finales.get(key, (-1, None))[0]:
+                lower_finales[key] = (idx, result)
+    for (series, year), (idx, result) in lower_finales.items():
+        season = ((engine.lower_series_race_archive or {}).get(year) or {}).get(series) or []
+        if any(season[idx + 1:]):
+            continue
+        rows = engine.get_lower_series_standings_rows(series, year=year)
+        if series != "arca":
+            rows = [r for r in rows if r.get("full_time")]
+        if len(rows) >= 2:
+            margin = (rows[0].get("points") or 0) - (rows[1].get("points") or 0)
+            out.append((margin, _lower_item(series, year, idx, result,
+                        f"{rows[0].get('driver')} wins the title by {margin} pt{'s' if margin != 1 else ''}")))
+    out.sort(key=lambda x: (x[0], -x[1]["year"]))
+    return out
+
+
+def api_nascar_classics():
+    """The NASCAR Classics page: {"track", "sections": [{"key", "title",
+    "items"}]}. "Previously at" is the upcoming race's track, newest first;
+    every other section is a random handful of its best races, picked again
+    each time the page opens (with its own random generator, so looking
+    doesn't change the game's)."""
+    rng = random.Random()
+    cup_races = _classic_cup_races()
+    lower_races = _classic_lower_races()
+    by_cup = {(y, i): r for y, i, r in cup_races}
+
+    if 0 <= engine.current_race < len(engine.schedule):
+        upcoming = engine.schedule[engine.current_race].get("name")
+    else:
+        upcoming = engine.schedule[0].get("name") if engine.schedule else None
+    previously = [_cup_item(y, i, r, f"Won by {r.get('winner')}") for y, i, r in reversed(cup_races)
+                  if upcoming and r.get("track") == upcoming][:CLASSICS_PREVIOUSLY_AT]
+
+    photo = []
+    for finish in engine.photo_finish_database or []:
+        try:
+            key = (int(finish.get("year")), int(finish.get("race_number")) - 1)
+        except (TypeError, ValueError):
+            continue
+        race = by_cup.get(key)
+        if race and finish.get("margin") is not None:
+            photo.append((finish["margin"], _cup_item(key[0], key[1], race,
+                          f"{finish.get('winner')} by {finish['margin']:.3f}s")))
+    photo.sort(key=lambda x: x[0])
+    closest = _pick([item for _m, item in photo[:CLASSICS_POOL_SIZE]], rng)
+
+    changes = [(race.get("lead_changes") or 0, _cup_item(y, i, race, f"{race.get('lead_changes') or 0} lead changes"))
+               for y, i, race in cup_races]
+    changes += [(_lower_lead_changes(res), _lower_item(s, y, i, res, f"{_lower_lead_changes(res)} lead changes"))
+                for s, y, i, res in lower_races]
+    changes = [c for c in changes if c[0] > 0]
+    changes.sort(key=lambda x: -x[0])
+    most_changes = sorted(_pick([item for _n, item in changes[:CLASSICS_POOL_SIZE]], rng),
+                          key=lambda item: -int(str(item["detail"]).split()[0]))
+
+    championships = _classic_championships(lower_races)
+    classic_titles = sorted(_pick([item for _m, item in championships[:CLASSICS_POOL_SIZE]], rng),
+                            key=lambda item: item["year"], reverse=True)
+
+    last_lap = [_cup_item(y, i, r, r.get("last_lap_pass_note") or "Last-lap pass for the win")
+                for y, i, r in cup_races if r.get("last_lap_pass_note")]
+    last_lap += [_lower_item(s, y, i, res, "Last-lap pass for the win") for s, y, i, res in lower_races
+                 if res.get("last_lap_pass") or (res.get("last_lap_pass") is None
+                                                 and _events_last_lap_pass(res.get("race_events"), res.get("race_laps")))]
+    last_lap_pick = sorted(_pick(last_lap, rng), key=lambda item: item["year"], reverse=True)
+
+    first_wins = [_cup_item(y, i, r, f"{r.get('winner')}'s first Cup win") for y, i, r in cup_races if r.get("first_time_winner")]
+    first_pick = sorted(_pick(first_wins, rng), key=lambda item: item["year"], reverse=True)
+
+    # Races that went past the scheduled distance (any series).
+    overtime = [_cup_item(y, i, r, f"{r.get('race_laps')} laps ({r.get('scheduled_laps')} scheduled)")
+                for y, i, r in cup_races
+                if (r.get("race_laps") or 0) > (r.get("scheduled_laps") or 10 ** 6)
+                or any(ev.get("tag") == "Overtime" for ev in r.get("race_events") or [])]
+    overtime += [_lower_item(s, y, i, res, "Overtime finish") for s, y, i, res in lower_races
+                 if any(ev.get("tag") == "Overtime" for ev in res.get("race_events") or [])]
+    overtime_pick = sorted(_pick(overtime, rng), key=lambda item: item["year"], reverse=True)
+
+    # The wildest races: the most cautions (any series).
+    def cautions(events):
+        return sum(1 for ev in events or [] if ev.get("tag") == "Caution")
+    wild = [(cautions(r.get("race_events")), _cup_item(y, i, r)) for y, i, r in cup_races]
+    wild += [(cautions(res.get("race_events")), _lower_item(s, y, i, res)) for s, y, i, res in lower_races]
+    wild = [w for w in wild if w[0] >= 3]
+    wild.sort(key=lambda x: -x[0])
+    for count, item in wild:
+        item["detail"] = f"{count} cautions"
+    wild_pick = sorted(_pick([item for _c, item in wild[:CLASSICS_POOL_SIZE]], rng),
+                       key=lambda item: -int(str(item["detail"]).split()[0]))
+
+    # Cup wins from deep in the field.
+    comebacks = []
+    for y, i, r in cup_races:
+        row = next((x for x in r.get("results") or [] if x.get("position") == 1), None)
+        start = (row or {}).get("start")
+        if isinstance(start, int) and start >= 20:
+            comebacks.append((start, _cup_item(y, i, r, f"{r.get('winner')} wins from {start}{'th' if 10 <= start % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(start % 10, 'th')}")))
+    comebacks.sort(key=lambda x: -x[0])
+    comeback_pick = sorted(_pick([item for _s, item in comebacks[:CLASSICS_POOL_SIZE]], rng),
+                           key=lambda item: item["year"], reverse=True)
+
+    # The crown jewels.
+    jewels = [_cup_item(y, i, r, f"Won by {r.get('winner')}") for y, i, r in cup_races
+              if engine.is_crown_jewel_race(r.get("race_name"))]
+    jewel_pick = sorted(_pick(jewels, rng), key=lambda item: item["year"], reverse=True)
+
+    return {
+        "track": upcoming,
+        "sections": [
+            {"key": "previously", "title": f"Previously at {upcoming}" if upcoming else "Previously at", "items": previously},
+            {"key": "closest", "title": "Closest Finishes", "items": closest},
+            {"key": "lead_changes", "title": "Most Lead Changes", "items": most_changes},
+            {"key": "championships", "title": "Classic Championships", "items": classic_titles},
+            {"key": "last_lap", "title": "Last Lap Passes", "items": last_lap_pick},
+            {"key": "first_win", "title": "First Time Winners", "items": first_pick},
+            {"key": "comebacks", "title": "From the Back", "items": comeback_pick},
+            {"key": "overtime", "title": "Overtime Thrillers", "items": overtime_pick},
+            {"key": "wild", "title": "Caution Fests", "items": wild_pick},
+            {"key": "crown_jewels", "title": "Crown Jewels", "items": jewel_pick},
+        ],
+    }
+
+
+def _exhibition_watch_items(year):
+    """The exhibition races of a season that have Race Events, for the
+    Watch dropdown: [{"kind": "exhibition", "exhibition", "section",
+    "race_name"}]."""
+    def pick(history, cache):
+        result = (history or {}).get(year)
+        if not result and cache and cache.get("year") == year:
+            result = cache
+        return result or {}
+    items = []
+    clash = pick(engine.clash_result_cache_history, engine.clash_result_cache)
+    if clash.get("race_events"):
+        items.append({"exhibition": "clash", "section": 0, "race_name": "The Clash"})
+    duels = pick(engine.duel_result_cache_history, engine.duel_result_cache)
+    sections = [n for n in (1, 2) if duels.get(f"duel{n}_results") or duels.get(f"duel{n}_winner")]
+    for pos, n in enumerate(sections):
+        if duels.get(f"duel{n}_events"):
+            items.append({"exhibition": "duel", "section": pos, "race_name": f"Duel {n}"})
+    allstar = pick(engine.allstar_result_cache_history, engine.allstar_result_cache)
+    if allstar.get("allstar_results") and allstar.get("allstar_events"):
+        items.append({"exhibition": "allstar", "section": 0, "race_name": allstar.get("allstar_track") or "All-Star Race"})
+    if allstar.get("open_results") and allstar.get("open_events"):
+        items.append({"exhibition": "allstar", "section": 1, "race_name": allstar.get("open_track") or "The Open"})
+    return [dict(item, kind="exhibition", series="cup", year=year) for item in items]
+
+
+def api_classics_catalog():
+    """For the Watch dropdowns: {"years": [newest first], "series": {year:
+    [series keys with races to watch]}}."""
+    by_year = {}
+    for year, _idx, _race in _classic_cup_races():
+        by_year.setdefault(year, set()).add("cup")
+    for series, year, _idx, _res in _classic_lower_races():
+        by_year.setdefault(year, set()).add(series)
+    for year in set(engine.clash_result_cache_history or {}) | set(engine.allstar_result_cache_history or {}) \
+            | set(engine.duel_result_cache_history or {}) | {engine.current_year}:
+        if _exhibition_watch_items(year):
+            by_year.setdefault(year, set()).add("cup")
+    order = list(engine.SERIES_KEYS)
+    return {
+        "years": sorted(by_year, reverse=True),
+        "series": {year: [key for key in order if key in keys] for year, keys in by_year.items()},
+    }
+
+
+def api_classics_races(year: int, series: str):
+    """The races of one season and series that can be watched, in schedule
+    order (a Cup season's exhibitions first)."""
+    if series == "cup":
+        items = []
+        races = engine.race_history if year == engine.current_year else (engine.race_winner_history.get(year) or [])
+        for idx, race in enumerate(races):
+            if race and race.get("race_events"):
+                items.append(_cup_item(year, idx, race))
+        exhibitions = _exhibition_watch_items(year)
+        early = [e for e in exhibitions if e["exhibition"] in ("clash", "duel")]
+        late = [e for e in exhibitions if e["exhibition"] == "allstar"]
+        if late:
+            # The All-Star weekend comes before its points race.
+            at = min(len(items), max(0, engine.ALLSTAR_BEFORE_RACE_INDEX - 1))
+            items = items[:at] + late + items[at:]
+        return early + items
+    if series not in engine.ALL_LOWER_SERIES_KEYS:
+        return []
+    if year == engine.current_year:
+        season = engine.lower_series_results_history_list(series)
+    else:
+        season = ((engine.lower_series_race_archive or {}).get(year) or {}).get(series) or []
+    return [_lower_item(series, year, idx, res) for idx, res in enumerate(season) if res and res.get("race_events")]

@@ -1,0 +1,68 @@
+import React from 'react';
+import NumberBadge from './NumberBadge';
+import CareerTotalsLine from './CareerTotalsLine';
+import { useSeriesInfo } from '../api/useApiData';
+
+// Every lower series a driver may have raced -- shown even if the series has
+// since been turned off (a driver's stats there stay on their page).
+const SERIES_SECTIONS = [
+  { series: 'National Series', key: 'national' },
+  { series: 'Truck Series', key: 'truck' },
+  { series: 'ARCA Series', key: 'arca' },
+  { series: 'EV Series', key: 'ev' },
+  { series: 'Junior Series', key: 'junior' },
+];
+
+/**
+ * A driver's National Series and Truck Series stats, each in its own section
+ * (only shown if they've raced that series): career totals first, then the
+ * year-by-year table. `rows` is the driver lookup's other_series_yearly_stats;
+ * `totals` is its other_series_career_totals.
+ */
+export default function LowerSeriesStatsSections({ rows, totals }) {
+  const seriesInfo = useSeriesInfo();
+  if (!rows || rows.length === 0) return null;
+  return (
+    <>
+      {SERIES_SECTIONS.map(({ series, key }) => {
+        const heading = `${seriesInfo.name(key).toUpperCase()} STATS`;
+        const seriesRows = rows.filter((y) => y.series === series);
+        if (seriesRows.length === 0) return null;
+        const showStages = seriesRows.some((y) => (y.stage_wins || 0) > 0);
+        return (
+          <div key={series}>
+            <div className="section-heading">{heading}</div>
+            <CareerTotalsLine totals={totals && totals[series]} />
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Year</th><th>#</th><th>Pts</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Pos</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {seriesRows.map((y) => (
+                    <tr key={`${series}-${y.year}`}>
+                      <td>{y.year}{y.in_progress ? '*' : ''}</td>
+                      <td><NumberBadge number={y.number} colors={y.number_colors} size="sm" /></td>
+                      <td>{y.points ? y.points : '—'}</td>
+                      <td>{y.starts}</td>
+                      <td>{y.wins}</td>
+                      <td>{y.top5}</td>
+                      <td>{y.top10}</td>
+                      {showStages && <td>{y.stage_wins ?? 0}</td>}
+                      <td className="pos-num">{y.full_time === false && !y.scores_points && !y.points ? '—' : (y.rank ?? '--')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {seriesRows.some((y) => y.in_progress) && (
+                <p className="muted" style={{ fontSize: '0.85rem', margin: '0.25rem 0 0' }}>* season in progress</p>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
