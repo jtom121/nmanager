@@ -25224,19 +25224,35 @@ def _race_trouble_laps(session):
         for x in range(int(lap), min(race_laps, int(lap) + span) + 1):
             laps.add(x)
 
-    # A car that spun or crashed and kept going has to work its way back
-    # up through the field before it can lead again.
+    # A car that spun or had a tire problem and kept going has to work its
+    # way back up through the field before it can lead again. A car that
+    # crashed -- its own wreck or collected in someone else's -- is damaged
+    # and doesn't lead again that race. (The race winner and the stage
+    # winners are the exception: the results put them up front, so they
+    # only lose the usual recovery time.)
     recover = max(10, int(race_laps * 0.1))
     recover_pileup = max(8, int(race_laps * 0.06))
-    dnf_names = {r.get("driver") for r in session.get("race_results") or [] if _result_is_dnf(r)}
+    rest_of_race = race_laps
+    results = session.get("race_results") or []
+    dnf_names = {r.get("driver") for r in results if _result_is_dnf(r)}
+    exempt = {results[0].get("driver")} if results else set()
+    for key in STAGE_RESULT_KEYS:
+        rows = session.get(key) or []
+        if rows:
+            exempt.add(rows[0].get("driver"))
+    crash_kinds = ("Crash", "Flip", "Big One", "Multi-Car Crash")
     for incident in session.get("incidents") or []:
         lap = incident.get("lap")
-        if incident.get("type") in ("Spin", "Tire", "Crash", "Flip", "Late Caution") and not incident.get("dnf") \
+        kind = incident.get("type")
+        if kind in ("Spin", "Tire", "Crash", "Flip", "Late Caution") and not incident.get("dnf") \
                 and incident.get("driver") not in dnf_names:
             # A green-flag tire problem (no caution to bunch the field back
             # up) takes longest to recover from.
-            green_tire = incident.get("type") == "Tire" and not incident_brings_caution(incident)
-            mark(incident.get("driver"), lap, int(recover * 1.5) if green_tire else recover)
+            green_tire = kind == "Tire" and not incident_brings_caution(incident)
+            span = int(recover * 1.5) if green_tire else recover
+            if kind in ("Crash", "Flip") and incident.get("driver") not in exempt:
+                span = rest_of_race
+            mark(incident.get("driver"), lap, span)
         involved_from = lap
         window = _race_yellow_window(session, lap)
         if window and lap == window[0] and lap in (session.get("pit_windows") or ()):
@@ -25246,7 +25262,8 @@ def _race_trouble_laps(session):
             involved_from = min(race_laps, _race_pit_lap(session, lap) or lap + 2)
         for name in incident.get("drivers") or []:
             if name not in (incident.get("dnf_drivers") or []) and name != incident.get("driver"):
-                mark(name, involved_from, recover_pileup)
+                collected = kind in crash_kinds and name not in exempt
+                mark(name, lap if collected else involved_from, rest_of_race if collected else recover_pileup)
     # A pit road penalty, slow stop or minor damage costs spots too: the car
     # can't be back out front a lap or two later.
     for setback in session.get("race_setbacks") or []:
@@ -26106,8 +26123,15 @@ def decide_red_flags(session):
 
     # Injuries first: the crash lap the injured driver was in.
     for name in injured:
-        crash = next((inc for inc in incidents if incident_brings_caution(inc) and name in _incident_cars(inc)), None)
-        lap = (crash or {}).get("lap") or (by_name.get(name) or {}).get("dnf_lap")
+        # The crash that put him out of the race -- not an earlier one he
+        # drove away from.
+        dnf_lap = (by_name.get(name) or {}).get("dnf_lap")
+        cars = [inc for inc in incidents if incident_brings_caution(inc) and name in _incident_cars(inc)]
+        crash = next((inc for inc in cars if name in (inc.get("dnf_drivers") or [])
+                      or (inc.get("driver") == name and inc.get("dnf"))), None) \
+            or next((inc for inc in cars if dnf_lap and inc.get("lap") == dnf_lap), None) \
+            or (None if dnf_lap else (cars[0] if cars else None))
+        lap = (crash or {}).get("lap") or dnf_lap
         add(lap, "injury", f"The race is paused as medical personnel tend to {name}.", name)
     for inc in sorted(incidents, key=lambda i: i.get("lap") or 0):
         lap = inc.get("lap")

@@ -47,6 +47,7 @@ global, since it isn't one.
 """
 
 import copy
+import copy as _copy_module
 import random
 from . import engine
 
@@ -975,10 +976,12 @@ def _restore_set_element(element):
     return element
 
 
-def deserialize_from_json(state: dict) -> dict:
+def deserialize_from_json(state: dict, copy: bool = True) -> dict:
     """Reverse of serialize_for_json: turn the JSON-safe dict back into the
-    shapes engine.py expects (sets, int-keyed dicts)."""
-    out = copy.deepcopy(state)
+    shapes engine.py expects (sets, int-keyed dicts). copy=False reworks
+    `state` itself (for a dict just read from a file, which nothing else
+    uses) instead of copying it first -- half the memory for a big save."""
+    out = _copy_module.deepcopy(state) if copy else state
     for name in SET_VARS:
         if name in out and isinstance(out[name], list):
             out[name] = {_restore_set_element(item) for item in out[name]}

@@ -28,7 +28,8 @@ import typing
 import zlib
 from urllib.parse import parse_qs, unquote, urlparse
 
-CURRENT_FILE = "current.pkl.z"
+CURRENT_FILE = "current.nms"
+LEGACY_CURRENT_FILE = "current.pkl.z"  # before NMAlpha-0.2.3.9.0
 _routes = []
 _main = None
 _data_dir = None
@@ -268,32 +269,43 @@ def _current_path():
     return os.path.join(_data_dir, CURRENT_FILE)
 
 
+def _legacy_current_path():
+    return os.path.join(_data_dir, LEGACY_CURRENT_FILE)
+
+
 def persist_current():
     """Write the league in progress to storage (or remove the file when
-    there's none). Called by the worker shortly after anything changes."""
+    there's none). Called by the worker shortly after anything changes.
+    Streamed straight to the file (db.write_state_file), so it needs little
+    memory however long the league has run."""
+    from app import db
     path = _current_path()
     if _main.CURRENT_STATE is None:
-        if os.path.exists(path):
-            os.remove(path)
+        for p in (path, _legacy_current_path()):
+            if os.path.exists(p):
+                os.remove(p)
         return False
-    payload = {"format": 1, "state": _main.CURRENT_STATE, "slot_name": _main.CURRENT_SLOT_NAME}
-    data = zlib.compress(pickle.dumps(payload, pickle.HIGHEST_PROTOCOL), 1)
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, path)
+    db.write_state_file(path, {"format": "nmanager-current", "version": 2,
+                               "state": _main.CURRENT_STATE, "slot_name": _main.CURRENT_SLOT_NAME})
+    if os.path.exists(_legacy_current_path()):
+        os.remove(_legacy_current_path())
     return True
 
 
 def restore_current():
     """Reopen the league that was in progress, if there is one."""
+    from app import db
+    from app.simulation import state
     path = _current_path()
-    if not os.path.exists(path):
+    legacy = _legacy_current_path()
+    if not os.path.exists(path) and not os.path.exists(legacy):
         return False
     try:
-        with open(path, "rb") as f:
-            payload = pickle.loads(zlib.decompress(f.read()))
-        from app.simulation import state
+        if os.path.exists(path):
+            payload = db.read_state_file(path)
+        else:
+            with open(legacy, "rb") as f:
+                payload = pickle.loads(zlib.decompress(f.read()))
         state.load_state(payload["state"])
         _main.CURRENT_STATE = state.dump_state()
         _main.CURRENT_SLOT_NAME = payload.get("slot_name")
@@ -302,5 +314,37 @@ def restore_current():
         import traceback
         traceback.print_exc(file=sys.stderr)
         # Keep the unreadable file aside rather than losing it.
-        os.replace(path, path + ".unreadable")
+        bad = path if os.path.exists(path) else legacy
+        os.replace(bad, bad + ".unreadable")
         return False
+
+
+# ---------------------------------------------------------------------------
+# Exporting and importing save files
+# ---------------------------------------------------------------------------
+
+def export_save_path(slot_name):
+    """Path of a save's file, which the worker hands to the app as the
+    download (empty if there's no such save)."""
+    from app import db
+    return db.save_file_path(slot_name) or ""
+
+
+def import_save_file(slot_name, path):
+    """Add a save file (written to `path` by the worker) as a save slot.
+    Returns a reply like handle()'s."""
+    from app import db
+    slot_name = (slot_name or "").strip()
+    try:
+        if not slot_name:
+            return _reply(400, {"detail": "Save name cannot be empty."})
+        return _reply(200, db.import_save_file(slot_name, path))
+    except Exception as exc:
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        return _reply(400, {"detail": "That file isn't an NManager save, or it couldn't be read."})
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass

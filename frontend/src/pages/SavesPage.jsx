@@ -98,12 +98,12 @@ export default function SavesPage() {
     setExportingSlot(slotName);
     setLoadError(null);
     try {
-      const file = await api.exportSave(slotName);
-      const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+      const bytes = await api.exportSave(slotName);
+      const blob = new Blob([bytes], { type: 'application/octet-stream' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${slotName.replace(/[^\w\- ]+/g, '').trim() || 'league'}.nmsave.json`;
+      a.download = `${slotName.replace(/[^\w\- ]+/g, '').trim() || 'league'}.nmsave`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -123,17 +123,12 @@ export default function SavesPage() {
     setImportError(null);
     setImportDone(null);
     try {
-      let data;
-      try {
-        data = JSON.parse(await file.text());
-      } catch {
-        throw new Error("That file isn't an NManager save.");
-      }
-      const base = (data.slot_name || file.name.replace(/(\.nmsave)?\.json$/i, '') || 'Imported League').trim();
+      const bytes = await file.arrayBuffer();
+      const base = (file.name.replace(/(\.nmsave)?(\.json)?$/i, '') || 'Imported League').trim();
       const taken = new Set((saves || []).map((x) => x.slot_name));
       let name = base;
       for (let n = 2; taken.has(name); n += 1) name = `${base} (${n})`;
-      await api.importSave(name, data);
+      await api.importSave(name, bytes);
       setImportDone(name);
       refetch();
     } catch (err) {
@@ -247,7 +242,6 @@ export default function SavesPage() {
         <input
           ref={importInput}
           type="file"
-          accept=".json,application/json"
           style={{ display: 'none' }}
           onChange={handleImportFile}
         />

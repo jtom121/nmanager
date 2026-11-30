@@ -98,10 +98,16 @@ async function boot() {
 
     ready = true;
     status('ready', { restored, version: bundle.version });
-    while (waiting.length) handleRequest(waiting.shift());
+    while (waiting.length) dispatch(waiting.shift());
   } catch (err) {
     status('error', String((err && err.stack) || err));
   }
+}
+
+function dispatch(msg) {
+  if (msg.type === 'export') handleExport(msg);
+  else if (msg.type === 'import') handleImport(msg);
+  else handleRequest(msg);
 }
 
 function handleRequest({ id, method, path, body }) {
@@ -112,11 +118,43 @@ function handleRequest({ id, method, path, body }) {
     text = JSON.stringify({ status: 500, body: { detail: String((err && err.message) || err) } });
   }
   post({ type: 'response', id, text });
-  if (method !== 'GET') {
-    dirty = true;
-    clearTimeout(persistTimer);
-    persistTimer = setTimeout(persistNow, PERSIST_DELAY_MS);
+  if (method !== 'GET') markChanged();
+}
+
+// Save files move as raw bytes, straight from/to storage -- a long league's
+// save is many MB, too big to pass around as text.
+function handleExport({ id, slot }) {
+  try {
+    const path = runtime.export_save_path(slot);
+    if (!path) {
+      post({ type: 'response', id, text: JSON.stringify({ status: 404, body: { detail: `No save found named '${slot}'.` } }) });
+      return;
+    }
+    const bytes = py.FS.readFile(path);
+    post({ type: 'file', id, bytes }, [bytes.buffer]);
+    markChanged(); // an older save may have been converted on the way out
+  } catch (err) {
+    post({ type: 'response', id, text: JSON.stringify({ status: 500, body: { detail: String((err && err.message) || err) } }) });
   }
+}
+
+function handleImport({ id, slot, bytes }) {
+  let text;
+  try {
+    const path = '/tmp/nm-import.bin';
+    py.FS.writeFile(path, new Uint8Array(bytes));
+    text = runtime.import_save_file(slot, path);
+  } catch (err) {
+    text = JSON.stringify({ status: 500, body: { detail: String((err && err.message) || err) } });
+  }
+  post({ type: 'response', id, text });
+  markChanged();
+}
+
+function markChanged() {
+  dirty = true;
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(persistNow, PERSIST_DELAY_MS);
 }
 
 async function persistNow() {
@@ -142,11 +180,15 @@ async function persistNow() {
 
 self.onmessage = (event) => {
   const msg = event.data || {};
-  if (msg.type === 'request') {
-    if (ready) handleRequest(msg);
+  if (msg.type === 'request' || msg.type === 'export' || msg.type === 'import') {
+    if (ready) dispatch(msg);
     else waiting.push(msg);
   } else if (msg.type === 'flush') {
     persistNow();
+  } else if (msg.type === 'memory') {
+    // How much memory the engine has claimed (it never shrinks) -- for
+    // checking that big leagues stay within what phones allow.
+    post({ type: 'memory', id: msg.id, bytes: py ? py._module.HEAP8.length : 0 });
   }
 };
 

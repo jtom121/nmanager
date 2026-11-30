@@ -30,7 +30,15 @@ function startEngine() {
   worker = new Worker('./engine-worker.js');
   worker.onmessage = (event) => {
     const msg = event.data || {};
-    if (msg.type === 'response') {
+    if (msg.type === 'memory') {
+      const entry = pending.get(msg.id);
+      if (entry) { pending.delete(msg.id); entry.resolve(msg.bytes); }
+    } else if (msg.type === 'file') {
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      entry.resolve(msg.bytes);
+    } else if (msg.type === 'response') {
       const entry = pending.get(msg.id);
       if (!entry) return;
       pending.delete(msg.id);
@@ -59,6 +67,12 @@ function startEngine() {
   window.addEventListener('pagehide', flush);
   return worker;
 }
+
+/** Memory the engine has claimed, in bytes (for diagnosing big leagues). */
+export function engineMemory() {
+  return engineFileCall({ type: 'memory' });
+}
+if (typeof window !== 'undefined') window.nmEngineMemory = engineMemory;
 
 /** Current engine start-up status, and a way to follow it. */
 export function getEngineStatus() {
@@ -140,6 +154,15 @@ if (typeof window !== 'undefined') {
 // ---------------------------------------------------------------------------
 // Requests
 // ---------------------------------------------------------------------------
+
+// Save files go to and from the engine as raw bytes.
+function engineFileCall(message, transfer = []) {
+  return new Promise((resolve, reject) => {
+    const id = nextRequestId++;
+    pending.set(id, { resolve, reject });
+    startEngine().postMessage({ ...message, id }, transfer);
+  });
+}
 
 function request(path, options = {}) {
   const method = options.method || 'GET';
@@ -370,8 +393,10 @@ export const api = {
   listSaves: () => get('/api/saves'),
   loadGame: (slotName) => post('/api/load', { slot_name: slotName }),
   deleteSave: (slotName) => del(`/api/saves/${encodeURIComponent(slotName)}`),
-  exportSave: (slotName) => get(`/api/saves/${encodeURIComponent(slotName)}/export`),
-  importSave: (slotName, data) => post('/api/saves/import', { slot_name: slotName, data }),
+  // exportSave resolves to the save file's bytes (Uint8Array); importSave
+  // takes a file's bytes (ArrayBuffer).
+  exportSave: (slotName) => engineFileCall({ type: 'export', slot: slotName }),
+  importSave: (slotName, bytes) => engineFileCall({ type: 'import', slot: slotName, bytes }, [bytes]),
 
   // App-wide settings (autosave)
   appSettings: () => get('/api/app-settings'),

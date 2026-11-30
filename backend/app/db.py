@@ -10,6 +10,7 @@ app setting, see get_app_setting()/set_app_setting()) writes a separate
 
 import json
 import os
+import pickle
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -75,6 +76,103 @@ def _write_index(index):
 
 def _settings_path():
     return os.path.join(FILE_STORAGE_DIR, "settings.json")
+
+
+# ---------------------------------------------------------------------------
+# Save files (the browser version)
+# ---------------------------------------------------------------------------
+# A save is the game state itself, written as a compressed stream: pickled
+# straight into zlib in small chunks, so saving never builds a second copy
+# of the league or one giant block of text in memory. (The older JSON
+# saves did, and a league a couple of decades in needed several hundred MB
+# extra to save -- more than a phone browser allows.) The same file is the
+# export/import format. Loading accepts only plain data (no code), so a
+# save file from someone else can't run anything.
+SAVE_MAGIC = b"NMSAVE2\n"
+SAVE_FORMAT = "nmanager-save"
+
+
+class _ZlibWriter:
+    def __init__(self, f, level=1):
+        self._f = f
+        self._c = zlib.compressobj(level)
+
+    def write(self, data):
+        self._f.write(self._c.compress(data))
+        return len(data)
+
+    def finish(self):
+        self._f.write(self._c.flush())
+
+
+class _ZlibReader:
+    def __init__(self, f):
+        self._f = f
+        self._d = zlib.decompressobj()
+        self._buf = bytearray()
+        self._eof = False
+
+    def _fill(self, n):
+        while len(self._buf) < n and not self._eof:
+            chunk = self._f.read(1 << 16)
+            if chunk:
+                self._buf += self._d.decompress(chunk)
+            else:
+                self._buf += self._d.flush()
+                self._eof = True
+
+    def read(self, n=-1):
+        if n is None or n < 0:
+            self._fill(1 << 62)
+            n = len(self._buf)
+        else:
+            self._fill(n)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def readline(self):
+        while b"\n" not in self._buf and not self._eof:
+            self._fill(len(self._buf) + (1 << 16))
+        i = self._buf.find(b"\n")
+        n = i + 1 if i >= 0 else len(self._buf)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+
+class _PlainDataUnpickler(pickle.Unpickler):
+    """Only plain data: dicts, lists, strings, numbers, sets... -- no
+    classes or functions, so loading a file can't run any code."""
+
+    def find_class(self, module, name):
+        raise pickle.UnpicklingError(f"Not an NManager save (contains {module}.{name}).")
+
+
+def write_state_file(path, payload: dict):
+    """Write payload (a dict holding the game state) as a save file."""
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(SAVE_MAGIC)
+        writer = _ZlibWriter(f)
+        pickle.dump(payload, writer, pickle.HIGHEST_PROTOCOL)
+        writer.finish()
+    os.replace(tmp, path)
+
+
+def read_state_file(path) -> dict:
+    """Read a save file written by write_state_file()."""
+    with open(path, "rb") as f:
+        if f.read(len(SAVE_MAGIC)) != SAVE_MAGIC:
+            raise ValueError("Not an NManager save file.")
+        payload = _PlainDataUnpickler(_ZlibReader(f)).load()
+    if not isinstance(payload, dict) or not isinstance(payload.get("state"), dict):
+        raise ValueError("Not an NManager save file.")
+    return payload
+
+
+def _state_file(slot_name: str):
+    return os.path.join(_saves_dir(), slot_name.encode("utf-8").hex() + ".nms")
 
 
 def get_connection():
@@ -240,13 +338,14 @@ def list_saves() -> list[dict]:
 def delete_save(slot_name: str) -> bool:
     if _files_on():
         index = _read_index()
-        existed = slot_name in index or os.path.exists(_save_file(slot_name))
+        existed = slot_name in index or os.path.exists(_save_file(slot_name)) or os.path.exists(_state_file(slot_name))
         index.pop(slot_name, None)
         _write_index(index)
-        try:
-            os.remove(_save_file(slot_name))
-        except OSError:
-            pass
+        for path in (_save_file(slot_name), _state_file(slot_name)):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
         return existed
     conn = get_connection()
     cur = conn.execute("DELETE FROM saves WHERE slot_name = ?", (slot_name,))
@@ -255,3 +354,77 @@ def delete_save(slot_name: str) -> bool:
     deleted = cur.rowcount > 0
     conn.close()
     return deleted
+
+
+# ---------------------------------------------------------------------------
+# Saving and loading the game state (both versions)
+# ---------------------------------------------------------------------------
+
+def save_game_state(slot_name: str, live_state: dict, current_year: int, current_race: int):
+    """Save the game (live_state as made by state.dump_state())."""
+    if not _files_on():
+        from app.simulation import state as state_module
+        save_game(slot_name, state_module.serialize_for_json(live_state), current_year, current_race)
+        return
+    os.makedirs(_saves_dir(), exist_ok=True)
+    write_state_file(_state_file(slot_name), {
+        "format": SAVE_FORMAT, "version": 2, "slot_name": slot_name,
+        "current_year": current_year, "current_race": current_race, "state": live_state,
+    })
+    try:
+        os.remove(_save_file(slot_name))  # an older JSON save under this name
+    except OSError:
+        pass
+    index = _read_index()
+    index[slot_name] = {"current_year": current_year, "current_race": current_race,
+                        "updated_at": datetime.now(timezone.utc).isoformat()}
+    _write_index(index)
+
+
+def load_game_state(slot_name: str) -> Optional[dict]:
+    """A saved game, ready for state.load_state() (None if there's no such
+    save). Reads older JSON saves too."""
+    from app.simulation import state as state_module
+    if _files_on() and os.path.exists(_state_file(slot_name)):
+        return read_state_file(_state_file(slot_name))["state"]
+    loaded = load_game(slot_name)
+    if loaded is None:
+        return None
+    return state_module.deserialize_from_json(loaded, copy=False)
+
+
+def save_file_path(slot_name: str) -> Optional[str]:
+    """(Browser version) The save's file, for exporting -- an older JSON
+    save is converted to the current format first."""
+    if not os.path.exists(_state_file(slot_name)):
+        live = load_game_state(slot_name)
+        if live is None:
+            return None
+        info = _read_index().get(slot_name, {})
+        save_game_state(slot_name, live, info.get("current_year", live.get("current_year")),
+                        info.get("current_race", live.get("current_race", 0)))
+    return _state_file(slot_name)
+
+
+def import_save_file(slot_name: str, path: str) -> dict:
+    """(Browser version) Add an exported save file as a save slot. Takes the
+    current format, or an older JSON export."""
+    from app.simulation import state as state_module
+    with open(path, "rb") as f:
+        head = f.read(len(SAVE_MAGIC))
+    if head == SAVE_MAGIC:
+        payload = read_state_file(path)  # checks it's a readable save
+        live = payload["state"]
+    elif head[:1] == b"{":
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        saved = data.get("state") if isinstance(data, dict) and data.get("format") == SAVE_FORMAT else None
+        if not isinstance(saved, dict):
+            raise ValueError("That file isn't an NManager save.")
+        live = state_module.deserialize_from_json(saved, copy=False)
+    else:
+        raise ValueError("That file isn't an NManager save.")
+    if "current_year" not in live:
+        raise ValueError("That file isn't an NManager save.")
+    save_game_state(slot_name, live, live.get("current_year"), live.get("current_race", 0))
+    return {"imported": True, "slot_name": slot_name}

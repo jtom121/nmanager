@@ -107,8 +107,7 @@ def maybe_autosave_after_seasons(year_before: int, result):
         return result
     slot = get_autosave_slot_name()
     try:
-        ser = state.serialize_for_json(CURRENT_STATE)
-        db.save_game(slot, ser, CURRENT_STATE["current_year"], CURRENT_STATE["current_race"])
+        db.save_game_state(slot, CURRENT_STATE, CURRENT_STATE["current_year"], CURRENT_STATE["current_race"])
         info = {"saved": True, "slot_name": slot}
     except Exception as exc:  # never let a failed autosave break the season itself
         info = {"saved": False, "slot_name": slot, "error": str(exc)}
@@ -1761,8 +1760,7 @@ def save_game(req: SaveRequest):
         raise HTTPException(status_code=400, detail="Save name cannot be empty.")
     with game_lock:
         state.load_state(CURRENT_STATE)
-        ser = state.serialize_for_json(CURRENT_STATE)
-        db.save_game(slot_name, ser, CURRENT_STATE["current_year"], CURRENT_STATE["current_race"])
+        db.save_game_state(slot_name, CURRENT_STATE, CURRENT_STATE["current_year"], CURRENT_STATE["current_race"])
         CURRENT_SLOT_NAME = slot_name
     return {"saved": True, "slot_name": slot_name}
 
@@ -1776,12 +1774,11 @@ def list_saves():
 def load_game(req: SaveRequest):
     global CURRENT_STATE, CURRENT_SLOT_NAME
     slot_name = req.slot_name.strip()
-    loaded = db.load_game(slot_name)
+    loaded = db.load_game_state(slot_name)
     if loaded is None:
         raise HTTPException(status_code=404, detail=f"No save found named '{slot_name}'.")
     with game_lock:
-        deserialized = state.deserialize_from_json(loaded)
-        state.load_state(deserialized)
+        state.load_state(loaded)
         CURRENT_STATE = state.dump_state()
         CURRENT_SLOT_NAME = slot_name
         result = api.api_menu_state()
@@ -1795,9 +1792,10 @@ SAVE_FILE_FORMAT = "nmanager-save"
 def export_save(slot_name: str):
     """A save slot as a file the player can keep as a backup or open on
     another device (Import Save)."""
-    loaded = db.load_game(slot_name)
-    if loaded is None:
+    live = db.load_game_state(slot_name)
+    if live is None:
         raise HTTPException(status_code=404, detail=f"No save found named '{slot_name}'.")
+    loaded = state.serialize_for_json(live)
     info = next((s for s in db.list_saves() if s.get("slot_name") == slot_name), {})
     return {
         "format": SAVE_FILE_FORMAT,
@@ -1825,10 +1823,10 @@ def import_save(req: SaveImportRequest):
     if not isinstance(saved_state, dict) or "current_year" not in saved_state:
         raise HTTPException(status_code=400, detail="That file isn't an NManager save.")
     try:
-        state.deserialize_from_json(saved_state)  # make sure it opens before keeping it
+        live = state.deserialize_from_json(saved_state, copy=False)  # make sure it opens before keeping it
     except Exception:
         raise HTTPException(status_code=400, detail="That save file couldn't be read.")
-    db.save_game(slot_name, saved_state, saved_state.get("current_year"), saved_state.get("current_race", 0))
+    db.save_game_state(slot_name, live, live.get("current_year"), live.get("current_race", 0))
     return {"imported": True, "slot_name": slot_name}
 
 
