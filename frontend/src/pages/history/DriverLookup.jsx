@@ -99,7 +99,7 @@ export default function DriverLookup() {
               <CareerTotalsLine totals={driver.career_totals} />
               {driver.yearly_stats.length > 0 && (
               <div className="table-scroll">
-                <table>
+                <table className="freeze-year">
                   <thead>
                     <tr>
                       <th>Year</th><th>#</th><th>Team</th><th>Pts</th><th>Starts</th>

@@ -52,7 +52,7 @@ export function CupWinnersTable({ rows, openDriver, onOpenRace }) {
     <>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead>
             <tr><th>Year</th><th>Race</th><th>Winner</th><th>Pole</th></tr>
           </thead>
@@ -86,7 +86,7 @@ export function LowerWinnersTable({ rows, openDriver, onOpenRace }) {
     <>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead>
             <tr><th>Year</th><th>Week</th><th>Race</th><th>Winner</th></tr>
           </thead>

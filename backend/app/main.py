@@ -62,6 +62,17 @@ def guarded_state():
     half-run week's stats and re-running it on the next click. Use inside
     `with game_lock` (snapshot and restore happen under the lock)."""
     global CURRENT_STATE
+    if RESTORE_AFTER_FAILURE is not None:
+        # The browser version: copying the whole league before every
+        # click cost a long league ~150 MB -- more than a phone can spare.
+        # The league in progress is already kept in storage (written right
+        # after every change), so a failed request goes back to that.
+        try:
+            yield
+        except BaseException:
+            RESTORE_AFTER_FAILURE()
+            raise
+        return
     snapshot = pickle.dumps(CURRENT_STATE, pickle.HIGHEST_PROTOCOL)
     try:
         yield
@@ -69,6 +80,11 @@ def guarded_state():
         CURRENT_STATE = pickle.loads(snapshot)
         state.load_state(CURRENT_STATE)
         raise
+
+
+# Set by the browser version (browser_runtime): how to put the league back
+# after a request fails partway, instead of keeping a copy up front.
+RESTORE_AFTER_FAILURE = None
 
 # The currently active game, held in memory as a plain dict between
 # requests. None until /api/new-league or /api/load is called.

@@ -35560,20 +35560,28 @@ def _make_extra_slot(key, track, week, race_in_weekend, weekend_races):
             "race_in_weekend": race_in_weekend, "weekend_races": weekend_races}
 
 
-def _name_extra_slots(slots):
-    """Race names: a track raced more than once that season numbers its
-    races ("Spain 150 Race 1", "Spain 150 Race 2")."""
-    counts = {}
+EXTRA_SERIES_REPEAT_VISIT_CUT = 25   # each later race at the same track that season: 25 laps/miles shorter
+EXTRA_SERIES_MIN_DISTANCE = 50
+
+
+def _name_extra_slots(slots, key=None):
+    """A track's races that season get their own distances, so their names
+    differ too: the first is the full 150 (miles, or laps at a short
+    track), the second 125 ("Spain 150", then "Spain 125"), and so on."""
+    d = (extra_series_defs or {}).get(key) or {}
+    visits = {}
     for slot in slots:
-        counts[slot["base_name"]] = counts.get(slot["base_name"], 0) + 1
-    seen = {}
-    for slot in slots:
-        base = slot["base_name"]
-        if counts[base] > 1:
-            seen[base] = seen.get(base, 0) + 1
-            slot["race_name"] = f"{base} Race {seen[base]}"
+        visit = visits.get(slot["track"], 0)
+        visits[slot["track"]] = visit + 1
+        short = slot["type"] == "short_track"
+        full = int((d.get("short_track_laps") if short else d.get("race_miles")) or 150)
+        distance = max(EXTRA_SERIES_MIN_DISTANCE, full - EXTRA_SERIES_REPEAT_VISIT_CUT * visit) if visit else full
+        if short:
+            slot["laps"] = distance
         else:
-            slot["race_name"] = base
+            slot["laps"] = max(1, int(round(distance / max(0.1, float(slot["track_length"] or 1.0)))))
+        custom = ((d.get("tracks") or {}).get(slot["track"]) or {}).get("race_name")
+        slot["race_name"] = custom if (custom and not visit) else f"{slot['track']} {distance}"
     return slots
 
 
@@ -35595,7 +35603,7 @@ def build_extra_series_plan(key):
             track = {"name": race.get("name", "Unknown"), "type": race.get("type") or "intermediate",
                      "track_length": float(race.get("track_length") or 1.0)}
             slots.append(_make_extra_slot(key, track, week, 1, 1))
-    return _name_extra_slots(slots)
+    return _name_extra_slots(slots, key)
 
 
 def extra_series_plan(key, year=None):
@@ -35661,10 +35669,11 @@ def replan_extra_series(key, force=False):
             new_plan = kept + tail
         else:
             new_plan = kept + [s for s in fresh if s["week"] >= first_open and s["week"] > kept[-1]["week"]]
-        new_plan = _name_extra_slots(new_plan)
-        # Races already run keep their names.
-        for i in range(len(kept)):
-            new_plan[i]["race_name"] = plan[i]["race_name"]
+        saved = [(s_["race_name"], s_["laps"]) for s_ in kept]
+        new_plan = _name_extra_slots(new_plan, key)
+        # Races already run keep their names and distances.
+        for i, (name, laps) in enumerate(saved):
+            new_plan[i]["race_name"], new_plan[i]["laps"] = name, laps
     _extra_state(key)["plans"][current_year] = new_plan
     fit_extra_series_results_history(key)
     lower_series_entry_lists.pop(key, None)
@@ -35984,6 +35993,11 @@ def process_extra_series_drivers_offseason():
             prospects.remove(p)
             # Kept on record (home, ratings) for their driver page.
             add_retired_driver_record(p, reason="Stepped away from racing")
+            # A champion's retirement makes the offseason news.
+            if any(get_lower_series_champion(key, year=y) == p.get("name")
+                   for y, rows in (lower_series_standings_dict(key) or {}).items()
+                   if isinstance(y, int) and p.get("name") in (rows or {}) and is_lower_series_season_complete(y)):
+                record_offseason_event("prospect_retirement", f"{p.get('name')} has retired.", driver=p.get("name"))
     for key in INTL_SERIES_KEYS:
         if not is_series_enabled(key):
             continue

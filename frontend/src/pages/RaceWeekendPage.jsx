@@ -371,7 +371,8 @@ function SeriesRaceBox({ title, keys, weekKey, active, setActive, openDriver, in
         const where = international ? `${name} @ ${race.track.toUpperCase()}` : name;
         buttons.push({
           id: `${key}:${race.slot}`, key, slot: race.slot, on: true, done: race.already_run,
-          label: race.weekend_races > 1 ? `${where} — RACE ${race.race_in_weekend}` : where,
+          // A doubleheader's two races by their names ("@ SPAIN 150", "@ SPAIN 125").
+          label: race.weekend_races > 1 && international ? `${name} @ ${race.race_name.toUpperCase()}` : where,
         });
       });
     } else if (!international || !status) {

@@ -178,7 +178,7 @@ function DriverEditPanel({ driverName, isProspect, isRetired, initial, onSaved, 
       </label>
       <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
         <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '2px 8px' }}
-          onClick={() => randomizeDriverName(setEdits, merged.gender || 'male', nameLists)}>
+          onClick={() => randomizeDriverName(setEdits, merged.gender || 'male', nameLists, merged.home)}>
           🔀 RANDOMIZE NAME
         </button>
         <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '2px 8px' }}
@@ -362,7 +362,7 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
                 <CareerTotalsLine totals={driver.career_totals} />
                 {driver.yearly_stats.length > 0 && (
                 <div className="table-scroll">
-                  <table>
+                  <table className="freeze-year">
                     <thead>
                       <tr>
                         <th>Year</th><th>Team</th><th>#</th><th>Pts</th><th>Starts</th>

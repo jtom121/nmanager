@@ -42,7 +42,7 @@ export default function LowerSeriesStatsSections({ rows, totals }) {
             <div className="section-heading">{heading}</div>
             <CareerTotalsLine totals={totals && totals[series]} />
             <div className="table-scroll">
-              <table>
+              <table className="freeze-year">
                 <thead>
                   <tr>
                     <th>Year</th><th>#</th><th>Pts</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Pos</th>

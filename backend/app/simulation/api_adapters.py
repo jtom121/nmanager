@@ -4452,6 +4452,21 @@ def _real_life_champion_rows():
     return rows
 
 
+def _extra_series_history_fields_champions(year, recap):
+    """[(series key, champion)] of the International/Commissioner-made
+    series for a season, in the game's series order."""
+    out = []
+    saved = (recap or {}).get("lower_series_champions") or {}
+    for key in engine.EXTRA_SERIES_KEYS:
+        champion = saved.get(key)
+        if champion is None and any((engine.lower_series_standings_dict(key).get(year) or {}).values()) \
+                and engine.is_lower_series_season_complete(year):
+            champion = engine.get_lower_series_champion(key, year=year)
+        if champion not in (None, "N/A", "No Champion"):
+            out.append((key, champion))
+    return out
+
+
 def _extra_series_history_fields(year, recap):
     """International/Commissioner-made series' champions for a season."""
     out = {}
@@ -4793,6 +4808,28 @@ def _recap_join(items):
     return ", ".join(items[:-1]) + f", and {items[-1]}"
 
 
+def _recap_retirement_is_notable(driver):
+    """A retiring driver worth listing: one who raced in the Cup Series, or
+    won a championship in another series (in the league or, for real
+    drivers, before it began)."""
+    if (_driver_career_totals(driver) or {}).get("starts") or _recap_cup_champion_years(driver):
+        return True
+    if any((years or {}).get("starts") for years in (engine.driver_yearly_stats.get(driver) or {}).values()
+           if isinstance(years, dict)):
+        return True
+    try:
+        lower = engine.get_driver_lower_series_career_totals(driver) or {}
+    except Exception:
+        lower = {}
+    if any((t or {}).get("championships") for t in lower.values()):
+        return True
+    for data in (getattr(engine, "REAL_LIFE_CHAMPIONS", {}) or {}).values():
+        for value in (data or {}).values():
+            if isinstance(value, (tuple, list)) and driver in value:
+                return True
+    return False
+
+
 def _recap_career_line(driver, crown_jewels):
     """One line on a retiring driver's career."""
     last = _recap_last_name(driver)
@@ -4808,7 +4845,14 @@ def _recap_career_line(driver, crown_jewels):
             more = f" among {len(jewels)} crown jewel wins" if len(jewels) > 2 else ""
             return f"{last} won {_recap_plural(wins, 'Cup Series race')}, including the {listed}{more}."
         return f"{last} won {wins} Cup Series race{'' if wins == 1 else 's'} in {_recap_plural(starts, 'career start')}."
+    real_titles = sorted(
+        (y, key) for y, data in (getattr(engine, "REAL_LIFE_CHAMPIONS", {}) or {}).items()
+        for key, value in (data or {}).items()
+        if key in ("national", "truck", "arca") and isinstance(value, (tuple, list)) and driver in value)
     lower = engine.get_driver_lower_series_career_totals(driver)
+    if real_titles and not any((t or {}).get("championships") for t in (lower or {}).values()):
+        y, key = real_titles[-1]
+        return f"{last} was the {_recap_join(str(t[0]) for t in real_titles if t[1] == key)} {engine.get_series_name(key)} champion."
     if lower:
         series, t = max(lower.items(), key=lambda kv: (kv[1].get("starts", 0), kv[1].get("wins", 0)))
         if t.get("championships"):
@@ -4973,6 +5017,11 @@ def build_offseason_recap(year, events, recap):
         row = (engine.lower_series_standings_dict(key).get(year) or {}).get(name) or {}
         champions.append({"series": engine.get_series_name(key), "driver": name,
                           **_recap_badge(row.get("number"), row.get("number_colors"))})
+    # The International and Commissioner-made series.
+    for key, name in _extra_series_history_fields_champions(year, recap):
+        row = (engine.lower_series_standings_dict(key).get(year) or {}).get(name) or {}
+        champions.append({"series": engine.get_series_name(key), "driver": name,
+                          **_recap_badge(row.get("number"), row.get("number_colors"))})
 
     # Retirements
     # Drivers who retired in this offseason (a record from that offseason,
@@ -4988,7 +5037,7 @@ def build_offseason_recap(year, events, recap):
         if m:
             driver = m.group(1)
             announced.add(driver)
-            retirements.append({"headline": f"{driver} announces {m.group(2)} will be his final season.",
+            retirements.append({"driver": driver, "headline": f"{driver} announces {m.group(2)} will be his final season.",
                                 "detail": _recap_no_hash(m.group(3)[:1].upper() + m.group(3)[1:]),
                                 "sort": (1, 0, driver), **_recap_last_number(driver, year)})
             continue
@@ -5000,24 +5049,41 @@ def build_offseason_recap(year, events, recap):
             continue
         retired_names.add(driver)
         cup = (_driver_career_totals(driver) or {})
-        retirements.append({"headline": f"{driver} has retired.", "detail": _recap_career_line(driver, crown_jewels),
+        retirements.append({"driver": driver, "headline": f"{driver} has retired.", "detail": _recap_career_line(driver, crown_jewels),
                             "sort": (0 if cup.get("starts") else 2, -(cup.get("championships", 0) * 1000 + cup.get("wins", 0)), driver),
                             **_recap_last_number(driver, year)})
     # Cup drivers retired this offseason without an event of their own.
     cup_season = {e.get("driver"): e for e in engine.standings_history.get(year) or []}
     listed = {c["headline"][:-len(" has retired.")] for c in retirements if c["headline"].endswith(" has retired.")}
+    # A record dated next year belongs to next offseason's recap when that
+    # offseason has its own retirement note for the driver (no double
+    # listing across two recaps).
+    next_offseason = " ".join(str(ev.get("text") or "") for ev in (engine.silly_season_history or {}).get(year + 1) or []
+                              if ev.get("category") in ("retirement", "prospect_retirement"))
+    earlier_offseasons = " ".join(str(ev.get("text") or "") for y, evs in (engine.silly_season_history or {}).items()
+                                  if isinstance(y, int) and y < year for ev in evs or []
+                                  if ev.get("category") in ("retirement", "prospect_retirement"))
     for record in engine.retired_drivers_history or []:
         driver = record.get("name")
         if record.get("retired_year") not in (year, year + 1) or not driver or driver in listed:
             continue
+        if record.get("retired_year") == year + 1 and f"{driver} has retired" in next_offseason:
+            continue
+        if f"{driver} has retired" in earlier_offseasons:
+            continue  # already listed in an earlier offseason's recap
         if driver in announced or driver in seat_after:
             continue
         if record.get("reason") == "Stepped away from racing" or not (cup_season.get(driver) or {}).get("starts"):
             continue
         cup = _driver_career_totals(driver) or {}
-        retirements.append({"headline": f"{driver} has retired.", "detail": _recap_career_line(driver, crown_jewels),
+        retirements.append({"driver": driver, "headline": f"{driver} has retired.", "detail": _recap_career_line(driver, crown_jewels),
                             "sort": (0, -(cup.get("championships", 0) * 1000 + cup.get("wins", 0)), driver),
                             **_recap_last_number(driver, year)})
+    # Only drivers who raced in the Cup Series or won a championship in
+    # another series make the list.
+    retirements = [c for c in retirements if c.get("driver") and _recap_retirement_is_notable(c["driver"])]
+    for c in retirements:
+        c.pop("driver", None)
     retirements.sort(key=lambda c: c.pop("sort"))
 
     free_agent_names = set()
@@ -8858,6 +8924,24 @@ def api_editor_reopen_team(team_name: str):
     return True, None
 
 
+def _country_name_lists():
+    out = {}
+    for country in engine.FOREIGN_COUNTRIES:
+        regions = list(engine.COUNTRY_REGIONS.get(country) or {})
+        male, female, last, female_last = engine.nationality_name_pool(country, None)
+        entry = {"male": male, "female": female, "last": last, "female_last": female_last}
+        alt_regions = [r for r in regions if r in engine._FRENCH_REGIONS.get(country, set())]
+        if alt_regions:
+            a_male, a_female, a_last, a_female_last = engine.nationality_name_pool(country, alt_regions[0])
+            entry["alt"] = {"male": a_male, "female": a_female, "last": a_last, "female_last": a_female_last}
+            entry["alt_regions"] = alt_regions
+            # A home without a region picks the pool by how common each is.
+            weights = engine.COUNTRY_REGIONS[country]
+            entry["alt_share"] = sum(weights[r] for r in alt_regions) / max(1, sum(weights.values()))
+        out[country] = entry
+    return out
+
+
 def api_editor_name_lists():
     """The full name pool generate_prospects() actually draws from, for the
     Editor's Randomize Name button -- so a manually randomized name has the
@@ -8872,6 +8956,10 @@ def api_editor_name_lists():
         "female_first_names": engine.FEMALE_PROSPECT_FIRST_NAMES,
         "last_names": engine.PROSPECT_LAST_NAMES,
         "used_names": sorted(_get_all_known_driver_names()),
+        # Each country's names, so Randomize Name fits the driver's home:
+        # {country: {"male", "female", "last", "female_last"[, "alt": the
+        # same for alt_regions (Quebec / French-speaking Belgium)]}}.
+        "countries": _country_name_lists(),
     }
 
 

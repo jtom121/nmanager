@@ -1174,3 +1174,14 @@ tr.event-new td{ animation: event-reveal 0.6s ease-out; }
   font-size: 0.9rem;
 }
 .update-banner .cta{ margin: 0; padding: 0.35rem 0.9rem; }
+
+/* History tables: the Year column stays put while the rest scrolls. */
+table.freeze-year th:first-child,
+table.freeze-year td:first-child{
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg-base);
+}
+.modal-card table.freeze-year th:first-child,
+.modal-card table.freeze-year td:first-child{ background: var(--panel); }

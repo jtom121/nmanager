@@ -88,7 +88,12 @@ def _settings_path():
 # extra to save -- more than a phone browser allows.) The same file is the
 # export/import format. Loading accepts only plain data (no code), so a
 # save file from someone else can't run anything.
-SAVE_MAGIC = b"NMSAVE2\n"
+SAVE_MAGIC_V2 = b"NMSAVE2\n"
+# Since NMAlpha-0.2.3.9.5 the state is written one entry at a time (each
+# season's results, each driver...), each pickled on its own: pickling the
+# whole league at once kept a note of every object in it (~100 MB extra for
+# a long league), which phones couldn't spare.
+SAVE_MAGIC = b"NMSAVE3\n"
 SAVE_FORMAT = "nmanager-save"
 
 
@@ -150,22 +155,72 @@ class _PlainDataUnpickler(pickle.Unpickler):
 
 
 def write_state_file(path, payload: dict):
-    """Write payload (a dict holding the game state) as a save file."""
+    """Write payload (a dict holding the game state under "state") as a
+    save file: the rest of the payload first, then the state one entry at a
+    time -- a list or dict item by item -- each pickled separately, so
+    saving needs little memory however long the league has run."""
     tmp = path + ".tmp"
     with open(tmp, "wb") as f:
         f.write(SAVE_MAGIC)
         writer = _ZlibWriter(f)
-        pickle.dump(payload, writer, pickle.HIGHEST_PROTOCOL)
+        pickler = pickle.Pickler(writer, pickle.HIGHEST_PROTOCOL)
+
+        def put(obj):
+            pickler.dump(obj)
+            pickler.clear_memo()
+
+        put(("head", {k: v for k, v in payload.items() if k != "state"}))
+        for name, value in (payload.get("state") or {}).items():
+            if type(value) is dict:
+                put(("dict", name))
+                for key, item in value.items():
+                    put(("item", name, key, item))
+            elif type(value) is list:
+                put(("list", name))
+                for item in value:
+                    put(("item", name, None, item))
+            else:
+                put(("var", name, value))
+        put(("end",))
         writer.finish()
     os.replace(tmp, path)
 
 
 def read_state_file(path) -> dict:
-    """Read a save file written by write_state_file()."""
+    """Read a save file written by write_state_file() (or the 0.2.3.9.0-
+    0.2.3.9.4 format, one pickle of the whole payload)."""
     with open(path, "rb") as f:
-        if f.read(len(SAVE_MAGIC)) != SAVE_MAGIC:
+        magic = f.read(len(SAVE_MAGIC))
+        if magic == SAVE_MAGIC_V2:
+            payload = _PlainDataUnpickler(_ZlibReader(f)).load()
+        elif magic == SAVE_MAGIC:
+            reader = _ZlibReader(f)
+            payload, live = {}, {}
+            while True:
+                # A fresh unpickler per entry (each was pickled on its own).
+                entry = _PlainDataUnpickler(reader).load()
+                if not isinstance(entry, tuple) or not entry:
+                    raise ValueError("Not an NManager save file.")
+                kind = entry[0]
+                if kind == "end":
+                    break
+                if kind == "head":
+                    payload.update(entry[1])
+                elif kind == "dict":
+                    live[entry[1]] = {}
+                elif kind == "list":
+                    live[entry[1]] = []
+                elif kind == "item":
+                    target = live[entry[1]]
+                    if type(target) is dict:
+                        target[entry[2]] = entry[3]
+                    else:
+                        target.append(entry[3])
+                elif kind == "var":
+                    live[entry[1]] = entry[2]
+            payload["state"] = live
+        else:
             raise ValueError("Not an NManager save file.")
-        payload = _PlainDataUnpickler(_ZlibReader(f)).load()
     if not isinstance(payload, dict) or not isinstance(payload.get("state"), dict):
         raise ValueError("Not an NManager save file.")
     return payload
@@ -412,7 +467,7 @@ def import_save_file(slot_name: str, path: str) -> dict:
     from app.simulation import state as state_module
     with open(path, "rb") as f:
         head = f.read(len(SAVE_MAGIC))
-    if head == SAVE_MAGIC:
+    if head in (SAVE_MAGIC, SAVE_MAGIC_V2):
         payload = read_state_file(path)  # checks it's a readable save
         live = payload["state"]
     elif head[:1] == b"{":

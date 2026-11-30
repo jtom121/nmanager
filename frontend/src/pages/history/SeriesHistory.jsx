@@ -60,7 +60,7 @@ export default function SeriesHistory() {
         </p>
         <YearSortToggle dir={dir} onChange={setDir} />
         <div className="table-scroll">
-          <table>
+          <table className="freeze-year">
             <thead>
               <tr>
                 <th>Year</th><th>{series.name('cup').replace(/ Series$/, '')} Champion</th><th>Owner</th>

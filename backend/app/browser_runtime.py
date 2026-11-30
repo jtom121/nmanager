@@ -198,6 +198,7 @@ def start(data_dir, quiet=True):
     db.FILE_STORAGE_DIR = data_dir
     from app import main
     _main = main
+    main.RESTORE_AFTER_FAILURE = _restore_after_failure
     main.on_startup()
     _routes.clear()
     for method, path, fn in main.app.route_list:
@@ -290,6 +291,16 @@ def persist_current():
     if os.path.exists(_legacy_current_path()):
         os.remove(_legacy_current_path())
     return True
+
+
+def _restore_after_failure():
+    """A request failed partway: go back to the league as last stored (the
+    worker stores it right after each change; see engine-worker.js)."""
+    from app.simulation import state
+    if restore_current():
+        return
+    if _main.CURRENT_STATE is not None:
+        state.load_state(_main.CURRENT_STATE)
 
 
 def restore_current():

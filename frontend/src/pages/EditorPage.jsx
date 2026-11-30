@@ -111,10 +111,30 @@ export function SignatureCelebrationField({ initialValue, setEdits }) {
   );
 }
 
-export function randomizeDriverName(setEdits, gender, nameLists) {
-  const maleNames = nameLists?.male_first_names?.length ? nameLists.male_first_names : FALLBACK_MALE_FIRST_NAMES;
-  const femaleNames = nameLists?.female_first_names?.length ? nameLists.female_first_names : FALLBACK_FEMALE_FIRST_NAMES;
-  const lastNames = nameLists?.last_names?.length ? nameLists.last_names : FALLBACK_LAST_NAMES;
+// The names for a driver's home: their country's (from "Region, Country"
+// or "Country"), else the American lists.
+function countryNamePool(nameLists, home) {
+  const text = String(home || '').trim();
+  if (!text || text.endsWith(', USA')) return null;
+  const parts = text.split(', ');
+  const country = parts[parts.length - 1];
+  const entry = nameLists?.countries?.[country];
+  if (!entry) return null;
+  const region = parts.length > 1 ? parts[0] : null;
+  if (entry.alt) {
+    const useAlt = region ? entry.alt_regions.includes(region) : Math.random() < (entry.alt_share || 0);
+    if (useAlt) return entry.alt;
+  }
+  return entry;
+}
+
+export function randomizeDriverName(setEdits, gender, nameLists, home) {
+  const pool = countryNamePool(nameLists, home);
+  const maleNames = pool?.male?.length ? pool.male : nameLists?.male_first_names?.length ? nameLists.male_first_names : FALLBACK_MALE_FIRST_NAMES;
+  const femaleNames = pool?.female?.length ? pool.female : nameLists?.female_first_names?.length ? nameLists.female_first_names : FALLBACK_FEMALE_FIRST_NAMES;
+  const lastNames = pool
+    ? ((gender === 'female' ? pool.female_last : pool.last) || pool.last)
+    : (nameLists?.last_names?.length ? nameLists.last_names : FALLBACK_LAST_NAMES);
   const firstNames = gender === 'female' ? femaleNames : maleNames;
   const usedNames = new Set(nameLists?.used_names || []);
 
@@ -201,7 +221,7 @@ function DriverRow({ driver, teams, nameLists, onRefresh }) {
             onChange={(e) => setEdits((p) => ({ ...p, new_name: e.target.value }))} />
           <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
             <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '2px 8px' }}
-              onClick={() => randomizeDriverName(setEdits, merged.gender || 'male', nameLists)}>
+              onClick={() => randomizeDriverName(setEdits, merged.gender || 'male', nameLists, merged.home)}>
               🔀 RANDOMIZE NAME
             </button>
             <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '2px 8px' }}

@@ -60,7 +60,7 @@ export default function ManufacturerHistory() {
           <>
           <YearSortToggle dir={dir} onChange={setDir} />
           <div className="table-scroll">
-            <table>
+            <table className="freeze-year">
               <thead>
                 <tr><th>Year</th><th>Champion</th><th>Wins</th><th>Points</th><th>Runner-Up</th></tr>
               </thead>

@@ -113,7 +113,7 @@ function Flips() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Rolls</th></tr></thead>
           <tbody>
             {sortByYear(data, dir).map((f, idx) => (
@@ -158,7 +158,7 @@ function MostDominantRaces() {
         <button className={`year-sort-btn${byPercent ? ' active' : ''}`} onClick={() => setByPercent(true)}>Sort by %</button>
       </div>
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Laps Led</th><th>%</th><th>Finish</th></tr></thead>
           <tbody>
             {rows.map((r) => (
@@ -209,7 +209,7 @@ function PhotoFinishes() {
       </div>
       {sortMode === 'chronological' && <YearSortToggle dir={dir} onChange={setDir} />}
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead>
             <tr>
               <th>Year</th><th>Race #</th><th>Race</th><th>Winner</th><th>2nd</th><th>Margin</th>
@@ -254,7 +254,7 @@ function Injuries() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Out For</th><th>Substitute</th></tr></thead>
           <tbody>
             {sortByYear(data, dir).map((i, idx) => (
@@ -290,7 +290,7 @@ function Suspensions() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Length</th><th>Reason</th></tr></thead>
           <tbody>
             {sortByYear(data, dir).map((s, idx) => (
@@ -409,7 +409,7 @@ function RookiesOfTheYear() {
   return (
     <div>
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Team</th><th>Pos</th><th>Pts</th><th>Wins</th><th>T5</th><th>T10</th></tr></thead>
           <tbody>
             {data.map((r) => (
@@ -539,7 +539,7 @@ function FirstTimeWinners() {
       </div>
       {sortMode === 'chronological' && <YearSortToggle dir={dir} onChange={setDir} />}
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Career Start</th></tr></thead>
           <tbody>
             {sorted.map((w, idx) => (
@@ -620,7 +620,7 @@ function Disqualifications() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead>
             <tr><th>Year</th><th>Race #</th><th>Race</th><th>Car #</th><th>Driver</th><th>Team</th><th>Finished</th><th>Penalty</th></tr>
           </thead>
@@ -660,7 +660,7 @@ function PostRaceFights() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead>
             <tr><th>Year</th><th>Race #</th><th>Race</th><th>Drivers</th><th>What Happened</th></tr>
           </thead>
@@ -708,7 +708,7 @@ function FinishesTable({ rows, showThird, openDriver, openTeam, emptyText, rowPr
   if (!rows || rows.length === 0) return <EmptyState>{emptyText}</EmptyState>;
   return (
     <div className="table-scroll">
-      <table>
+      <table className="freeze-year">
         <thead>
           <tr>
             <th>Year</th><th>Race #</th><th>Race</th><th>Team</th><th>1st Place</th><th>2nd Place</th>
@@ -767,7 +767,7 @@ function GrandSlams() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th></tr></thead>
           <tbody>
             {sortByYear(data, dir).map((g, idx) => (
@@ -804,7 +804,7 @@ function PoleAwards() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <table className="freeze-year">
           <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Poles</th></tr></thead>
           <tbody>
             {sortByYear(data, dir).map((y) => (
@@ -952,7 +952,7 @@ function RegularSeasonChamps() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-      <table>
+      <table className="freeze-year">
         <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Team</th><th>Wins</th><th>Pts</th><th>Finish</th></tr></thead>
         <tbody>
           {sortByYear(data, dir).map(r => (
@@ -1311,7 +1311,7 @@ function AllStarWinners() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-      <table>
+      <table className="freeze-year">
         <thead><tr><th>Year</th><th>Winner</th><th>Open Winner</th><th>Track</th></tr></thead>
         <tbody>
           {sortByYear(data, dir).map(r => (
@@ -1345,7 +1345,7 @@ function ClashWinners() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-      <table>
+      <table className="freeze-year">
         <thead><tr><th>Year</th><th>Winner</th><th>Team</th><th>Field</th></tr></thead>
         <tbody>
           {sortByYear(data, dir).map(r => (
@@ -1380,7 +1380,7 @@ function DuelWinners() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-      <table>
+      <table className="freeze-year">
         <thead><tr><th>Year</th><th>Duel 1 Winner</th><th>Duel 2 Winner</th></tr></thead>
         <tbody>
           {sortByYear(data, dir).map(r => (

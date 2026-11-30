@@ -202,7 +202,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
               <div>
                 <div className="section-heading">RACE WINS</div>
                 <div className="table-scroll" style={{ maxHeight: '16.25rem', overflowY: 'auto' }}>
-                  <table>
+                  <table className="freeze-year">
                     <thead>
                       <tr><th>Year</th><th>Race</th><th>#</th><th>Driver</th></tr>
                     </thead>
