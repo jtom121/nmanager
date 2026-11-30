@@ -275,7 +275,7 @@ export const api = {
   raceWeekendRunQualifying: () => post('/api/race-weekend/qualifying'),
   raceWeekendRunRace: () => post('/api/race-weekend/race'),
   lowerSeriesStatus: (series) => get(`/api/race-weekend/lower-series/${series}/status`),
-  lowerSeriesRun: (series) => post(`/api/race-weekend/lower-series/${series}/run`, {}),
+  lowerSeriesRun: (series, slot) => post(`/api/race-weekend/lower-series/${series}/run${slot != null ? `?slot=${slot}` : ''}`, {}),
   lowerSeriesLastResult: (series) => get(`/api/race-weekend/lower-series/${series}/last-result`),
   lowerSeriesStandings: (series) => get(`/api/history/lower-series/${series}/standings`),
   lowerSeriesSchedule: (series) => get(`/api/history/lower-series/${series}/schedule`),
@@ -386,6 +386,9 @@ export const api = {
   historyMiscDominantRaces: () => get('/api/history/misc/dominant-races'),
   seriesInfo: () => get('/api/series'),
   updateSeries: (body) => post('/api/commissioner/series', body),
+  // International / player-made series: create, get, update, add_track,
+  // update_track, remove_track, delete.
+  extraSeries: (action, key, data) => post(`/api/commissioner/extra-series/${action}`, { key: key ?? null, data: data || {} }),
   knownDriverNames: () => get('/api/known-driver-names'),
 
   // Save / Load

@@ -325,15 +325,29 @@ function MiniStandingsBox({ openDriver }) {
 }
 
 /**
- * The Development Series box on the Race Weekend and Speedweeks pages: a
- * button per lower series running this season (the player's names for
- * them) -- run this week's race, or view it once run -- and the chosen
- * series' results. `weekKey` resets it for a new week; `active` /
+ * The Development Series and International Series boxes on the Race Weekend
+ * and Speedweeks pages: a button per race this weekend -- run it, or view
+ * it once run -- and the chosen race's results. A series racing its own
+ * track says where ("CANADA SERIES @ CTMP"); the Euro Series' two races
+ * each get a button. `weekKey` resets it for a new week; `active` /
  * `setActive` share the page's one-panel-at-a-time choice.
  */
 export function DevelopmentSeriesBox({ weekKey, active, setActive, openDriver }) {
   const series = useSeriesInfo();
-  const keys = series.lower;
+  return (
+    <>
+      <SeriesRaceBox title="DEVELOPMENT SERIES" keys={series.development} weekKey={weekKey} active={active}
+        setActive={setActive} openDriver={openDriver} />
+      {series.international.length > 0 && (
+        <SeriesRaceBox title="INTERNATIONAL SERIES" keys={series.international} weekKey={weekKey} active={active}
+          setActive={setActive} openDriver={openDriver} international />
+      )}
+    </>
+  );
+}
+
+function SeriesRaceBox({ title, keys, weekKey, active, setActive, openDriver, international = false }) {
+  const series = useSeriesInfo();
   const [statuses, setStatuses] = useState({});
   const [results, setResults] = useState({});
   const [busyKey, setBusyKey] = useState(null);
@@ -346,14 +360,35 @@ export function DevelopmentSeriesBox({ weekKey, active, setActive, openDriver })
     keys.forEach(loadStatus);
   }, [weekKey, keys.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const run = async (key) => {
-    setBusyKey(key);
+  // One button per race: a weekly series' race, or each of an
+  // International/player-made series' races this weekend.
+  const buttons = [];
+  keys.forEach((key) => {
+    const status = statuses[key];
+    const name = series.name(key).toUpperCase();
+    if (status?.races && status.races.length) {
+      status.races.forEach((race) => {
+        const where = international ? `${name} @ ${race.track.toUpperCase()}` : name;
+        buttons.push({
+          id: `${key}:${race.slot}`, key, slot: race.slot, on: true, done: race.already_run,
+          label: race.weekend_races > 1 ? `${where} — RACE ${race.race_in_weekend}` : where,
+        });
+      });
+    } else if (!international || !status) {
+      buttons.push({ id: key, key, slot: null, on: !!status?.races_this_week, done: !!status?.already_run, label: name });
+    } else {
+      buttons.push({ id: key, key, slot: null, on: false, done: false, label: name });
+    }
+  });
+
+  const run = async (button) => {
+    setBusyKey(button.id);
     setError(null);
     try {
-      const res = await api.lowerSeriesRun(key);
-      setResults((prev) => ({ ...prev, [key]: res }));
-      loadStatus(key);
-      setActive(key);
+      const res = await api.lowerSeriesRun(button.key, button.slot);
+      setResults((prev) => ({ ...prev, [button.id]: res }));
+      loadStatus(button.key);
+      setActive(button.id);
     } catch (err) {
       setError(err);
     } finally {
@@ -363,26 +398,22 @@ export function DevelopmentSeriesBox({ weekKey, active, setActive, openDriver })
 
   return (
     <div className="box">
-      <div className="box-title">DEVELOPMENT SERIES</div>
+      <div className="box-title">{title}</div>
       <ErrorBox error={error} />
       <div className="cta-row">
-        {keys.map((key) => {
-          const status = statuses[key];
-          const label = series.name(key).toUpperCase();
-          return (
-            <button key={key} className="cta secondary" disabled={!status?.races_this_week || busyKey === key} onClick={() => run(key)}>
-              {!status?.races_this_week
-                ? `${label} (OFF THIS WEEK)`
-                : busyKey === key
-                  ? 'RUNNING...'
-                  : status?.already_run ? `VIEW ${label} RESULTS` : label}
-            </button>
-          );
-        })}
+        {buttons.map((b) => (
+          <button key={b.id} className="cta secondary" disabled={!b.on || busyKey === b.id} onClick={() => run(b)}>
+            {!b.on
+              ? `${b.label} (OFF THIS WEEK)`
+              : busyKey === b.id
+                ? 'RUNNING...'
+                : b.done ? `VIEW ${b.label} RESULTS` : b.label}
+          </button>
+        ))}
       </div>
-      {keys.map((key) => (active === key && results[key] ? (
-        <ChaseDriversContext.Provider key={key} value={new Set(statuses[key]?.chase_drivers || [])}>
-          <LowerSeriesResultView result={results[key]} openDriver={openDriver} autoWatch />
+      {buttons.map((b) => (active === b.id && results[b.id] ? (
+        <ChaseDriversContext.Provider key={b.id} value={new Set(statuses[b.key]?.chase_drivers || [])}>
+          <LowerSeriesResultView result={results[b.id]} openDriver={openDriver} autoWatch />
         </ChaseDriversContext.Provider>
       ) : null))}
     </div>
@@ -613,7 +644,7 @@ function LowerSeriesStageTable({ title, rows, openDriver }) {
 export function LowerSeriesResultView({ result, openDriver, autoWatch = false, defaultShowFull = false, openEvents = false }) {
   // Results are saved under the series' own label; show the player's name for it.
   const seriesNames = useSeriesInfo();
-  const seriesKey = { 'National Series': 'national', 'Truck Series': 'truck', 'ARCA Series': 'arca', 'EV Series': 'ev', 'Junior Series': 'junior' }[result?.series];
+  const seriesKey = seriesNames.keyForLabel(result?.series);
   const seriesLabel = seriesKey ? seriesNames.name(seriesKey) : result?.series;
   const [showFull, setShowFull] = useState(defaultShowFull);
   // Watch Races: the results stay hidden until Race Events is closed.

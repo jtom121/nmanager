@@ -502,20 +502,307 @@ function SeriesRow({ row, appliesNow, onSaved }) {
   );
 }
 
+const TRACK_TYPE_LABELS = {
+  short_track: 'Short Track', intermediate: 'Intermediate', road_course: 'Road Course',
+  superspeedway: 'Superspeedway', dirt_track: 'Dirt Track',
+};
+
 function SeriesPanel() {
   const { info, ready } = useSeriesInfo();
+  const [editing, setEditing] = useState(null);
   if (!ready) return <Loading />;
+  const groups = [
+    ['CUP & DEVELOPMENT SERIES', info.series.filter((r) => r.category !== 'international')],
+    ['INTERNATIONAL SERIES', info.series.filter((r) => r.category === 'international')],
+  ];
   return (
     <div className="box">
       <div className="box-title">SERIES</div>
       <p className="muted" style={{ marginTop: 0 }}>
-        Rename any series, and turn the development series on or off. A series that's off doesn't sign drivers,
+        Rename any series, and turn the others on or off. A series that's off doesn't sign drivers,
         run races or show in NASCAR History (drivers' past stats in it stay on their pages).
         {info.applies_now ? ' Changes made now apply to this season.' : ' Turning one on or off now takes effect next season.'}
       </p>
-      {info.series.map((row) => (
-        <SeriesRow key={row.key} row={row} appliesNow={info.applies_now} onSaved={() => {}} />
+      {groups.map(([title, rows]) => rows.length > 0 && (
+        <div key={title}>
+          <div className="section-heading">{title}</div>
+          {rows.map((row) => (
+            <div key={row.key}>
+              <SeriesRow row={row} appliesNow={info.applies_now} onSaved={() => {}} />
+              {(row.category === 'international' || row.custom) && (
+                <div className="cta-row" style={{ marginTop: '-0.25rem', marginBottom: '0.75rem' }}>
+                  <button className="cta secondary" onClick={() => setEditing(editing === row.key ? null : row.key)}>
+                    {editing === row.key ? 'CLOSE' : 'SCHEDULE & TRACKS'}
+                  </button>
+                </div>
+              )}
+              {editing === row.key && <ExtraSeriesEditor seriesKey={row.key} onClose={() => setEditing(null)} />}
+            </div>
+          ))}
+        </div>
       ))}
+      <CreateSeriesForm countries={info.countries || []} onCreated={(key) => setEditing(key)} />
+    </div>
+  );
+}
+
+function CreateSeriesForm({ countries, onCreated }) {
+  const [form, setForm] = useState({ name: '', category: 'international', country: 'Canada', races_per_weekend: 1 });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const set = (patch) => setForm((p) => ({ ...p, ...patch }));
+  const create = async () => {
+    setBusy(true); setError(null);
+    try {
+      const res = await api.extraSeries('create', null, form);
+      await refreshSeriesInfo();
+      setForm((p) => ({ ...p, name: '' }));
+      onCreated(res.detail.key);
+    } catch (e) { setError(e); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div style={{ marginTop: '1rem' }}>
+      <div className="section-heading">CREATE A SERIES</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        An International Series races its own tracks in one country (or across Europe) with drivers from there; a
+        Development Series races at the Cup track on the weekends you pick, with its own U.S. drivers. Both work like
+        the EV and Junior Series: drivers in their own cars, no stages or Chase. A new series starts off -- add its
+        tracks and schedule, then turn it on.
+      </p>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(10rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
+        <label style={{ fontSize: '0.9rem' }}>Name:<br />
+          <input type="text" maxLength={40} value={form.name} style={{ width: '100%' }} onChange={(e) => set({ name: e.target.value })} /></label>
+        <label style={{ fontSize: '0.9rem' }}>Type:<br />
+          <select value={form.category} style={{ width: '100%' }} onChange={(e) => set({ category: e.target.value })}>
+            <option value="international">International Series</option>
+            <option value="developmental">Development Series</option>
+          </select></label>
+        {form.category === 'international' && (
+          <>
+            <label style={{ fontSize: '0.9rem' }}>Country:<br />
+              <select value={form.country} style={{ width: '100%' }} onChange={(e) => set({ country: e.target.value })}>
+                {countries.map((c) => <option key={c} value={c}>{c === 'Europe' ? 'Europe (all European countries)' : c}</option>)}
+              </select></label>
+            <label style={{ fontSize: '0.9rem' }}>Races per weekend:<br />
+              <select value={form.races_per_weekend} style={{ width: '100%' }} onChange={(e) => set({ races_per_weekend: parseInt(e.target.value, 10) })}>
+                <option value={1}>One</option><option value={2}>Two (doubleheaders)</option>
+              </select></label>
+          </>
+        )}
+      </div>
+      <ErrorBox error={error} />
+      <button className="cta" disabled={busy || !form.name.trim()} onClick={create}>{busy ? 'CREATING...' : 'CREATE SERIES'}</button>
+    </div>
+  );
+}
+
+function ExtraSeriesEditor({ seriesKey, onClose }) {
+  const [detail, setDetail] = useState(null);
+  const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [rounds, setRounds] = useState([]);
+  const [weeks, setWeeks] = useState([]);
+  const [settings, setSettings] = useState({});
+  const [newTrack, setNewTrack] = useState({ mode: 'new', name: '', type: 'short_track', track_length: 0.5, existing: '' });
+  const [addAt, setAddAt] = useState('');
+
+  const adopt = (d) => {
+    setDetail(d);
+    setRounds(d.rounds || []);
+    setWeeks(d.weeks || []);
+    setSettings({
+      races_per_weekend: d.races_per_weekend, race_miles: d.race_miles, short_track_laps: d.short_track_laps,
+      ft_low: (d.full_time_range || [15, 20])[0], ft_high: (d.full_time_range || [15, 20])[1], country: d.country,
+    });
+    setAddAt((d.tracks[0] || {}).name || '');
+  };
+  useEffect(() => {
+    api.extraSeries('get', seriesKey).then((r) => adopt(r.detail)).catch(setError);
+  }, [seriesKey]);
+
+  const call = async (action, data, message) => {
+    setBusy(true); setError(null); setNotice(null);
+    try {
+      const res = action === 'delete' ? await api.extraSeries('delete', seriesKey) : await api.extraSeries(action, seriesKey, data);
+      if (action === 'delete') { await refreshSeriesInfo(); onClose(); return; }
+      adopt(res.detail);
+      if (message) setNotice(res.applies_now === false ? `${message} It takes effect next season (this season's races have started).` : message);
+      await refreshSeriesInfo();
+    } catch (e) { setError(e); }
+    finally { setBusy(false); }
+  };
+
+  if (error && !detail) return <ErrorBox error={error} />;
+  if (!detail) return <Loading />;
+  const intl = detail.category === 'international';
+  const move = (i, d) => setRounds((r) => {
+    const next = [...r]; const j = i + d;
+    if (j < 0 || j >= next.length) return r;
+    [next[i], next[j]] = [next[j], next[i]];
+    return next;
+  });
+  const per = settings.races_per_weekend || 1;
+
+  return (
+    <div className="box" style={{ marginBottom: '1rem' }}>
+      <div className="box-title">{detail.name.toUpperCase()} — SCHEDULE & TRACKS</div>
+      <ErrorBox error={error} />
+      {notice && <p className="muted">{notice}</p>}
+
+      <div className="section-heading">SETTINGS</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(9rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
+        {intl && (
+          <label style={{ fontSize: '0.9rem' }}>Races per weekend:<br />
+            <select value={per} style={{ width: '100%' }} onChange={(e) => setSettings((p) => ({ ...p, races_per_weekend: parseInt(e.target.value, 10) }))}>
+              <option value={1}>One</option><option value={2}>Two</option>
+            </select></label>
+        )}
+        <label style={{ fontSize: '0.9rem' }}>Race length (miles):<br />
+          <input type="number" min={25} max={600} value={settings.race_miles ?? ''} style={{ width: '100%' }}
+            onChange={(e) => setSettings((p) => ({ ...p, race_miles: parseInt(e.target.value, 10) || '' }))} /></label>
+        <label style={{ fontSize: '0.9rem' }}>Short track laps:<br />
+          <input type="number" min={25} max={600} value={settings.short_track_laps ?? ''} style={{ width: '100%' }}
+            onChange={(e) => setSettings((p) => ({ ...p, short_track_laps: parseInt(e.target.value, 10) || '' }))} /></label>
+        <label style={{ fontSize: '0.9rem' }}>Full-time drivers (fewest):<br />
+          <input type="number" min={5} max={36} value={settings.ft_low ?? ''} style={{ width: '100%' }}
+            onChange={(e) => setSettings((p) => ({ ...p, ft_low: parseInt(e.target.value, 10) || '' }))} /></label>
+        <label style={{ fontSize: '0.9rem' }}>Full-time drivers (most):<br />
+          <input type="number" min={5} max={36} value={settings.ft_high ?? ''} style={{ width: '100%' }}
+            onChange={(e) => setSettings((p) => ({ ...p, ft_high: parseInt(e.target.value, 10) || '' }))} /></label>
+      </div>
+      <div className="cta-row">
+        <button className="cta secondary" disabled={busy} onClick={() => call('update', {
+          ...(intl ? { races_per_weekend: per } : {}), race_miles: settings.race_miles, short_track_laps: settings.short_track_laps,
+          full_time_range: [settings.ft_low, settings.ft_high],
+        }, 'Settings saved.')}>SAVE SETTINGS</button>
+      </div>
+
+      {intl ? (
+        <>
+          <div className="section-heading">TRACKS</div>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>Track</th><th>Type</th><th>Length</th><th>Race</th><th>Laps</th><th /></tr></thead>
+              <tbody>
+                {detail.tracks.length === 0 && <tr><td colSpan={6} className="muted">No tracks yet -- add one below.</td></tr>}
+                {detail.tracks.map((t) => (
+                  <tr key={t.name}>
+                    <td>{t.name}{t.shared && <span className="muted"> (shared)</span>}</td>
+                    <td>{TRACK_TYPE_LABELS[t.type] || t.type}</td>
+                    <td>{t.track_length} mi</td>
+                    <td>{t.race_name}</td>
+                    <td>{t.laps}</td>
+                    <td><button className="cta secondary" disabled={busy} onClick={() => call('remove_track', { track: t.name }, `${t.name} removed.`)}>REMOVE</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ display: 'flex', gap: '0.375rem', flexWrap: 'wrap', alignItems: 'flex-end', margin: '0.5rem 0' }}>
+            <label style={{ fontSize: '0.9rem' }}>Add:<br />
+              <select value={newTrack.mode} onChange={(e) => setNewTrack((p) => ({ ...p, mode: e.target.value }))}>
+                <option value="new">A new track</option>
+                <option value="existing">An existing track</option>
+              </select></label>
+            {newTrack.mode === 'new' ? (
+              <>
+                <label style={{ fontSize: '0.9rem' }}>Name:<br />
+                  <input type="text" maxLength={40} value={newTrack.name} onChange={(e) => setNewTrack((p) => ({ ...p, name: e.target.value }))} /></label>
+                <label style={{ fontSize: '0.9rem' }}>Type:<br />
+                  <select value={newTrack.type} onChange={(e) => setNewTrack((p) => ({ ...p, type: e.target.value }))}>
+                    {detail.track_types.map((k) => <option key={k} value={k}>{TRACK_TYPE_LABELS[k] || k}</option>)}
+                  </select></label>
+                <label style={{ fontSize: '0.9rem' }}>Length (mi):<br />
+                  <input type="number" step="0.001" min={0.1} max={5} value={newTrack.track_length} style={{ width: '6rem' }}
+                    onChange={(e) => setNewTrack((p) => ({ ...p, track_length: parseFloat(e.target.value) || '' }))} /></label>
+              </>
+            ) : (
+              <label style={{ fontSize: '0.9rem' }}>Track:<br />
+                <select value={newTrack.existing} onChange={(e) => setNewTrack((p) => ({ ...p, existing: e.target.value }))}>
+                  <option value="">Pick a track...</option>
+                  {[...detail.cup_tracks, ...detail.other_series_tracks].filter((n) => !detail.tracks.some((t) => t.name === n))
+                    .map((n) => <option key={n} value={n}>{n}</option>)}
+                </select></label>
+            )}
+            <button className="cta secondary" disabled={busy || (newTrack.mode === 'new' ? !newTrack.name.trim() : !newTrack.existing)}
+              onClick={() => call('add_track', newTrack.mode === 'new'
+                ? { name: newTrack.name, type: newTrack.type, track_length: newTrack.track_length }
+                : { name: newTrack.existing, shared: true }, 'Track added -- put it on the schedule below.')}>ADD TRACK</button>
+          </div>
+
+          <div className="section-heading">SCHEDULE</div>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Races in order{per > 1 ? `, paired into race weekends (${per} races each)` : ''}. Its race weekends are spread
+            evenly across the Cup season.
+          </p>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>#</th><th>Track</th><th /></tr></thead>
+              <tbody>
+                {rounds.length === 0 && <tr><td colSpan={3} className="muted">No races yet.</td></tr>}
+                {rounds.map((name, i) => (
+                  <tr key={`${i}-${name}`}>
+                    <td className="pos-num">{i + 1}{per > 1 && <span className="muted"> (wknd {Math.floor(i / per) + 1})</span>}</td>
+                    <td>{name}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <button className="nav-btn" onClick={() => move(i, -1)} disabled={i === 0}>▲</button>
+                      <button className="nav-btn" onClick={() => move(i, 1)} disabled={i === rounds.length - 1}>▼</button>
+                      <button className="nav-btn" onClick={() => setRounds((r) => r.filter((_x, k) => k !== i))}>✕</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ display: 'flex', gap: '0.375rem', flexWrap: 'wrap', alignItems: 'flex-end', margin: '0.5rem 0' }}>
+            <select value={addAt} onChange={(e) => setAddAt(e.target.value)}>
+              {detail.tracks.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+            </select>
+            <button className="cta secondary" disabled={!addAt} onClick={() => setRounds((r) => [...r, addAt])}>ADD RACE</button>
+            <button className="cta" disabled={busy} onClick={() => call('update', { rounds }, 'Schedule saved.')}>SAVE SCHEDULE</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="section-heading">RACE WEEKENDS</div>
+          <p className="muted" style={{ marginTop: 0 }}>Pick the Cup weekends it races (at that weekend's Cup track).</p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(12rem, 1fr))', gap: '0.25rem' }}>
+            {detail.cup_weeks.map((w) => (
+              <label key={w.week} style={{ fontSize: '0.85rem', display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                <input type="checkbox" checked={weeks.includes(w.week)}
+                  onChange={(e) => setWeeks((p) => (e.target.checked ? [...p, w.week] : p.filter((x) => x !== w.week)).sort((a, b) => a - b))} />
+                {w.week}. {w.track}
+              </label>
+            ))}
+          </div>
+          <div className="cta-row" style={{ marginTop: '0.5rem' }}>
+            <button className="cta" disabled={busy} onClick={() => call('update', { weeks }, 'Race weekends saved.')}>SAVE RACE WEEKENDS</button>
+          </div>
+        </>
+      )}
+
+      <div className="section-heading">THIS SEASON</div>
+      {detail.season.length === 0
+        ? <p className="muted">No races this season.</p>
+        : (
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>#</th><th>Cup week</th><th>Race</th></tr></thead>
+              <tbody>
+                {detail.season.map((r) => (
+                  <tr key={r.race_number}><td className="pos-num">{r.race_number}</td><td>{r.week}</td><td>{r.race_name}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      {!detail.builtin && !detail.has_raced && (
+        <div className="cta-row" style={{ marginTop: '0.75rem' }}>
+          <button className="cta secondary" disabled={busy} onClick={() => call('delete', null)}>DELETE THIS SERIES</button>
+        </div>
+      )}
     </div>
   );
 }

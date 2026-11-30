@@ -107,7 +107,7 @@ function DriversTab({ openDriver, openTeam }) {
       <DriverSeriesTable title={`${series.name('cup').toUpperCase()} DRIVERS`} rows={data.cup || []} openDriver={openDriver} openTeam={openTeam} />
       {series.lower.map((key) => (
         <DriverSeriesTable key={key} title={`${series.name(key).toUpperCase()} DRIVERS`} rows={data[key] || []} lower openDriver={openDriver}
-          numbersPending={!['ev', 'junior'].includes(key) && (data[key] || []).length > 0 && !data[`${key}_numbers_set`]} />
+          numbersPending={!series.ownCars(key) && (data[key] || []).length > 0 && !data[`${key}_numbers_set`]} />
       ))}
     </div>
   );

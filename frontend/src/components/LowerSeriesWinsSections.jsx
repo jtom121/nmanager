@@ -18,7 +18,9 @@ export default function LowerSeriesWinsSections({ driver }) {
   const seriesInfo = useSeriesInfo();
   return (
     <>
-      {WIN_SECTIONS.map(({ key, series }) => {
+      {[...WIN_SECTIONS, ...seriesInfo.allLower
+        .filter((k) => !WIN_SECTIONS.some((sec) => sec.series === k))
+        .map((k) => ({ key: `${k}_series_wins`, series: k }))].map(({ key, series }) => {
         const heading = `${seriesInfo.name(series).toUpperCase()} WINS`;
         const wins = driver[key];
         if (!wins || wins.length === 0) return null;

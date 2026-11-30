@@ -13,6 +13,14 @@ const SERIES_SECTIONS = [
   { series: 'Junior Series', key: 'junior' },
 ];
 
+// The built-in ones above, then the International / player-made series.
+function sectionsFor(seriesInfo) {
+  const extra = seriesInfo.allLower
+    .filter((key) => !SERIES_SECTIONS.some((sec) => sec.key === key))
+    .map((key) => ({ key, series: seriesInfo.row(key)?.label || key }));
+  return [...SERIES_SECTIONS, ...extra];
+}
+
 /**
  * A driver's National Series and Truck Series stats, each in its own section
  * (only shown if they've raced that series): career totals first, then the
@@ -24,7 +32,7 @@ export default function LowerSeriesStatsSections({ rows, totals }) {
   if (!rows || rows.length === 0) return null;
   return (
     <>
-      {SERIES_SECTIONS.map(({ series, key }) => {
+      {sectionsFor(seriesInfo).map(({ series, key }) => {
         const heading = `${seriesInfo.name(key).toUpperCase()} STATS`;
         const seriesRows = rows.filter((y) => y.series === series);
         if (seriesRows.length === 0) return null;

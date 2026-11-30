@@ -1014,8 +1014,8 @@ function CatalogRaceRow({ race, onSaved, street }) {
   );
 }
 
-function AddRaceForm({ track, isNewTrack, onSaved }) {
-  const blank = { track: '', type: 'intermediate', track_length: 1.5, street: false, race_name: '', laps: 300 };
+function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
+  const blank = { track: '', type: 'intermediate', track_length: 1.5, street: false, race_name: '', laps: 300, intl: '', addToSchedule: true };
   const [form, setForm] = useState(blank);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -1024,9 +1024,10 @@ function AddRaceForm({ track, isNewTrack, onSaved }) {
   const add = async () => {
     setBusy(true); setError(null);
     try {
-      onSaved(await api.editorAddCatalogRace(trackName, {
-        race_name: form.race_name, laps: form.laps, type: form.type, track_length: form.track_length, street: form.street,
-      }));
+      onSaved(await api.editorAddCatalogRace(trackName, form.intl
+        // A track for one International Series only.
+        ? { intl_series: form.intl, race_name: form.race_name, type: form.type, track_length: form.track_length, add_to_schedule: form.addToSchedule }
+        : { race_name: form.race_name, laps: form.laps, type: form.type, track_length: form.track_length, street: form.street }));
       setForm(blank);
     } catch (err) { setError(errText(err)); }
     finally { setBusy(false); }
@@ -1034,6 +1035,13 @@ function AddRaceForm({ track, isNewTrack, onSaved }) {
   return (
     <div style={{ marginTop: '0.5rem' }}>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(10rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
+        {isNewTrack && intlSeries.length > 0 && (
+          <label style={{ fontSize: '0.9rem' }}>Series:<br />
+            <select value={form.intl} style={{ width: '100%' }} onChange={(e) => set({ intl: e.target.value, street: false })}>
+              <option value="">Cup Series (all NASCAR series)</option>
+              {intlSeries.map((ser) => <option key={ser.key} value={ser.key}>{ser.name} only</option>)}
+            </select></label>
+        )}
         {isNewTrack && (
           <>
             <label style={{ fontSize: '0.9rem' }}>Track name:<br />
@@ -1047,23 +1055,33 @@ function AddRaceForm({ track, isNewTrack, onSaved }) {
                 onChange={(e) => set({ track_length: parseFloat(e.target.value) || '' })} /></label>
           </>
         )}
-        <label style={{ fontSize: '0.9rem' }}>{isNewTrack ? 'First Cup race:' : 'Cup race name:'}<br />
+        <label style={{ fontSize: '0.9rem' }}>{form.intl ? 'Race name (optional):' : isNewTrack ? 'First Cup race:' : 'Cup race name:'}<br />
           <input type="text" value={form.race_name} style={{ width: '100%' }} onChange={(e) => set({ race_name: e.target.value })} /></label>
+        {!form.intl && (
         <label style={{ fontSize: '0.9rem' }}>Laps:<br />
           <input type="number" min={1} max={1000} value={form.laps} style={{ width: '100%' }}
             onChange={(e) => set({ laps: parseInt(e.target.value, 10) || '' })} /></label>
+        )}
       </div>
-      {isNewTrack && form.type === 'road_course' && (
+      {form.intl && (
+        <label style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.375rem' }}>
+          <input type="checkbox" checked={form.addToSchedule} onChange={(e) => set({ addToSchedule: e.target.checked })} />
+          Add a race weekend there to its schedule
+        </label>
+      )}
+      {isNewTrack && !form.intl && form.type === 'road_course' && (
         <label style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.375rem' }}>
           <input type="checkbox" checked={form.street} onChange={(e) => set({ street: e.target.checked })} />
           Street course (rotates through the schedule's street-race week)
         </label>
       )}
       <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 0.375rem' }}>
-        National, Truck and ARCA Series races for it are named automatically; edit them after adding.
+        {form.intl
+          ? 'Only that series races here (150 miles, or 150 laps on a short track) -- never the Cup or U.S. series. Manage its schedule under Commissioner.'
+          : 'National, Truck and ARCA Series races for it are named automatically; edit them after adding.'}
       </p>
       {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
-      <button className="cta secondary" disabled={busy || !trackName.trim() || !form.race_name.trim()} onClick={add}>
+      <button className="cta secondary" disabled={busy || !trackName.trim() || (!form.intl && !form.race_name.trim())} onClick={add}>
         {busy ? 'ADDING...' : isNewTrack ? 'ADD TRACK' : 'ADD RACE'}
       </button>
     </div>
@@ -1196,8 +1214,28 @@ function TracksEditor() {
       </div>
       {tracks.length === 0 && <p className="muted">No tracks match.</p>}
       {tracks.map((t) => <TrackCard key={t.name} track={t} onSaved={setFresh} />)}
+      {(catalog.intl_tracks || []).length > 0 && (
+        <>
+          <div className="section-heading" style={{ fontSize: '1.1rem', marginTop: '0.75rem' }}>INTERNATIONAL SERIES TRACKS</div>
+          <p className="muted" style={{ marginTop: 0 }}>Raced only by their series; edit them and their schedules under Commissioner.</p>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>Track</th><th>Series</th><th>Type</th><th>Length</th></tr></thead>
+              <tbody>
+                {catalog.intl_tracks.map((t) => (
+                  <tr key={`${t.series}-${t.name}`}>
+                    <td>{t.name}</td><td>{t.series_name}</td>
+                    <td>{(TRACK_TYPES.find((x) => x.key === t.type) || {}).label || t.type}</td>
+                    <td>{t.track_length} mi</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
       <div className="section-heading" style={{ fontSize: '1.1rem', marginTop: '0.75rem' }}>ADD A NEW TRACK</div>
-      <AddRaceForm isNewTrack onSaved={setFresh} />
+      <AddRaceForm isNewTrack onSaved={setFresh} intlSeries={catalog.intl_series || []} />
     </div>
   );
 }

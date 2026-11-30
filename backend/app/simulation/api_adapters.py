@@ -543,7 +543,7 @@ def api_view_drivers():
             make = (dev_team or {}).get("manufacturer") or source.get("manufacturer")
             if series_key in engine.OWN_CAR_SERIES:
                 # EV / Junior numbers are their own (no teams there).
-                own_numbers = getattr(engine, f"{series_key}_series_numbers")
+                own_numbers = engine.own_car_numbers_dict(series_key)
                 ev_entry = (own_numbers.get(engine.current_year) or {}).get(name) or {}
                 number, colors = ev_entry.get("number"), ev_entry.get("colors")
                 make = source.get("manufacturer")
@@ -566,6 +566,7 @@ def api_view_drivers():
 
     national, truck, arca = lower_rows("national"), lower_rows("truck"), lower_rows("arca")
     ev = lower_rows("ev") if engine.is_series_enabled("ev") else []
+    extra = {key: lower_rows(key) for key in engine.EXTRA_SERIES_KEYS if engine.is_series_enabled(key)}
     junior = lower_rows("junior") if engine.is_series_enabled("junior") else []
     return {
         "cup": cup_rows,
@@ -577,6 +578,7 @@ def api_view_drivers():
         "national_numbers_set": all(r["number"] for r in national if not r["part_time"]),
         "truck_numbers_set": all(r["number"] for r in truck if not r["part_time"]),
         "arca_numbers_set": all(r["number"] for r in arca if not r["part_time"]),
+        **extra,
     }
 
 
@@ -850,7 +852,8 @@ def _lower_series_weekend_entry_lists():
         rows.sort(key=lambda r: engine.sort_car_number_value(r["number"]))
         lists.append({
             "series": key,
-            "label": engine.get_series_name(key),
+            "label": engine.extra_series_weekend_label(key) if key in engine.EXTRA_SERIES_KEYS else engine.get_series_name(key),
+            "international": engine.is_international_series(key),
             "race_name": (info or {}).get("race_name") or engine.get_series_name(key),
             "entries": rows,
             # That series' Chase field, shown in yellow during its Chase.
@@ -977,6 +980,8 @@ def api_lower_series_status(series):
     has already been run (so the frontend can show RUN RACE vs VIEW
     RESULTS without re-simulating on every status check)."""
     series = _lower_series_key(series)
+    if series in engine.EXTRA_SERIES_KEYS:
+        return _extra_series_status(series)
     races_this_week = engine.is_lower_series_race_week(series)
     last_result = engine.lower_series_last_result(series)
     already_run = bool(
@@ -993,12 +998,64 @@ def api_lower_series_status(series):
     }
 
 
-def api_run_lower_series_race(series):
+def _extra_series_status(series):
+    """An International/Commissioner-made series' races this weekend (it
+    can have two), each with whether it's been run."""
+    plan = engine.extra_series_plan(series)
+    history = engine.lower_series_results_history_list(series)
+    enabled = engine.is_series_enabled(series)
+    races = []
+    for slot in (engine.extra_series_week_slots(series) if enabled else []):
+        info = plan[slot]
+        races.append({
+            "slot": slot,
+            "race_number": slot + 1,
+            "track": info["track"],
+            "race_name": info["race_name"],
+            "race_in_weekend": info["race_in_weekend"],
+            "weekend_races": info["weekend_races"],
+            "already_run": bool(slot < len(history) and history[slot]),
+        })
+    return {
+        "series": engine.get_series_name(series),
+        "category": engine.extra_series_defs[series].get("category"),
+        "enabled": enabled,
+        "races_this_week": bool(races),
+        "already_run": bool(races) and all(r["already_run"] for r in races),
+        "races": races,
+        "label": engine.extra_series_weekend_label(series) if races else engine.get_series_name(series),
+        "chase_drivers": [],
+    }
+
+
+def api_run_lower_series_race(series, slot=None):
     """Run this week's race for the given series. Idempotent for the
     current week -- if it's already been run this week, just returns the
     same cached result instead of re-simulating (and double-counting
-    standings stats)."""
+    standings stats). An International/Commissioner-made series: `slot` is
+    which of its races this weekend (default: the next one not yet run)."""
     series = _lower_series_key(series)
+    if series in engine.EXTRA_SERIES_KEYS:
+        status = _extra_series_status(series)
+        if not status["races_this_week"]:
+            return None, f"The {status['series']} doesn't race this week."
+        races = {r["slot"]: r for r in status["races"]}
+        if slot is not None and int(slot) not in races:
+            return None, "That race isn't on this weekend."
+        if slot is None:
+            open_slots = [r["slot"] for r in status["races"] if not r["already_run"]]
+            slot = open_slots[0] if open_slots else status["races"][-1]["slot"]
+        slot = int(slot)
+        if races[slot]["already_run"]:
+            return engine.lower_series_results_history_list(series)[slot], None
+        # A doubleheader's races run in order.
+        for earlier in status["races"]:
+            if earlier["slot"] < slot and not earlier["already_run"]:
+                engine.run_lower_series_race(series, earlier["slot"])
+        result = engine.run_lower_series_race(series, slot)
+        if not result:
+            return None, f"Couldn't build a {status['series']} field this week."
+        return result, None
     status = api_lower_series_status(series)
     if not status["races_this_week"]:
         return None, f"The {status['series']} doesn't race this week."
@@ -1009,6 +1066,18 @@ def api_run_lower_series_race(series):
     if not result:
         return None, f"Couldn't build a {status['series']} field this week."
     return result, None
+
+
+def api_run_all_lower_series_this_week():
+    """Every series' race(s) this week not run yet (idempotent)."""
+    for key in engine.ALL_LOWER_SERIES_KEYS:
+        if key in engine.EXTRA_SERIES_KEYS:
+            if not engine.is_series_enabled(key):
+                continue
+            for _slot in engine.extra_series_week_slots(key):
+                api_run_lower_series_race(key, _slot)
+        else:
+            api_run_lower_series_race(key)
 
 
 def api_lower_series_last_result(series):
@@ -1082,6 +1151,8 @@ def api_lower_series_schedule(series):
     not the Cup race's own name for that week."""
     series = _lower_series_key(series)
     history = engine.lower_series_results_history_list(series)
+    if series in engine.EXTRA_SERIES_KEYS:
+        return _extra_series_schedule_rows(series, history)
     rows = []
     race_count = 0
     for i, track in enumerate(engine.schedule):
@@ -1107,6 +1178,39 @@ def api_lower_series_schedule(series):
             "winner_number": winner_entry.get("number") if winner_entry else None,
             "winner_number_colors": winner_entry.get("number_colors") if winner_entry else None,
             "is_next": (engine.current_race == i) and not saved and not off_week,
+        })
+        rows[-1]["miles"] = _race_miles(rows[-1]["laps"], rows[-1]["track_length"])
+    return rows
+
+
+def _extra_series_schedule_rows(series, history):
+    """An International/Commissioner-made series' season: one row per race
+    (its own tracks; "week" is the Cup weekend it runs on)."""
+    plan = engine.extra_series_plan(series)
+    next_slot = next((i for i, _s in enumerate(plan) if not (i < len(history) and history[i])), None)
+    rows = []
+    for i, slot in enumerate(plan):
+        saved = history[i] if i < len(history) else None
+        winner_entry = saved["results"][0] if saved and saved.get("results") else None
+        week_race = engine.schedule[slot["week"]] if 0 <= slot["week"] < len(engine.schedule) else {}
+        rows.append({
+            "race_number": i + 1,
+            "race_index": i,
+            "name": slot["track"],
+            "race_name": (saved or {}).get("race_name") or slot["race_name"],
+            "laps": slot["laps"],
+            "track_length": slot["track_length"],
+            "type": slot["type"],
+            "off_week": False,
+            "week": slot["week"] + 1,
+            "cup_race": engine.get_race_display_name(week_race) if week_race else None,
+            "race_in_weekend": slot["race_in_weekend"],
+            "weekend_races": slot["weekend_races"],
+            "completed": bool(saved),
+            "winner_name": winner_entry["driver"] if winner_entry else None,
+            "winner_number": winner_entry.get("number") if winner_entry else None,
+            "winner_number_colors": winner_entry.get("number_colors") if winner_entry else None,
+            "is_next": i == next_slot and slot["week"] == engine.current_race,
         })
         rows[-1]["miles"] = _race_miles(rows[-1]["laps"], rows[-1]["track_length"])
     return rows
@@ -1226,11 +1330,7 @@ def api_race_weekend_run_race(pending_session: dict):
     # api_run_lower_series_race() is idempotent (a no-op if it's already
     # been run this week) and self-guards on off weeks, so it's always
     # safe to call here regardless of what the player already did.
-    api_run_lower_series_race("national")
-    api_run_lower_series_race("truck")
-    api_run_lower_series_race("arca")
-    api_run_lower_series_race("ev")
-    api_run_lower_series_race("junior")
+    api_run_all_lower_series_this_week()
 
     engine.current_race = race_index + 1
 
@@ -1602,6 +1702,19 @@ def _lower_race_grid(series, year=None):
     week on the schedule); a finished one from the finishes kept with each
     standings row and that year's winners (None if that season predates
     them)."""
+    if (year is None or year == engine.current_year) and series in engine.EXTRA_SERIES_KEYS:
+        history = engine.lower_series_results_history_list(series)
+        plan = engine.extra_series_plan(series)
+        columns, finishes = [], {}
+        for col, slot in enumerate(plan):
+            saved = history[col] if col < len(history) else None
+            columns.append({"race_number": col + 1, "completed": bool(saved),
+                            "race_name": (saved or {}).get("race_name") or slot["race_name"]})
+            for row in (saved or {}).get("full_results") or (saved or {}).get("results") or []:
+                cell = engine.standings_finish_cell(row)
+                if row.get("driver") and cell is not None:
+                    finishes.setdefault(row["driver"], [None] * len(plan))[col] = cell
+        return {"races": columns, "finishes": finishes}
     if year is None or year == engine.current_year:
         history = engine.lower_series_results_history_list(series)
         weeks = [i for i in range(len(engine.schedule))
@@ -2065,8 +2178,10 @@ def api_schedule():
             # The Schedule Grid: each enabled lower series' race that week
             # (None on its off weeks).
             "lower_series": {
-                key: (_lower_series_week_race_name(key, race, lower_saved[key][i] if i < len(lower_saved[key]) else None, False)
-                      if engine.is_lower_series_week(key, i) else None)
+                key: ((engine.lower_series_race_info(race, key) or {}).get("race_name")
+                      if key in engine.EXTRA_SERIES_KEYS else
+                      _lower_series_week_race_name(key, race, lower_saved[key][i] if i < len(lower_saved[key]) else None, False))
+                if engine.is_lower_series_week(key, i) else None
                 for key in lower_keys
             },
         })
@@ -2918,11 +3033,7 @@ def _run_one_race_quietly():
     # manually ran one of these via the Race Weekend page before triggering
     # skip-ahead, this returns the cached result instead of re-simulating
     # and double-counting that week's standings stats.
-    api_run_lower_series_race("national")
-    api_run_lower_series_race("truck")
-    api_run_lower_series_race("arca")
-    api_run_lower_series_race("ev")
-    api_run_lower_series_race("junior")
+    api_run_all_lower_series_this_week()
     if race_index == engine.REGULAR_SEASON_RACES - 1 and engine.chase_enabled:
         if engine.championship_format == "playoffs":
             engine.apply_playoffs_reset()
@@ -3996,6 +4107,7 @@ def api_driver_lookup(driver_name: str):
         "arca_series_wins": engine.get_driver_lower_series_wins(driver_name, "arca"),
         "ev_series_wins": engine.get_driver_lower_series_wins(driver_name, "ev"),
         "junior_series_wins": engine.get_driver_lower_series_wins(driver_name, "junior"),
+        **{f"{key}_series_wins": engine.get_driver_lower_series_wins(driver_name, key) for key in engine.EXTRA_SERIES_KEYS},
         "history_events": engine.get_driver_history_events(driver_name),
         "accomplishments": accomplishments,
         "scouting_report": scouting_report,
@@ -4340,6 +4452,24 @@ def _real_life_champion_rows():
     return rows
 
 
+def _extra_series_history_fields(year, recap):
+    """International/Commissioner-made series' champions for a season."""
+    out = {}
+    saved = (recap or {}).get("lower_series_champions") or {}
+    for key in engine.EXTRA_SERIES_KEYS:
+        champion = saved.get(key)
+        if champion is None and any((engine.lower_series_standings_dict(key).get(year) or {}).values()) \
+                and engine.is_lower_series_season_complete(year):
+            champion = engine.get_lower_series_champion(key, year=year)
+        if champion in (None, "N/A"):
+            continue
+        field = f"{key}_series_champion"
+        out[field] = champion
+        out[f"{field}_wins"] = _lower_series_season_wins(key, year, champion)
+        out.update(_history_number_fields(field, *_lower_series_season_number(key, year, champion)))
+    return out
+
+
 def api_series_history():
     rows = []
     for year in sorted(engine.standings_history.keys()):
@@ -4378,6 +4508,7 @@ def api_series_history():
             "junior_series_champion_wins": _lower_series_season_wins("junior", year, recap.get("junior_series_champion")),
             **_history_number_fields("junior_series_champion", *_lower_series_season_number(
                 "junior", year, recap.get("junior_series_champion"))),
+            **_extra_series_history_fields(year, recap),
             "rookie_of_year": recap.get("rookie_of_year"),
             **_history_number_fields("rookie_of_year", *_cup_season_number(
                 standings_list, recap.get("rookie_of_year"))),
@@ -7307,17 +7438,257 @@ def api_series_info():
     waiting for next season)."""
     rows = []
     for key in engine.SERIES_KEYS:
+        extra = engine.extra_series_defs.get(key) or {}
+        has_history = key == "cup" or any((engine.lower_series_standings_dict(key) or {}).values())
         rows.append({
             "key": key,
             "name": engine.get_series_name(key),
             "default_name": engine.SERIES_DEFAULT_NAMES[key],
+            # The label its results and stats are saved under.
+            "label": engine.LOWER_SERIES_LABELS.get(key, "Cup Series"),
+            "category": "cup" if key == "cup" else extra.get("category", "developmental"),
+            "country": extra.get("country"),
+            "custom": bool(extra) and not extra.get("builtin"),
+            "races_per_weekend": extra.get("races_per_weekend", 1),
+            # No stages (ARCA and the own-car series).
+            "no_stages": key in ("arca",) + tuple(engine.OWN_CAR_SERIES),
+            "own_cars": key in engine.OWN_CAR_SERIES,
             "enabled": engine.is_series_enabled(key),
             "next_season": (engine.series_enabled_next or {}).get(key),
             "can_disable": key != "cup",
             # Has it ever raced in this save (its stats stay on driver pages).
-            "has_history": key == "cup" or any((engine.lower_series_standings_dict(key) or {}).values()),
+            "has_history": has_history,
+            "can_delete": bool(extra) and not extra.get("builtin") and not engine.extra_series_has_raced(key),
         })
-    return {"series": rows, "applies_now": engine.series_toggle_applies_now()}
+    return {"series": rows, "applies_now": engine.series_toggle_applies_now(),
+            "countries": ["Europe"] + sorted(engine.FOREIGN_COUNTRIES)}
+
+
+# --- Commissioner: International and player-made series ----------------------
+
+EXTRA_TRACK_TYPES = ("short_track", "intermediate", "road_course", "superspeedway", "dirt_track")
+
+
+def _extra_series_detail(key):
+    d = engine.extra_series_defs[key]
+    tracks = []
+    on_schedule = {}
+    for i, name in enumerate(d.get("rounds") or []):
+        on_schedule.setdefault(name, []).append(i + 1)
+    for name, entry in (d.get("tracks") or {}).items():
+        info = engine.extra_track_info(key, name)
+        tracks.append({
+            "name": name, "type": info["type"], "track_length": info["track_length"],
+            "shared": bool(entry.get("shared")),
+            "race_name": engine._extra_race_base_name(key, name, info["type"]),
+            "laps": engine.extra_series_race_laps(key, info["type"], info["track_length"]),
+            "rounds": on_schedule.get(name, []),
+        })
+    plan = engine.extra_series_plan(key)
+    return {
+        "key": key,
+        "name": engine.get_series_name(key),
+        "category": d.get("category"),
+        "country": d.get("country"),
+        "builtin": bool(d.get("builtin")),
+        "enabled": engine.is_series_enabled(key),
+        "races_per_weekend": d.get("races_per_weekend", 1),
+        "race_miles": d.get("race_miles"),
+        "short_track_laps": d.get("short_track_laps"),
+        "full_time_range": d.get("full_time_range"),
+        "tracks": sorted(tracks, key=lambda t: t["name"].lower()),
+        "rounds": list(d.get("rounds") or []),
+        "weeks": [int(w) + 1 for w in d.get("weeks") or []],
+        "season": [{"race_number": i + 1, "week": s["week"] + 1, "track": s["track"], "race_name": s["race_name"]}
+                   for i, s in enumerate(plan)],
+        "cup_weeks": [{"week": i + 1, "track": r.get("name"), "type": r.get("type"),
+                       "race_name": engine.get_race_display_name(r)} for i, r in enumerate(engine.schedule)],
+        "cup_tracks": sorted(n for n in engine.all_cup_track_names() if n),
+        "other_series_tracks": sorted({n for k, other in engine.extra_series_defs.items() if k != key
+                                       for n, t in (other.get("tracks") or {}).items() if not t.get("shared")}),
+        "applies_now": engine.extra_series_schedule_applies_now(key),
+        "has_raced": engine.extra_series_has_raced(key),
+        "track_types": list(EXTRA_TRACK_TYPES),
+    }
+
+
+def _clean_track_fields(data, require=True):
+    out = {}
+    if "type" in data or require:
+        track_type = str(data.get("type") or "").strip()
+        if track_type not in EXTRA_TRACK_TYPES:
+            return None, f"Track type must be one of: {', '.join(EXTRA_TRACK_TYPES)}."
+        out["type"] = track_type
+    if "track_length" in data or require:
+        try:
+            length = float(data.get("track_length"))
+        except (TypeError, ValueError):
+            return None, "Track length must be a number."
+        if not (0.1 <= length <= 5):
+            return None, "Track length must be between 0.1 and 5 miles."
+        out["track_length"] = length
+    if "race_name" in data:
+        out["race_name"] = " ".join(str(data.get("race_name") or "").split()) or None
+    return out, None
+
+
+def api_extra_series_action(action, key=None, data=None):
+    """Commissioner's series tools: make a series ("create"), see one
+    ("get"), change its settings/schedule ("update"), add/edit/remove its
+    tracks ("add_track"/"update_track"/"remove_track"), or remove one the
+    player made that has never raced ("delete")."""
+    data = data or {}
+    try:
+        if action == "create":
+            name = " ".join(str(data.get("name") or "").split())[:40]
+            if not name:
+                return None, "A series needs a name."
+            taken = {engine.get_series_name(k).lower() for k in engine.SERIES_KEYS} \
+                | {v.lower() for v in engine.LOWER_SERIES_LABELS.values()} | {"cup series"}
+            if name.lower() in taken:
+                return None, "Another series already has that name."
+            category = data.get("category")
+            if category not in engine.EXTRA_SERIES_CATEGORIES:
+                return None, "Pick International or Development."
+            country = data.get("country")
+            if category == "international" and country not in (["Europe"] + engine.FOREIGN_COUNTRIES):
+                return None, "Pick the country the series races in."
+            key = engine.create_extra_series(name, category, country, data.get("races_per_weekend") or 1)
+            engine.log_commissioner_action("series", f"{name} created ({'International' if category == 'international' else 'Development'})", series=key)
+            return {"series": api_series_info(), "detail": _extra_series_detail(key)}, None
+        if key not in engine.extra_series_defs:
+            return None, "Unknown series."
+        d = engine.extra_series_defs[key]
+        label = engine.get_series_name(key)
+        if action == "get":
+            return {"detail": _extra_series_detail(key)}, None
+        if action == "delete":
+            engine.delete_extra_series(key)
+            engine.log_commissioner_action("series", f"{label} removed", series=None)
+            return {"series": api_series_info()}, None
+        if action == "update":
+            changed = []
+            if "rounds" in data:
+                rounds = [str(t) for t in data.get("rounds") or []]
+                unknown = [t for t in rounds if t not in (d.get("tracks") or {})]
+                if unknown:
+                    return None, f"'{unknown[0]}' isn't one of this series' tracks."
+                if len(rounds) > 40:
+                    return None, "A season can have at most 40 races."
+                d["rounds"] = rounds
+                changed.append("schedule")
+            if "weeks" in data:
+                try:
+                    weeks = sorted({int(w) - 1 for w in data.get("weeks") or []})
+                except (TypeError, ValueError):
+                    return None, "Weeks must be race numbers."
+                d["weeks"] = [w for w in weeks if 0 <= w < 52]
+                changed.append("schedule")
+            if "races_per_weekend" in data:
+                d["races_per_weekend"] = 2 if int(data.get("races_per_weekend") or 1) >= 2 else 1
+                changed.append("races per weekend")
+            for field, low, high in (("race_miles", 25, 600), ("short_track_laps", 25, 600)):
+                if field in data:
+                    try:
+                        value = int(data[field])
+                    except (TypeError, ValueError):
+                        return None, "Race distances must be numbers."
+                    if not (low <= value <= high):
+                        return None, f"Race distances must be between {low} and {high}."
+                    d[field] = value
+                    changed.append("race distance")
+            if "full_time_range" in data:
+                try:
+                    low, high = (int(x) for x in data["full_time_range"])
+                except (TypeError, ValueError):
+                    return None, "Full-time drivers must be numbers."
+                if not (5 <= low <= high <= 36):
+                    return None, "Full-time drivers: between 5 and 36 (fewest first)."
+                d["full_time_range"] = [low, high]
+                changed.append("full-time drivers")
+            if "country" in data and not d.get("builtin") and d.get("category") == "international":
+                if data["country"] not in (["Europe"] + engine.FOREIGN_COUNTRIES):
+                    return None, "Unknown country."
+                d["country"] = data["country"]
+                changed.append("country")
+            now = engine.apply_extra_series_definition_change(key)
+            if changed:
+                engine.log_commissioner_action("series", f"{label}: {', '.join(dict.fromkeys(changed))} changed"
+                                               + ("" if now else " (from next season)"), series=key)
+            return {"detail": _extra_series_detail(key), "applies_now": now}, None
+        if action == "add_track":
+            name = " ".join(str(data.get("name") or "").split())[:40]
+            if not name:
+                return None, "The track needs a name."
+            if name in (d.get("tracks") or {}):
+                return None, f"{label} already races at {name}."
+            if data.get("shared"):
+                if name in engine.all_cup_track_names():
+                    cup = engine._cup_track_copy(name)
+                    entry = {"name": name, "type": cup.get("type"), "track_length": cup.get("track_length"), "shared": True}
+                else:
+                    other = next(((o.get("tracks") or {}).get(name) for o in engine.extra_series_defs.values()
+                                  if name in (o.get("tracks") or {}) and not (o.get("tracks") or {})[name].get("shared")), None)
+                    if not other:
+                        return None, f"There's no track named '{name}'."
+                    entry = {"name": name, "type": other.get("type"), "track_length": other.get("track_length"), "shared": True}
+            else:
+                if name in engine.all_track_names_everywhere():
+                    return None, f"There's already a track named '{name}' (add it as an existing track instead)."
+                fields, err = _clean_track_fields(data)
+                if err:
+                    return None, err
+                entry = {"name": name, "type": fields["type"], "track_length": fields["track_length"]}
+                if fields.get("race_name"):
+                    entry["race_name"] = fields["race_name"]
+            d.setdefault("tracks", {})[name] = entry
+            if data.get("add_to_schedule"):
+                per = max(1, int(d.get("races_per_weekend") or 1))
+                d.setdefault("rounds", []).extend([name] * per)
+            now = engine.apply_extra_series_definition_change(key)
+            engine.log_commissioner_action("series", f"{label}: {name} added", series=key)
+            return {"detail": _extra_series_detail(key), "applies_now": now}, None
+        if action == "update_track":
+            name = str(data.get("track") or "")
+            entry = (d.get("tracks") or {}).get(name)
+            if not entry:
+                return None, "Track not found."
+            fields, err = _clean_track_fields(data, require=False)
+            if err:
+                return None, err
+            if entry.get("shared"):
+                fields.pop("type", None)
+                fields.pop("track_length", None)
+            new_name = " ".join(str(data.get("new_name") or name).split())[:40] or name
+            if new_name != name:
+                if entry.get("shared"):
+                    return None, "Rename a shared track where it belongs (the Editor for Cup tracks)."
+                if new_name in engine.all_track_names_everywhere():
+                    return None, f"There's already a track named '{new_name}'."
+                engine.rename_track_in_extra_series(name, new_name)
+                entry = d["tracks"][new_name]
+            for f, v in fields.items():
+                if f == "race_name" and not v:
+                    entry.pop("race_name", None)
+                else:
+                    entry[f] = v
+            now = engine.apply_extra_series_definition_change(key)
+            return {"detail": _extra_series_detail(key), "applies_now": now}, None
+        if action == "remove_track":
+            name = str(data.get("track") or "")
+            if name not in (d.get("tracks") or {}):
+                return None, "Track not found."
+            plan = engine.extra_series_plan(key)
+            if not engine.extra_series_schedule_applies_now(key) and any(s["track"] == name for s in plan):
+                return None, f"{name} is on this season's schedule, which has already started. Remove it after the season."
+            d["tracks"].pop(name)
+            d["rounds"] = [t for t in d.get("rounds") or [] if t != name]
+            engine.apply_extra_series_definition_change(key)
+            engine.log_commissioner_action("series", f"{label}: {name} removed", series=key)
+            return {"detail": _extra_series_detail(key)}, None
+        return None, "Unknown action."
+    except ValueError as exc:
+        return None, str(exc)
 
 
 def api_update_series(key: str, name: str = None, enabled: bool = None):
@@ -8854,11 +9225,15 @@ def api_editor_save_schedule(weeks, allstar_before_race=None):
         engine.return_race_to_pool(race)
     # Week-indexed result lists follow the new length (weeks after this
     # one haven't been run, so they're empty).
-    for attr in ("race_history", "national_series_results_history", "truck_series_results_history", "arca_series_results_history"):
+    for attr in ("race_history", "national_series_results_history", "truck_series_results_history", "arca_series_results_history",
+                 "ev_series_results_history", "junior_series_results_history"):
         history = getattr(engine, attr)
         kept = list(history[:locked_count])
         kept += [None] * (len(new_schedule) - len(kept))
         history[:] = kept[:len(new_schedule)]
+    # International/Commissioner-made series: races that fell past the end
+    # of the season (or onto a different Cup track) are laid out again.
+    engine.replan_extra_series_after_cup_schedule_change()
     return api_editor_get_schedule(), None
 
 
@@ -8908,7 +9283,13 @@ def _track_catalog_rows():
 
 def api_editor_get_track_catalog():
     """The Tracks tab: every track in the game with its races."""
-    return {"tracks": _track_catalog_rows(), "types": sorted(TRACK_TYPES)}
+    return {"tracks": _track_catalog_rows(), "types": sorted(TRACK_TYPES),
+            # International Series (for a new track that only they race).
+            "intl_series": [{"key": k, "name": engine.get_series_name(k)} for k in engine.INTL_SERIES_KEYS],
+            "intl_tracks": [{"series": k, "series_name": engine.get_series_name(k), "name": n,
+                             **engine.extra_track_info(k, n), "shared": bool(t.get("shared"))}
+                            for k in engine.INTL_SERIES_KEYS
+                            for n, t in sorted((engine.extra_series_defs[k].get("tracks") or {}).items())]}
 
 
 def _all_race_copies(predicate):
@@ -8926,7 +9307,8 @@ def api_editor_update_track_info(track_name, updates):
     if not copies:
         return None, f"Track '{track_name}' not found."
     new_name = " ".join(str(updates.get("name", track_name) or "").split()) or track_name
-    if new_name != track_name and any(True for _ in _all_race_copies(lambda r: r.get("name") == new_name)):
+    if new_name != track_name and (any(True for _ in _all_race_copies(lambda r: r.get("name") == new_name))
+                                   or new_name in engine.all_track_names_everywhere()):
         return None, f"There's already a track named '{new_name}'."
     track_type = str(updates.get("type", copies[0].get("type")))
     if track_type not in TRACK_TYPES:
@@ -8979,6 +9361,8 @@ def api_editor_update_track_info(track_name, updates):
         return None, "Give the road course a length."
     for race in copies:
         race["name"], race["type"], race["track_length"] = new_name, track_type, length
+    if new_name != track_name:
+        engine.rename_track_in_extra_series(track_name, new_name)
     if new_name != track_name and track_name in engine.track_road_courses:
         engine.track_road_courses[new_name] = engine.track_road_courses.pop(track_name)
     if new_name != track_name and track_name in engine.OVAL_ROAD_COURSES and new_name not in engine.track_road_courses:
@@ -9073,6 +9457,19 @@ def api_editor_add_catalog_race(track_name, race):
     any week."""
     race_name = " ".join(str((race or {}).get("race_name") or "").split())
     track_name = " ".join(str(track_name or "").split())
+    intl_key = (race or {}).get("intl_series")
+    if intl_key:
+        # A new track for one International Series only (never the Cup
+        # Series' schedules).
+        if not engine.is_international_series(intl_key):
+            return None, "Unknown International Series."
+        result, err = api_extra_series_action("add_track", intl_key, {
+            "name": track_name, "type": race.get("type"), "track_length": race.get("track_length"),
+            "race_name": race_name or None, "add_to_schedule": bool(race.get("add_to_schedule")),
+        })
+        if err:
+            return None, err
+        return api_editor_get_track_catalog(), None
     if not track_name or not race_name:
         return None, "Track name and race name are required."
     if any(True for _ in _all_race_copies(lambda r: r.get("race_name") == race_name)):
@@ -9084,6 +9481,8 @@ def api_editor_add_catalog_race(track_name, race):
     if not (1 <= laps <= 1000):
         return None, "Laps must be between 1 and 1000."
     existing = next(_all_race_copies(lambda r: r.get("name") == track_name), None)
+    if not existing and track_name in engine.all_track_names_everywhere():
+        return None, f"'{track_name}' is an International Series track."
     if existing:
         track_type, length = existing.get("type"), existing.get("track_length")
         street = track_name in _street_track_names()

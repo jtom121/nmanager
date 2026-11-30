@@ -114,8 +114,9 @@ export default function SeriesHistory() {
                       : '—'}
                   </td>
                   )}
-                  {series.lower.includes('ev') && <LowerChampionCell row={row} field={CHAMPION_FIELD.ev} openDriver={openDriver} />}
-                  {series.lower.includes('junior') && <LowerChampionCell row={row} field={CHAMPION_FIELD.junior} openDriver={openDriver} />}
+                  {series.lower.filter((key) => !['national', 'truck', 'arca'].includes(key)).map((key) => (
+                    <LowerChampionCell key={key} row={row} field={CHAMPION_FIELD[key] || `${key}_series_champion`} openDriver={openDriver} />
+                  ))}
                 </tr>
               ))}
             </tbody>

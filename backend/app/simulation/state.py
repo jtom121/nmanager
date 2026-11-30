@@ -219,12 +219,18 @@ STATE_VARS = [
     "junior_series_chase",
     "junior_series_numbers",
     "junior_series_full_time",
+    # International Series and Commissioner-made series (definitions and
+    # season data).
+    "extra_series_defs",
+    "extra_series_state",
 ]
 
 # Added after saves already existed: a save without them starts from the
 # engine's pristine defaults (not whatever the previously loaded game left
 # in the module).
 SNAPSHOT_DEFAULT_VARS = {
+    "extra_series_defs",
+    "extra_series_state",
     "lower_series_race_archive",
     "released_season_repair_years",
     "national_series_chase",
@@ -783,6 +789,9 @@ def load_state(state: dict):
             # (deep-copied so we don't share mutable state with the module default).
             value = copy.deepcopy(getattr(engine, name, None))
         setattr(engine, name, value)
+    # International / Commissioner-made series: the built-in ones in older
+    # saves, and the series lists matching this league's.
+    engine.ensure_extra_series()
     # Caches built from the previous game's history don't carry over (ids
     # of freed lists can be reused by the new state's).
     engine._CUP_WIN_NUMBERS_CACHE["key"] = None

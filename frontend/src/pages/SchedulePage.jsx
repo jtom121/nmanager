@@ -143,11 +143,13 @@ function LowerSeriesSchedule({ series }) {
           </div>
         </div>
       )}
+      {data.some((race) => race.off_week) && (
       <div className="year-sort-row">
         <button className="year-sort-btn" onClick={() => setShowOffWeeks((v) => !v)}>
           {showOffWeeks ? 'Hide off weeks' : 'Show off weeks'}
         </button>
       </div>
+      )}
       <div className="table-scroll">
         <table className="schedule-table">
           <ScheduleColumns />
@@ -165,7 +167,13 @@ function LowerSeriesSchedule({ series }) {
                 <td className="pos-num">{race.race_number ?? '—'}</td>
                 <td>
                   {race.off_week ? (race.race_name || race.name) : <RaceNameButton name={race.race_name || race.name} onOpen={setPastWinnersRace} />}
-                  {race.race_name && <div className="muted" style={{ fontSize: '0.85em' }}>{race.name}</div>}
+                  {race.race_name && (
+                    <div className="muted" style={{ fontSize: '0.85em' }}>
+                      {race.name}
+                      {/* International / player-made series: the Cup weekend it runs on. */}
+                      {race.week != null && ` · Week ${race.week}`}
+                    </div>
+                  )}
                 </td>
                 <td>{lapsMiles(race)}</td>
                 <td>

@@ -271,19 +271,27 @@ ALL_LOWER_SERIES_KEYS = LOWER_SERIES_KEYS + ("ev", "junior")
 # The series added later that work alike: off until the player turns them
 # on, raced every weekend the Cup Series is at a certain kind of track (not
 # set week by week), no teams (each driver's own car and number), no
-# stages, no Chase.
+# stages, no Chase. The International Series and any series made under
+# Commissioner join them (see refresh_series_keys(): these tuples are
+# rebuilt whenever that list of series changes).
 OWN_CAR_SERIES = ("ev", "junior")
+# The International Series and Commissioner-made series (their keys), and
+# the International ones among them.
+EXTRA_SERIES_KEYS = ()
+INTL_SERIES_KEYS = ()
 # Display names, and back the other way. (These are the game's own internal
 # labels; the names the player sees can be changed under Commissioner --
 # see get_series_name().)
-LOWER_SERIES_LABELS = {"national": "National Series", "truck": "Truck Series", "arca": "ARCA Series",
-                       "ev": "EV Series", "junior": "Junior Series"}
+BASE_LOWER_SERIES_LABELS = {"national": "National Series", "truck": "Truck Series", "arca": "ARCA Series",
+                            "ev": "EV Series", "junior": "Junior Series"}
+LOWER_SERIES_LABELS = dict(BASE_LOWER_SERIES_LABELS)
 LOWER_SERIES_KEY_BY_LABEL = {label: key for key, label in LOWER_SERIES_LABELS.items()}
 
 # --- Series on/off and names (Commissioner) ----------------------------------
 SERIES_KEYS = ("cup",) + ALL_LOWER_SERIES_KEYS
-SERIES_DEFAULT_NAMES = {"cup": "Cup Series", "national": "National Series", "truck": "Truck Series",
-                        "arca": "ARCA Series", "ev": "EV Series", "junior": "Junior Series"}
+BASE_SERIES_DEFAULT_NAMES = {"cup": "Cup Series", "national": "National Series", "truck": "Truck Series",
+                             "arca": "ARCA Series", "ev": "EV Series", "junior": "Junior Series"}
+SERIES_DEFAULT_NAMES = dict(BASE_SERIES_DEFAULT_NAMES)
 # The player's names for the series ({key: name}; a series not here keeps
 # its default name).
 series_names = {}
@@ -357,27 +365,50 @@ def prepare_enabled_series(key):
         ensure_ev_series_ready()
     elif key == "junior":
         ensure_junior_series_ready()
+    elif key in EXTRA_SERIES_KEYS:
+        ensure_extra_series_ready(key)
 
 
 def lower_series_standings_dict(series):
     """{year: {driver: stats}} for 'national' / 'truck' / 'arca'."""
+    if series in (extra_series_defs or {}):
+        return _extra_state(series)["standings"]
     return globals()[f"{series}_series_standings"]
 
 
 def lower_series_chase_dict(series):
+    if series in (extra_series_defs or {}):
+        return _extra_state(series)["chase"]
     return globals()[f"{series}_series_chase"]
 
 
 def lower_series_results_history_list(series):
+    """This season's results, one per race week (an International or
+    Commissioner-made series: one per race of its own schedule -- see
+    extra_series_plan())."""
+    if series in (extra_series_defs or {}):
+        return _extra_state(series)["results_history"]
     return globals()[f"{series}_series_results_history"]
 
 
 def lower_series_last_result(series):
+    if series in (extra_series_defs or {}):
+        return _extra_state(series)["last_result"]
     return globals()[f"{series}_series_last_result"]
 
 
 def set_lower_series_last_result(series, result):
+    if series in (extra_series_defs or {}):
+        _extra_state(series)["last_result"] = result
+        return
     globals()[f"{series}_series_last_result"] = result
+
+
+def own_car_numbers_dict(series):
+    """{year: {name: {"number", "colors"}}}: an own-car series' numbers."""
+    if series in (extra_series_defs or {}):
+        return _extra_state(series)["numbers"]
+    return globals()[f"{series}_series_numbers"]
 
 
 def _build_lower_series_lookup():
@@ -415,6 +446,10 @@ def lower_series_race_info(race, series):
     else a generic one (the track name and a share of the Cup distance)."""
     if not race:
         return None
+    if series in EXTRA_SERIES_KEYS:
+        if isinstance(race.get(series), dict):
+            return dict(race[series])  # already that series' track
+        return extra_series_race_info_for_cup_race(series, race)
     if series in OWN_CAR_SERIES:
         if isinstance(race.get(series), dict):
             return dict(race[series])  # already that series' track
@@ -442,6 +477,8 @@ def is_lower_series_week(series, index):
     if not is_series_enabled(series):
         return False
     race = schedule[index]
+    if series in EXTRA_SERIES_KEYS:
+        return bool(extra_series_week_slots(series, index))
     if series in OWN_CAR_SERIES:
         return own_car_series_track(series, race) is not None
     if series in race:
@@ -753,6 +790,8 @@ def get_series_track(series, index=None):
     """The track dict a series races on in schedule week `index` (default:
     this week): the Cup race's, or the EV Series' road-course version."""
     index = current_race if index is None else index
+    if series in EXTRA_SERIES_KEYS:
+        return extra_series_track(series, index)
     race = schedule[index] if 0 <= index < len(schedule) else None
     if series in OWN_CAR_SERIES:
         return own_car_series_track(series, race) or {"type": "road_course" if series == "ev" else "short_track", "name": "Unknown"}
@@ -3814,6 +3853,8 @@ def refresh_prospect_team_affiliations():
     changes = []
     for prospect in prospects:
         prospect_name = prospect.get("name", "Unknown Prospect")
+        if extra_series_of(prospect):
+            continue  # International drivers aren't in the Cup teams' pipelines
         if prospect_changed_affiliation_this_offseason(prospect_name):
             continue
         if prospect_name in announced_successors:
@@ -4569,6 +4610,9 @@ def get_driver_lower_series(name):
     """
     if is_ev_specialist(get_lower_series_source(name)):
         return "EV Series"
+    own_series = extra_series_of(get_lower_series_source(name))
+    if own_series:
+        return LOWER_SERIES_LABELS[own_series]
     opening_tags = opening_lower_series_tags()
     if name in opening_tags:
         default_series = opening_tags[name]
@@ -5391,6 +5435,11 @@ def get_driver_current_lower_series_number(name):
     if has_car_number(source.get("lower_series_number")):
         number = str(source["lower_series_number"])
         return home_key, number, source.get("lower_series_number_colors") or get_lower_series_fallback_colors(number, name)
+    if home_key in OWN_CAR_SERIES:
+        own = (own_car_numbers_dict(home_key).get(current_year) or {}).get(name)
+        if own and has_car_number(own.get("number")):
+            number = str(own["number"])
+            return home_key, number, own.get("colors") or get_lower_series_fallback_colors(number, f"{home_key}:{name}")
     for series in PART_TIME_SERIES:
         team_name = get_part_time_assignment_map(series).get(name)
         team_data = get_team_by_name(team_name) if team_name else None
@@ -5534,6 +5583,8 @@ def _lower_series_candidate_entries(series):
         return get_ev_series_regulars()
     if series == "junior":
         return get_junior_series_regulars()
+    if series in EXTRA_SERIES_KEYS:
+        return get_extra_series_regulars(series)
     target_series_name = LOWER_SERIES_LABELS[series]
     entries = {}
 
@@ -5638,6 +5689,8 @@ def season_full_time_slots(series, year=None):
     per league, series and season, so it's the same every time it's asked
     for)."""
     year = current_year if year is None else year
+    if series in EXTRA_SERIES_KEYS:
+        return extra_series_full_time_target(series, year)
     base = {"national": NATIONAL_SERIES_FULL_TIME_SLOTS, "truck": TRUCK_SERIES_FULL_TIME_SLOTS,
             "arca": ARCA_SERIES_FULL_TIME_SLOTS, "ev": EV_SERIES_SPECIALIST_TARGET,
             "junior": JUNIOR_SERIES_TARGET}[series]
@@ -6124,6 +6177,11 @@ def generate_ev_series_driver(rng=None):
         "ev_only": True,
     }
     driver["home"] = pick_generated_home(random.Random(f"home:{name}"))
+    # Road racing draws from everywhere: EV specialists come from outside
+    # the U.S. far more often than other series' drivers.
+    nat_rng = random.Random(f"ev-nationality:{league_start_year}:{current_year}:{name}")
+    if nat_rng.random() * 100 < EV_FOREIGN_DRIVER_PERCENT:
+        apply_nationality(driver, pick_weighted(nat_rng, EV_FOREIGN_COUNTRY_WEIGHTS), nat_rng, known=known)
     prospects.append(driver)
     return driver
 
@@ -6180,7 +6238,7 @@ def pick_ev_series_crossovers():
     full_time_cup = get_cup_seat_holder_names() | other_series_full_timer_names()
     pool = []
     for source in list(prospects) + [get_driver_data(n) for n in free_agents]:
-        if not isinstance(source, dict) or is_ev_specialist(source):
+        if not isinstance(source, dict) or is_ev_specialist(source) or extra_series_of(source):
             continue
         name = source.get("name")
         if not name or name in full_time_cup or source.get("age", 99) < EV_SERIES_MIN_AGE:
@@ -6240,6 +6298,9 @@ def other_series_full_timer_names():
             names |= set(get_lower_series_regular_entries(key))
     if is_series_enabled("junior"):
         names |= set(get_junior_series_regulars())
+    for key in EXTRA_SERIES_KEYS:
+        if is_series_enabled(key):
+            names |= set(get_extra_series_regulars(key))
     return names
 
 
@@ -6259,11 +6320,44 @@ def get_ev_series_number(name):
     return get_own_car_number("ev", name)
 
 
+def pick_own_car_number(name, taken, rng):
+    """A new EV/Junior Series number, picked the way the National, Truck
+    and ARCA Series pick theirs (see pick_lower_series_number()): mostly
+    under 30, some in the 30s-40s, few higher apart from favorites like the
+    88, 99 and 77, with a boost for numbers related to ones the driver has
+    run elsewhere (another series, or Cup). Seeded by rng so the same save
+    always gets the same numbers. None if every number is taken."""
+    weights = {n: _lower_series_number_weight(n) for n in range(1, 100) if str(n) not in taken}
+    if not weights:
+        return None
+
+    def boost(seed, factor):
+        try:
+            base = int(str(seed))
+        except (TypeError, ValueError):
+            return
+        for related in [base] + list(get_related_car_numbers(base)):
+            if related in weights:
+                weights[related] *= factor
+
+    source = get_lower_series_source(name)
+    history = (source or {}).get("lower_series_number_history") or {}
+    other_numbers = [entry.get("number") for _y, entry in sorted(history.items(), key=lambda kv: str(kv[0]), reverse=True)
+                     if isinstance(entry, dict) and entry.get("number") not in (None, "")]
+    for index, previous in enumerate(other_numbers[:3]):
+        boost(previous, (15, 8, 4)[index])
+    cup_number = get_driver_number(name)
+    if cup_number not in (None, "??"):
+        boost(cup_number, 5)
+    numbers = sorted(weights)
+    return str(rng.choices(numbers, weights=[weights[n] for n in numbers])[0])
+
+
 def get_own_car_number(series, name):
     """(number, colors) this driver runs in the EV or Junior Series this
     season: last season's number there if it's free, else a new one.
     Decided once a season."""
-    numbers = globals()[f"{series}_series_numbers"]
+    numbers = own_car_numbers_dict(series)
     year_numbers = numbers.setdefault(current_year, {})
     if name in year_numbers:
         entry = year_numbers[name]
@@ -6275,11 +6369,20 @@ def get_own_car_number(series, name):
         if name in numbers[year]:
             previous = numbers[year][name]
             break
-    if previous and str(previous["number"]) not in taken and rng.random() < 0.9:
+    # Keep last season's number most of the time -- less often when it's
+    # an uncommon one (a high number that isn't a favorite), so those
+    # thin out over time instead of sticking around for good.
+    keep_chance = 0.9
+    try:
+        if previous and _lower_series_number_weight(int(str(previous["number"]))) < 0.3:
+            keep_chance = 0.35
+    except (TypeError, ValueError):
+        pass
+    if previous and str(previous["number"]) not in taken and rng.random() < keep_chance:
         number, colors = str(previous["number"]), previous.get("colors")
     else:
-        free = [str(n) for n in range(1, 100) if str(n) not in taken]
-        number = rng.choice(free) if free else str(rng.randint(100, 199))
+        number = pick_own_car_number(name, taken | ({str(previous["number"])} if previous else set()), rng) \
+            or pick_own_car_number(name, taken, rng) or str(rng.randint(100, 199))
         colors = None
     colors = colors or get_lower_series_fallback_colors(number, f"{series}:{name}")
     year_numbers[name] = {"number": number, "colors": colors}
@@ -6441,6 +6544,8 @@ def get_ev_part_time_pool():
             continue
         if is_ev_specialist(source) and name not in cup_drivers:
             continue  # an EV-only driver races it full-time (one with a Cup ride, part-time)
+        if extra_series_of(source):
+            continue  # International drivers only guest now and then (extra_series_guest_entries())
         if source.get("road_course", 0) >= EV_PART_TIMER_MIN_ROAD_COURSE and source.get("age", 99) >= EV_SERIES_MIN_AGE:
             pool[name] = source
     return pool
@@ -6520,6 +6625,8 @@ def build_lower_series_field(series):
         return build_ev_series_field()
     if series == "junior":
         return build_junior_series_field()
+    if series in EXTRA_SERIES_KEYS:
+        return build_extra_series_field(series)
     target_series_name = LOWER_SERIES_LABELS[series]
     other_series_name = "Truck Series" if series == "national" else "National Series"
     track = get_series_track(series)
@@ -6621,6 +6728,14 @@ def build_lower_series_field(series):
             if name not in entries:
                 entries[name] = source
                 points_part_timers.add(name)
+
+    # Now and then a driver from an International Series makes a guest
+    # start (never on a weekend their own series races).
+    if not is_lower_series_chase_active(series):
+        for name, source in extra_series_guest_entries(series).items():
+            if name not in entries:
+                entries[name] = source
+                guest_names.add(name)
 
     # Someone serving a suspension or out injured isn't racing anywhere that
     # week -- that covers the lower series too, not just Cup.
@@ -6772,7 +6887,12 @@ def build_lower_series_field(series):
                 candidates.append((own_dev, lambda n, s=source, nm=name: s.get("lower_series_number_colors") or get_number_colors_for_driver(nm)))
         else:
             home_series = get_driver_lower_series(name)
-            if home_series is not None:
+            home_own = LOWER_SERIES_KEY_BY_LABEL.get(home_series or "")
+            if home_own in OWN_CAR_SERIES:
+                # Their number in their own series (International/EV).
+                own_number, own_colors = get_own_car_number(home_own, name)
+                candidates.append((own_number, lambda n, c=own_colors, nm=name: c or get_lower_series_fallback_colors(n, nm)))
+            elif home_series is not None:
                 home_key = LOWER_SERIES_KEY_BY_LABEL.get(home_series, "truck")
                 candidates.append((
                     assign_lower_series_number(name, source, home_key, current_year),
@@ -7124,7 +7244,34 @@ def get_lower_series_entry_list(series):
     return field
 
 
-def run_lower_series_race(series):
+def run_lower_series_race(series, slot=None):
+    """Run this week's race in a series. An International or Commissioner-
+    made series can race more than once a weekend: `slot` is which of its
+    races (see extra_series_plan()); by default the next one not yet run."""
+    if series in EXTRA_SERIES_KEYS:
+        week_slots = extra_series_week_slots(series)
+        history = lower_series_results_history_list(series)
+        if slot is None:
+            slot = next((i for i in week_slots if not (i < len(history) and history[i])), None)
+        if slot is None or slot not in week_slots:
+            return None
+        _extra_active_slot[series] = slot
+        try:
+            return _run_lower_series_race(series)
+        finally:
+            _extra_active_slot.pop(series, None)
+    return _run_lower_series_race(series)
+
+
+def lower_series_race_slot(series):
+    """Which race of the season is running: the week (current_race) for a
+    weekly series, else the series' own race number (0-based)."""
+    if series in EXTRA_SERIES_KEYS:
+        return _extra_active_slot.get(series, current_race)
+    return current_race
+
+
+def _run_lower_series_race(series):
     """Run this week's National or Truck Series race at the same track as
     this week's Cup race, using build_lower_series_field()'s entry list.
     Awards Cup-style points (finishing position + stage points + the
@@ -7141,6 +7288,7 @@ def run_lower_series_race(series):
         return None
 
     track = get_series_track(series)
+    race_slot = lower_series_race_slot(series)
     # Was skill*0.45 + track_skill*0.35 (total skill weight 0.8) against this
     # same variance, which let a ~17-point skill gap (the same benchmark
     # used to tune Cup qualifying variance) win only ~76% of the time --
@@ -7317,8 +7465,8 @@ def run_lower_series_race(series):
             results[-1]["dnf_lap"] = dnfs[name]["lap"]
         # The season's race-by-race finishes ([race index, finish]), kept with
         # the standings row so a finished season's standings can show them.
-        row["finish_log"] = [e for e in row.get("finish_log") or [] if e[0] != current_race] \
-            + [[current_race, standings_finish_cell(results[-1])]]
+        row["finish_log"] = [e for e in row.get("finish_log") or [] if e[0] != race_slot] \
+            + [[race_slot, standings_finish_cell(results[-1])]]
         if i == fastest_lap_index:
             results[-1]["fastest_lap"] = True
 
@@ -7338,7 +7486,9 @@ def run_lower_series_race(series):
     result = {
         "series": series_label,
         "year": current_year,
-        "race_number": current_race + 1,
+        "race_number": race_slot + 1,
+        # The Cup week it ran (0-based).
+        "week": current_race,
         "track": track_name,
         "race_name": series_race["race_name"],
         "standings_after": build_post_race_standings(standings_before, get_lower_series_standings_rows(series)),
@@ -7370,16 +7520,16 @@ def run_lower_series_race(series):
     }
     winner_name = results[0]["driver"]
     year_wins = lower_series_win_history.setdefault(current_year, [])
-    year_wins[:] = [w for w in year_wins if not (w["series"] == series and w["race_index"] == current_race)]
+    year_wins[:] = [w for w in year_wins if not (w["series"] == series and w["race_index"] == race_slot)]
     year_wins.append({
-        "series": series, "race_index": current_race, "driver": winner_name, "track": track_name,
+        "series": series, "race_index": race_slot, "driver": winner_name, "track": track_name,
         "race_name": series_race["race_name"],
         "number": results[0].get("number"), "number_colors": results[0].get("number_colors"),
     })
     set_lower_series_last_result(series, result)
     series_history = lower_series_results_history_list(series)
-    if 0 <= current_race < len(series_history):
-        series_history[current_race] = result
+    if 0 <= race_slot < len(series_history):
+        series_history[race_slot] = result
     # If that was the last regular-season race, reset the standings for the
     # Chase now rather than waiting for the first Chase race.
     maybe_start_lower_series_chase(series)
@@ -7966,6 +8116,11 @@ def build_season_recap(year):
         "arca_series_champion": arca_champion,
         "ev_series_champion": ev_champion,
         "junior_series_champion": junior_champion,
+        # Every series' champion by key (the International and Commissioner-
+        # made series have no field of their own above).
+        "lower_series_champions": {key: get_lower_series_champion(key, year=year)
+                                   for key in ALL_LOWER_SERIES_KEYS
+                                   if any((lower_series_standings_dict(key).get(year) or {}).values())},
         "rookie_of_year": rookie_of_year_entry.get("driver") if rookie_of_year_entry else "N/A",
         "rookie_of_year_points": rookie_of_year_entry.get("points", 0) if rookie_of_year_entry else 0,
         "schedule_changes": schedule_change_history.get(year, []),
@@ -8152,6 +8307,8 @@ def graduate_prospects_to_free_agents_age_25():
     driver_names = {driver.get("name") for driver in drivers}
 
     for prospect in list(prospects):
+        if extra_series_of(prospect):
+            continue  # International drivers keep racing at home (see process_extra_series_drivers_offseason())
         if prospect.get("age", 0) >= 25:
             prospects.remove(prospect)
             prospect["contract_years"] = 0
@@ -8172,6 +8329,8 @@ def retire_unsigned_prospects_age_30():
     """Legacy safety net for old saves with age-30 prospects still in the prospect pool."""
     retired_prospects = []
     for prospect in list(prospects):
+        if extra_series_of(prospect):
+            continue
         if prospect.get("name") in opening_lower_series_tags():
             # Several real-world 2026 National/Truck Series regulars are
             # career lower-series veterans well past 30 who never go to
@@ -8529,6 +8688,10 @@ def save_completed_season_history():
 		archived = {}
 		for series_key in ALL_LOWER_SERIES_KEYS:
 			series_races = [dict(r) if r else None for r in lower_series_results_history_list(series_key)]
+			if series_key in EXTRA_SERIES_KEYS:
+				# Their lap-by-lap race events aren't archived (saves stay
+				# small enough for phones); results and standings are.
+				series_races = [{k: v for k, v in r.items() if k != "race_events"} if r else None for r in series_races]
 			if any(series_races):
 				archived[series_key] = series_races
 		if archived:
@@ -8537,6 +8700,7 @@ def save_completed_season_history():
 		record_team_history_from_completed_season(current_year)
 		update_seat_prestige_from_completed_season()
 		apply_offseason_schedule_changes(current_year)
+		apply_extra_series_schedule_changes(current_year)
 		season_recap_history[current_year] = build_season_recap(current_year)
 
 def reset_race_history():
@@ -8547,6 +8711,9 @@ def reset_race_history():
 		arca_series_results_history = [None] * len(schedule)
 		ev_series_results_history = [None] * len(schedule)
 		junior_series_results_history = [None] * len(schedule)
+		for _key in EXTRA_SERIES_KEYS:
+			_extra_state(_key)["results_history"] = []
+			_extra_state(_key)["last_result"] = None
 		
 
 def reset_chase_state():
@@ -15920,13 +16087,15 @@ def build_standings_recap_article(sorted_standings):
 
     if chase_active:
         chase_entries = [e for e in sorted_standings if e.get("driver") in chase_field]
-        eliminated = [e["driver"] for e in sorted_standings if e.get("driver") in eligible and e.get("driver") not in chase_field]
+        # Chase drivers who are out of title contention -- not the drivers
+        # who never made the Chase.
+        eliminated = [e["driver"] for e in sorted_standings if e.get("driver") in chase_field and e.get("driver") in chase_eliminated_drivers]
         races_left = max(0, total_races - race_idx)
         paras = [f"With {news_plural(races_left, 'race')} left in the season, here's a look at the current NASCAR Cup Series {news_postseason_label()} Standings."]
         if len(chase_entries) >= 5:
             leader, second, third, fourth, fifth = chase_entries[:5]
             paras.append(
-                f"{leader['driver']} leads {second['driver']} by {leader['points'] - second['points']} points heading into the "
+                f"{news_lead_phrase(leader['driver'], second['driver'], leader['points'] - second['points'])} heading into the "
                 f"{next_race_name}. {third['driver']}, {fourth['driver']}, and {fifth['driver']} round out the top-5."
             )
         if eliminated:
@@ -15944,7 +16113,7 @@ def build_standings_recap_article(sorted_standings):
     if len(sorted_standings) >= 5:
         leader, second, third, fourth, fifth = sorted_standings[:5]
         paras.append(
-            f"{leader['driver']} leads {second['driver']} by {leader['points'] - second['points']} points heading into the "
+            f"{news_lead_phrase(leader['driver'], second['driver'], leader['points'] - second['points'])} heading into the "
             f"{next_race_name}. {third['driver']}, {fourth['driver']}, and {fifth['driver']} round out the top-5."
         )
     if news_chase_enabled() and race_idx < REGULAR_SEASON_RACES and CHASE_FIELD_SIZE >= 2 and len(sorted_standings) >= CHASE_FIELD_SIZE + 1:
@@ -15981,7 +16150,9 @@ def build_points_battle_news(sorted_standings):
             else:
                 position_text = f"{place}{get_ordinal_suffix(place)} in points"
             close_battles.append(
-                f"{first['driver']} and {second['driver']} are locked in a tight battle for {position_text}, only {gap} points apart."
+                f"{first['driver']} and {second['driver']} are dead even in the battle for {position_text}, tied on points."
+                if gap == 0 else
+                f"{first['driver']} and {second['driver']} are locked in a tight battle for {position_text}, only {news_plural(gap, 'point')} apart."
             )
     if close_battles:
         headline = random.choice(close_battles)
@@ -15990,7 +16161,11 @@ def build_points_battle_news(sorted_standings):
         leader = sorted_standings[0]
         second = sorted_standings[1]
         third = sorted_standings[2]
-        headline = f"{leader['driver']} enters the week leading {second['driver']} by {leader['points'] - second['points']} points and {third['driver']} by {leader['points'] - third['points']} points."
+        gap2, gap3 = leader['points'] - second['points'], leader['points'] - third['points']
+        if gap2 <= 0:
+            headline = f"{leader['driver']} and {second['driver']} enter the week tied atop the standings, {news_plural(gap3, 'point')} clear of {third['driver']}."
+        else:
+            headline = f"{leader['driver']} enters the week leading {second['driver']} by {news_plural(gap2, 'point')} and {third['driver']} by {news_plural(gap3, 'point')}."
         return _news_story(headline, build_standings_recap_article(sorted_standings))
     return _news_story("The points picture is still taking shape early in the season.")
 
@@ -16011,16 +16186,20 @@ def build_social_media_news():
             return None
         # The driver doing the talking is one who actually had a bad day in
         # this race: a crash, a spin, or a DNF.
-        incident_text = " ".join(last_race.get("incidents") or [])
-        troubled = [n for n in candidates if n in incident_text]
-        troubled += [r["driver"] for r in last_race["results"] if r.get("driver") in candidates and str(r.get("status", "")).startswith("DNF") and r["driver"] not in troubled]
-        if not troubled:
+        # Both drivers have to be in the same incident -- the story says the
+        # two of them tangled.
+        pairs = []
+        for incident in last_race.get("incidents") or []:
+            text = incident.get("text", "") if isinstance(incident, dict) else str(incident)
+            involved = [n for n in candidates if n in text]
+            for i, a in enumerate(involved):
+                for b in involved[i + 1:]:
+                    pairs.append((a, b))
+        if not pairs:
             return None
-        driver_a = random.choice(troubled)
-        pos_a = next((r.get("position") for r in last_race["results"] if r.get("driver") == driver_a), None) or 20
-        nearby = [r["driver"] for r in last_race["results"] if r.get("driver") in candidates and r["driver"] != driver_a and abs((r.get("position") or 99) - pos_a) <= 12]
-        others = [n for n in troubled if n != driver_a] or nearby or [n for n in candidates if n != driver_a]
-        driver_b = random.choice(others)
+        driver_a, driver_b = random.choice(pairs)
+        if random.random() < 0.5:
+            driver_a, driver_b = driver_b, driver_a
         race_name = last_race.get("race_name", last_race.get("track", "last week's race"))
         headline = f"{driver_a} criticized {driver_b} this week after a dust-up at the {race_name}."
         team_a = get_driver_team_name(driver_a) or f"{get_pronoun(driver_a, 'possessive')} team"
@@ -16079,8 +16258,7 @@ def build_winning_streak_news():
         headline = f"{streak_driver}'s team looks to extend their winning streak this week to {streak + 1} races at {next_race}."
         team_name = get_driver_team_name(streak_driver) or f"{get_pronoun(streak_driver, 'possessive')} team"
         career_wins = career_stats.get(streak_driver, {}).get("wins", 0)
-        standings_pos = next((i + 1 for i, e in enumerate(get_news_sorted_standings()) if e.get("driver") == streak_driver), None)
-        pos_text = f"{standings_pos}{get_ordinal_suffix(standings_pos)}" if standings_pos else "near the top of"
+        pos_text = news_pos_text(streak_driver)
         versions = [
             [
                 f"The hottest driver in the NASCAR garage heading into the {next_race} is {streak_driver}, but you wouldn\u2019t know it talking with {get_pronoun(streak_driver, 'object')}.",
@@ -16102,8 +16280,7 @@ def build_winning_streak_news():
         race_name = recent.get('race_name', recent.get('track', 'last week'))
         headline = f"{winner} looks to carry momentum into the next race after winning the {race_name}."
         team_name = get_driver_team_name(winner) or "the team"
-        standings_pos = next((i + 1 for i, e in enumerate(get_news_sorted_standings()) if e.get("driver") == winner), None)
-        pos_text = f"{standings_pos}{get_ordinal_suffix(standings_pos)}" if standings_pos else "near the top of"
+        pos_text = news_pos_text(winner)
         next_race_name = get_race_display_name(schedule[current_race]) if 'current_race' in globals() and current_race < len(schedule) else "the next race"
         article = [
             f"{team_name} is riding high this week after {winner} closed out the {race_name} in Victory Lane.",
@@ -16125,7 +16302,7 @@ def build_chase_bubble_news(sorted_standings):
         if len(chase_entries) >= 2:
             leader = chase_entries[0]
             second = chase_entries[1]
-            headline = f"The {label} battle is tightening as {leader['driver']} leads {second['driver']} by {news_plural(leader['points'] - second['points'], 'point')}."
+            headline = f"The {label} battle is tightening as {news_lead_phrase(leader['driver'], second['driver'], leader['points'] - second['points'])}."
             return _news_story(headline, build_standings_recap_article(sorted_standings))
         return None
     if current_race < REGULAR_SEASON_RACES and CHASE_FIELD_SIZE >= 2 and len(sorted_standings) >= CHASE_FIELD_SIZE + 1:
@@ -16136,7 +16313,8 @@ def build_chase_bubble_news(sorted_standings):
         last_in = sorted_standings[CHASE_FIELD_SIZE - 1]
         first_out = sorted_standings[CHASE_FIELD_SIZE]
         gap = last_in["points"] - first_out["points"]
-        headline = f"{second_to_last_in['driver']} and {last_in['driver']} currently hold the final {label} spots over {first_out['driver']} by {news_plural(gap, 'point')}."
+        headline = (f"{last_in['driver']} and {first_out['driver']} are tied on points for the final {label} spot, with {second_to_last_in['driver']} just ahead." if gap == 0
+                    else f"{second_to_last_in['driver']} and {last_in['driver']} currently hold the final {label} spots over {first_out['driver']} by {news_plural(gap, 'point')}.")
         return _news_story(headline, build_standings_recap_article(sorted_standings))
     return None
 
@@ -16161,12 +16339,9 @@ def build_upcoming_race_news():
         d2 = random.choice(d2_pool) if d2_pool else d1
         d3_pool = [d["name"] for d in good_ss if d["name"] not in (d1, d2)] or eligible
         d3 = random.choice(d3_pool) if d3_pool else d1
-        last_winner_entry = None
-        for saved in reversed(race_winner_history.get(current_year - 1, []) or []):
-            if saved and saved.get("track") == track_name:
-                last_winner_entry = saved
-                break
-        last_winner = last_winner_entry.get("winner") if last_winner_entry else None
+        last_winner = (news_last_race_at_track(track_name) or {}).get("winner")
+        if last_winner not in eligible:
+            last_winner = None  # retired, or not in the field this year
         points_leader = sorted_standings[0]["driver"] if sorted_standings else d1
         versions = [
             [
@@ -16187,14 +16362,15 @@ def build_upcoming_race_news():
         ]
         return _news_story(headline, random.choice(versions))
     if track_type == "road_course":
-        road_aces = sorted(drivers, key=lambda d: d.get("road_course", 0), reverse=True)[:5]
+        eligible_now = get_news_eligible_driver_names()
+        road_aces = sorted([d for d in drivers if d.get("name") in eligible_now],
+                           key=lambda d: d.get("road_course", 0), reverse=True)[:5]
         if road_aces:
             pick = random.choice(road_aces)
             headline = f"Road-course specialists are gearing up for the {race_name}, with {pick['name']} viewed as one of the drivers to beat."
             others = [d["name"] for d in drivers if d.get("name") != pick["name"] and d.get("name") in get_news_eligible_driver_names()]
             other_driver = random.choice(others) if others else pick["name"]
-            standings_pos = next((i + 1 for i, e in enumerate(sorted_standings) if e.get("driver") == pick["name"]), None)
-            pos_text = f"{standings_pos}{get_ordinal_suffix(standings_pos)}" if standings_pos else "near the top of"
+            pos_text = news_pos_text(pick["name"], sorted_standings)
             wins = season_stats.get(pick["name"], {}).get("wins", 0)
             top10 = season_stats.get(pick["name"], {}).get("top10", 0)
             versions = [
@@ -16223,12 +16399,9 @@ def build_upcoming_race_news():
         driver2_pool = [d["name"] for d in driver2_pool if d.get("name") in eligible and d["name"] != driver1][:6]
         driver2 = random.choice(driver2_pool) if driver2_pool else driver1
         aggressive_driver = random.choice([n for n in aggressive if n != driver1]) if aggressive else driver1
-        last_winner_entry = None
-        for saved in reversed(race_winner_history.get(current_year - 1, []) or []):
-            if saved and saved.get("track") == track_name:
-                last_winner_entry = saved
-                break
-        last_winner = last_winner_entry.get("winner") if last_winner_entry else None
+        last_winner = (news_last_race_at_track(track_name) or {}).get("winner")
+        if last_winner not in eligible:
+            last_winner = None  # retired, or not in the field this year
         versions = [
             [
                 f"This weekend at {track_name}, the only thing more exciting than the race might be what happens on pit road\u2026 after the race.",
@@ -16336,7 +16509,9 @@ def build_manufacturer_switch_rumor_news():
     versions = [
         [
             f"Things could look a little different at the {team_name} shop next season, if the rumors are true.",
-            f"Team representatives have stayed tight-lipped, but a switch from {current_make} to {new_make} could be in the works for next season. The rumors come following a {wins}-win campaign for the team this year.",
+            f"Team representatives have stayed tight-lipped, but a switch from {current_make} to {new_make} could be in the works for next season. "
+            + (f"The rumors come with the team still looking for its first win this season." if wins == 0
+               else f"The rumors come despite {news_plural(wins, 'win')} for the team so far this season."),
             f"NASCAR News reached out to both {team_name} and {new_make}, both sides declined to comment.",
         ],
         [
@@ -16375,7 +16550,7 @@ def build_prospect_interest_news():
     )
     if development_team == "Cup":
         headline = f"{name} is making waves in the {series_name}, drawing interest from Cup teams."
-        prospect_team = prospect.get("team")
+        prospect_team = news_prospect_team(prospect)
         versions = [
             [
                 f"If you watch the {series_name}, you already know the name {name}. If you only watch on Sundays, you might soon become very familiar with it.",
@@ -16454,10 +16629,10 @@ def build_family_legacy_news():
             f"{father_full}'s {child_label.lower()} {son_name} is getting {child_poss} start in the {series_name}.",
         ]
     headline = random.choice(variations)
-    son_team = prospect.get("team") or f"{child_poss} team"
+    son_team = news_prospect_team(prospect)
     article = [
         f"They say NASCAR is a family sport, and soon the {_ln(son_name)}s might join the Petty, Earnhardt, Jarrett and Elliott families as one of its most iconic.",
-        f"All eyes have been on {son_name} this season in the {series_name} as {child_subj} competes for {son_team}." + (f" {news_lower_series_summary(son_name)}" if news_lower_series_summary(son_name) else ""),
+        f"All eyes have been on {son_name} this season in the {series_name}" + (f" as {child_subj} competes for {son_team}." if son_team else ".") + (f" {news_lower_series_summary(son_name)}" if news_lower_series_summary(son_name) else ""),
         f"{father_full} talked this week about watching {son_name.split(' ')[0]} come up through the ranks.",
         f"\u201cIt\u2019s pretty surreal honestly. I remember taking {get_pronoun(son_name, 'object')} to the track in a go-kart and getting ice cream afterwards. I remember holding {get_pronoun(son_name, 'object')} on pit road before races. I\u2019m really proud of what {child_subj}\u2019s been able to do so far. {child_subj.capitalize()}\u2019s going to do great things.\u201d",
         f"As for racing against {son_name.split(' ')[0]} in the Cup Series one day?",
@@ -16467,13 +16642,17 @@ def build_family_legacy_news():
 
 
 def build_hot_seat_news(sorted_standings):
-    struggling = get_news_struggling_drivers(sorted_standings)
+    # Someone genuinely struggling: low in points, no wins this season, and
+    # coming off a poor finish last week (the story quotes it).
+    last_race = get_recent_race_result(1)
+    last_finishes = {r.get("driver"): r.get("position") for r in (last_race or {}).get("results", [])}
+    struggling = [e for e in get_news_struggling_drivers(sorted_standings)
+                  if news_season_wins(e["driver"]) == 0 and (last_finishes.get(e["driver"]) or 0) > 15]
     if struggling:
         entry = random.choice(struggling)
         name = entry["driver"]
         headline = f"{name} could be on the hot seat after a disappointing run of results."
         team_name = get_driver_team_name(name) or f"{get_pronoun(name, 'possessive')} team"
-        last_race = get_recent_race_result(1)
         last_finish = None
         last_track = "last week's race"
         if last_race and last_race.get("results"):
@@ -16544,13 +16723,13 @@ def build_contract_interest_news():
         [
             "NASCAR's free agent frenzy could get started a little early this year.",
             f"{name} and {current_team} are currently working on a contract extension for next season, but lately those negotiations have stalled. In a sport where sponsors, manufacturers and a myriad of other things factor into contracts, it's tough to say what the hold up is between {_ln(name)} and {get_pronoun(name, 'possessive')} team.",
-            f"That's led other teams, including {interest_team}, to check in on {_ln(name)}'s status, although no contract has been signed and no meetings, at least none on the books, have occurred. The team is reportedly very interested in {_ln(name)}, who sits {pos_text} in points with {wins} wins this season.",
+            f"That's led other teams, including {interest_team}, to check in on {_ln(name)}'s status, although no contract has been signed and no meetings, at least none on the books, have occurred. The team is reportedly very interested in {_ln(name)}, who sits {pos_text} in points with {news_plural(wins, 'win')} this season.",
             "This is a developing story.",
         ],
         [
             f"Throw {name}'s name into the Silly Season hat this offseason.",
             f"Negotiations with {current_team} are \u201cprogressing, but intense,\u201d {_ln(name)}'s agent tells NASCAR News. \u201cThere are plenty of other teams out there that would love to have {get_pronoun(name, 'object')}, {current_team} needs to realize that.\u201d",
-            f"A natural fit would be {interest_team}, who is in the market for a top driver this offseason. The {age}-year-old would slot in nicely, currently {pos_text} in points with {wins} wins this season.",
+            f"A natural fit would be {interest_team}, who is in the market for a top driver this offseason. The {age}-year-old would slot in nicely, currently {pos_text} in points with {news_plural(wins, 'win')} this season.",
             "We'll keep you updated as the rumor mill progresses.",
         ],
     ]
@@ -16594,7 +16773,10 @@ def build_pit_crew_swap_news():
 
 
 def build_new_crew_chief_news(sorted_standings):
-    struggling = get_news_struggling_drivers(sorted_standings)
+    # A crew chief change follows a rough stretch: no wins this season and
+    # nothing better than 11th in the last three races.
+    struggling = [e for e in get_news_struggling_drivers(sorted_standings)
+                  if news_season_wins(e["driver"]) == 0 and all(p > 10 for p in news_recent_finishes(e["driver"], 3))]
     if struggling:
         entry = random.choice(struggling)
         name = entry["driver"]
@@ -16619,7 +16801,7 @@ def build_new_crew_chief_news(sorted_standings):
                 f"Whoever at {team_name} decided a new crew chief was needed this week, it wasn't {name}.",
                 f"\u201cWe've got bigger problems than our crew chief, I'll tell you that,\u201d {_ln(name)} says, \u201che's done a good job this year with what he's had, and I think he's too good at his job to let him go.\u201d The crew chief will move into a new role at {team_name}, and did not comment when contacted by NASCAR News.",
                 (
-                    f"{name} is currently {pos_text} in the Cup Series points this season, {sorted_standings[standings_pos-2]['points'] - sorted_standings[standings_pos-1]['points'] if standings_pos and standings_pos >= 2 else 0} points ahead of {below_in_points}."
+                    f"{name} is currently {pos_text} in the Cup Series points this season, {news_plural(sorted_standings[standings_pos - 1]['points'] - sorted_standings[standings_pos]['points'], 'point')} ahead of {below_in_points}."
                     if below_in_points else f"{name} is currently {pos_text} in the Cup Series points this season."
                 ),
             ],
@@ -16633,6 +16815,9 @@ def build_charter_seller_news(sorted_standings):
     for team_data in get_news_active_team_list(require_chartered=True):
         chartered_seats = [seat for seat in team_data.get("seats", []) if is_chartered_seat(seat)] if 'is_chartered_seat' in globals() else team_data.get("seats", [])
         if not chartered_seats:
+            continue
+        # A team winning races isn't "trending in the wrong direction".
+        if sum(news_season_wins(seat.get("driver")) for seat in team_data.get("seats", []) if seat.get("driver")) >= 2:
             continue
         team_points = sum(standings.get(seat.get("driver", ""), 0) for seat in chartered_seats)
         avg_points = team_points / max(1, len(chartered_seats))
@@ -16649,7 +16834,9 @@ def build_charter_seller_news(sorted_standings):
     wins = sum(season_stats.get(seat.get("driver"), {}).get("wins", 0) for seat in team_data.get("seats", []) if seat.get("driver"))
     article = [
         f"The Cup Series' charter market is heating up, and it sounds like {team_name} is testing the market.",
-        f"The {team_data.get('manufacturer', 'team')} team has set their price, which is reportedly higher than recent charter sales by millions of dollars. The team has {wins} wins this season, and has been trending in the wrong direction, which makes a sale that much more likely.",
+        f"The {team_data.get('manufacturer', 'team')} team has set their price, which is reportedly higher than recent charter sales by millions of dollars. "
+        + ("The team is still looking for its first win this season" if wins == 0 else "The team has just one win this season")
+        + ", and has been trending in the wrong direction, which makes a sale that much more likely.",
         f"\u201cEvery year your results decline, that charter becomes less valuable,\u201d a NASCAR Network host mentioned this week, \u201cthere's a chance {team_name} decides to cash in now, rather than risk the price going down further.\u201d",
         f"{team_name} has declined to comment on this story.",
     ]
@@ -16712,8 +16899,9 @@ def build_additional_realistic_news(sorted_standings):
                 [
                     f"It was easy to see how frustrated {rebound_driver} was after last week's {race_name}.",
                     f"\u201cWe sucked at the {race_name}. Just gotta put it in the past,\u201d {_ln(rebound_driver)} told reporters on Thursday, \u201cthankfully it's a clean slate this weekend, whole new car. I feel pretty good.\u201d",
-                    f"{rebound_driver} is currently ranked {pos_text} in the Cup Series standings with {wins} wins.",
-                    "\u201cNever say never. But we might want to focus on a top-ten first.\u201d",
+                    f"{rebound_driver} is currently ranked {pos_text} in the Cup Series standings with {news_plural(wins, 'win')}.",
+                    ("\u201cNever say never. But we might want to focus on a top-ten first.\u201d" if wins == 0
+                     else "\u201cWe know we can win, we've done it. We just have to get back to that.\u201d"),
                 ],
             ]
             options.append((headline, random.choice(versions)))
@@ -16739,16 +16927,30 @@ def build_additional_realistic_news(sorted_standings):
         if len(results) >= 2:
             runner_up = results[1].get("driver")
             team_name = get_driver_team_name(runner_up) or "the team"
-            options.append((
-                f"{runner_up} says the team is close to breaking through after coming up short in the {race_name}.",
-                [
-                    (f"So close. {runner_up} led {news_plural(results[1].get('laps_led', 0), 'lap')} and had a shot late in the {race_name}, but had to settle for second." if results[1].get("laps_led", 0) else f"So close. {runner_up} had a shot late in the {race_name}, but had to settle for second."),
-                    f"\u201cWe've got a car capable of winning, we just have to finish the job,\u201d {_ln(runner_up)} said after the race, \u201cit's going to happen soon, I really believe that.\u201d",
-                    f"{team_name} has been trending in the right direction for weeks now, even if the win column hasn't caught up yet.",
-                ]
-            ))
-    if sorted_standings and len(sorted_standings) >= 10:
-        climber = random.choice(sorted_standings[:10])
+            runner_up_wins = news_season_wins(runner_up)
+            close_line = (f"So close. {runner_up} led {news_plural(results[1].get('laps_led', 0), 'lap')} and had a shot late in the {race_name}, but had to settle for second." if results[1].get("laps_led", 0) else f"So close. {runner_up} had a shot late in the {race_name}, but had to settle for second.")
+            if runner_up_wins == 0:
+                options.append((
+                    f"{runner_up} says the team is close to breaking through after coming up short in the {race_name}.",
+                    [
+                        close_line,
+                        f"\u201cWe've got a car capable of winning, we just have to finish the job,\u201d {_ln(runner_up)} said after the race, \u201cit's going to happen soon, I really believe that.\u201d",
+                        f"{team_name} has been trending in the right direction for weeks now, even if the win column hasn't caught up yet.",
+                    ]
+                ))
+            else:
+                options.append((
+                    f"{runner_up} came up just short in the {race_name}, but the team likes where its speed is.",
+                    [
+                        close_line,
+                        f"\u201cSecond stings, but we'll take the points and go again,\u201d {_ln(runner_up)} said after the race, \u201cthe car's been fast, we know what it takes.\u201d",
+                        f"{_ln(runner_up)} already has {news_plural(runner_up_wins, 'win')} this season.",
+                    ]
+                ))
+    # "Quietly consistent" isn't a multi-race winner (or the points leader).
+    quiet_pool = [e for e in sorted_standings[1:10] if news_season_wins(e["driver"]) <= 1] if sorted_standings else []
+    if sorted_standings and len(sorted_standings) >= 10 and quiet_pool:
+        climber = random.choice(quiet_pool)
         climber_pos = next((i + 1 for i, e in enumerate(sorted_standings) if e.get("driver") == climber["driver"]), None)
         options.append((
             f"{climber['driver']} is quietly building one of the most consistent seasons in the garage.",
@@ -16773,8 +16975,11 @@ def build_additional_realistic_news(sorted_standings):
                     "That mindset shift, from racing for wins to racing for points, is exactly the kind of thing that separates teams down the stretch.",
                 ]
             ))
-        if len(sorted_standings) >= 20:
-            midpack_pick = random.choice(sorted_standings[12:20])
+        # "Results haven't matched the effort lately": no top-10 in the last
+        # three races.
+        midpack_pool = [e for e in sorted_standings[12:20] if all(p > 10 for p in news_recent_finishes(e["driver"], 3))]
+        if len(sorted_standings) >= 20 and midpack_pool:
+            midpack_pick = random.choice(midpack_pool)
             team_name = get_driver_team_name(midpack_pick["driver"]) or "the team"
             options.append((
                 f"{midpack_pick['driver']}'s team is searching for more speed.",
@@ -16790,8 +16995,11 @@ def build_additional_realistic_news(sorted_standings):
         eligible_now = list(get_news_eligible_driver_names())
         if race.get("type") == "road_course":
             eligible = get_news_eligible_driver_names()
-            road_pool = [driver for driver in drivers if driver.get("name") in eligible]
-            road_pick = random.choice(sorted(road_pool or drivers, key=lambda d: d.get("road_course", 0), reverse=True)[:8])
+            # A "spoiler" is someone outside the top 10 in points.
+            top10_names = {e["driver"] for e in sorted_standings[:10]}
+            road_pool = [driver for driver in drivers if driver.get("name") in eligible and driver.get("name") not in top10_names]
+            road_pick = random.choice(sorted(road_pool or [d for d in drivers if d.get("name") in eligible] or drivers,
+                                             key=lambda d: d.get("road_course", 0), reverse=True)[:8])
             options.append((
                 f"Road course specialist {road_pick['name']} could be a spoiler in the {race_name}.",
                 [
@@ -16822,7 +17030,7 @@ def build_additional_realistic_news(sorted_standings):
                     "\u201cIn traffic like that, you're basically flying blind without a good spotter. One bad call and your day is over,\u201d one crew chief said.",
                 ]
             ))
-        elif race.get("type") == "short_track":
+        elif race.get("type") in SHORT_TRACK_LIKE_TYPES:
             options.append((
                 f"Brake wear and track position are major garage talking points heading into the {race_name}.",
                 [
@@ -16837,7 +17045,7 @@ def build_additional_realistic_news(sorted_standings):
                     "\u201cEverybody's a little more on edge at night, for whatever reason. Don't be surprised if there's some paint traded,\u201d one veteran driver said.",
                 ]
             ))
-        else:
+        elif race.get("type") == "intermediate":
             options.append((
                 f"Clean air and pit-road execution are expected to decide the {race_name}.",
                 [
@@ -16901,8 +17109,9 @@ def build_additional_realistic_news(sorted_standings):
             ]
         ))
 
-    if driver_injuries:
-        injured_name = random.choice(list(driver_injuries.keys()))
+    injured_out = [n for n, i in driver_injuries.items() if i.get("races_left", 0) > 0]
+    if injured_out:
+        injured_name = random.choice(injured_out)
         info = driver_injuries[injured_name]
         races_left = info.get("races_left", 0)
         headline = f"{format_driver_with_number(injured_name)} remains sidelined with {races_left} race{'s' if races_left != 1 else ''} left before a possible return."
@@ -16911,7 +17120,7 @@ def build_additional_realistic_news(sorted_standings):
         injured_race = info.get("original_race", "a recent race")
         versions = [
             [
-                f"{team_name} will have {replacement} behind the wheel for the next {races_left} weeks as {injured_name} recovers from an injury suffered in the {injured_race}.",
+                f"{team_name} will have {replacement} behind the wheel for the next {news_plural(races_left, 'race')} as {injured_name} recovers from an injury suffered in the {injured_race}.",
                 f"The team says {_ln(injured_name)}'s recovery is moving along as expected, but reportedly haven't ruled out a relief driver once {get_pronoun(injured_name, 'subject')} returns. The team could replace {_ln(injured_name)} with {replacement} mid-race, and {_ln(injured_name)} would earn the points.",
                 "\u201cHopefully that won't be necessary,\u201d " + injured_name + " says, \u201cif I'm coming back, I want to be at my best.\u201d",
             ],
@@ -16942,7 +17151,8 @@ def build_rookie_of_year_battle_news(sorted_standings):
         leader_pos = next((i + 1 for i, e in enumerate(sorted_standings) if e.get("driver") == leader["driver"]), None) or 1
         challenger_pos = next((i + 1 for i, e in enumerate(sorted_standings) if e.get("driver") == challenger["driver"]), None) or 2
         if gap <= 25:
-            headline = f"{leader_name} leads {challenger_name} by {gap} points in a tight Rookie of the Year battle."
+            headline = (f"{leader_name} and {challenger_name} are tied on points in a tight Rookie of the Year battle." if gap == 0
+                        else f"{leader_name} leads {challenger_name} by {news_plural(gap, 'point')} in a tight Rookie of the Year battle.")
             if leader_pos <= 25:
                 article = [
                     "The future of the NASCAR Cup Series is looking bright, " + leader_name + " and " + challenger_name + " might be the ones to lead the way.",
@@ -17131,7 +17341,7 @@ def build_cold_streak_news(sorted_standings):
     if season_wins == 0:
         headline_options.append(f"A victory would do wonders for {driver_name}, who has yet to find Victory Lane this year.")
     headline = random.choice(headline_options)
-    if in_chase:
+    if in_chase and season_wins == 0:
         article = [
             f"{current_year} has been a good season for {driver_name}, but a win would make it a great one.",
             f"\u201cI think if we didn't have bad luck we wouldn't have any luck at all,\u201d {_ln(driver_name)} joked with reporters on Thursday, \u201cobviously we're doing something right, we've been fast and we've had good finishes, just need to close the deal,\u201d adding, \u201cYou can't win a championship if you don't win races. Or at least one of them.\u201d",
@@ -17141,7 +17351,9 @@ def build_cold_streak_news(sorted_standings):
     else:
         article = [
             (f"A zero in the win column isn't bothering {team_name}'s {driver_name}\u2026 yet." if season_wins == 0 else f"A long winless stretch isn't bothering {team_name}'s {driver_name}\u2026 yet."),
-            f"\u201cIt's a long season and it's far from over,\u201d {_ln(driver_name)} says to NASCAR News, \u201cwe just have to keep grinding, keep working hard, and the results are going to come,\u201d adding, \u201cWe feel like it's been more bad luck than bad execution.\u201d",
+            (f"\u201cIt's a long season and it's far from over,\u201d {_ln(driver_name)} says to NASCAR News, \u201cwe just have to keep grinding, keep working hard, and the results are going to come,\u201d adding, \u201cWe feel like it's been more bad luck than bad execution.\u201d"
+             if season_wins == 0 else
+             f"\u201cWe've won this year, we know we can do it,\u201d {_ln(driver_name)} says to NASCAR News, \u201cwe just have to get back to that. We feel like it's been more bad luck than bad execution lately.\u201d"),
             f"{_ln(driver_name)}'s last win came in the {last_win_year} {last_win_race}, {races_since} races ago. Heading into the {next_race_name}, {get_pronoun(driver_name, 'subject')}'s {pos_text} in points with an average finish of {avg_finish}.",
             f"{points_leader} currently leads the Cup Series standings with {news_plural(leader_wins, 'win')} on the season.",
         ]
@@ -17178,14 +17390,18 @@ def build_multicar_internal_rivalry_news():
     ahead_wins = season_stats.get(ahead, {}).get("wins", 0)
     behind_wins = season_stats.get(behind, {}).get("wins", 0)
     equally_article = [
-        f"{ahead} has the edge on {_ln(behind)} by {gap} points so far, but {team_name} says there's no such thing as a clear number one at the shop.",
+        (f"{ahead} and {_ln(behind)} are level on points so far, and {team_name} says there's no such thing as a clear number one at the shop." if gap == 0
+         else f"{ahead} has the edge on {_ln(behind)} by {news_plural(gap, 'point')} so far, but {team_name} says there's no such thing as a clear number one at the shop."),
         f"\u201cWe don't play favorites here. Both of these guys get the same resources, the same effort, every single week,\u201d a {team_name} team representative told NASCAR News, \u201cmay the best one win.\u201d",
         f"{_ln(ahead)} has {ahead_wins} wins this season, {_ln(behind)} has {behind_wins}. Don't expect that to change how the team operates.",
     ]
-    options = [
-        (f"Teammates {ahead} and {behind} are only {gap} points apart at {team_name}, a rivalry is beginning to form.", build_standings_recap_article(get_news_sorted_standings())),
-        (f"{ahead} leads teammate {behind} by {gap} points at {team_name}, and the team insists both drivers will be treated equally.", equally_article),
-    ]
+    equally_headline = (f"Teammates {ahead} and {behind} are dead even in points at {team_name}, and the team insists both drivers will be treated equally."
+                        if gap == 0 else
+                        f"{ahead} leads teammate {behind} by {news_plural(gap, 'point')} at {team_name}, and the team insists both drivers will be treated equally.")
+    options = [(equally_headline, equally_article)]
+    if 0 < gap <= 40:  # "only N points apart" means close (a tie has its own headline)
+        options.append((f"Teammates {ahead} and {behind} are only {news_plural(gap, 'point')} apart at {team_name}, a rivalry is beginning to form.",
+                        build_standings_recap_article(get_news_sorted_standings())))
     headline, article = random.choice(options)
     return _news_story(headline, article)
 
@@ -17230,7 +17446,8 @@ def build_manufacturer_battle_news():
         return None
     (top_make, top_points, top_wins), (second_make, second_points, _sw) = rows[0], rows[1]
     gap = top_points - second_points
-    headline = f"{top_make} leads the manufacturer standings by {news_plural(gap, 'point')} over {second_make}."
+    headline = (f"{top_make} and {second_make} are tied atop the manufacturer standings." if gap == 0
+                else f"{top_make} leads the manufacturer standings by {news_plural(gap, 'point')} over {second_make}.")
     make_top_driver = {}
     for race in race_history:
         if not race or not race.get("results"):
@@ -17269,11 +17486,7 @@ def build_endurance_race_preview_news():
     if miles < 500:
         return None
     headline = f"The {race_name} is a true endurance test, tire management and pit sequence could matter more than raw speed."
-    last_winner = None
-    for saved in reversed(race_winner_history.get(current_year - 1, []) or []):
-        if saved and saved.get("track") == track_name:
-            last_winner = saved.get("winner")
-            break
+    last_winner = (news_last_race_at_track(track_name) or {}).get("winner")
     sorted_standings = get_news_sorted_standings()
     points_leader = sorted_standings[0]["driver"] if sorted_standings else None
     second_place = sorted_standings[1]["driver"] if len(sorted_standings) > 1 else None
@@ -17474,7 +17687,7 @@ def build_comeback_story_news():
                 f"\u201cIt's good to be back. Hopefully it doesn't take too long to shake the rust off, I want to give these guys a good run,\u201d {_ln(name)} told reporters on Tuesday after {get_pronoun(name, 'subject')} was officially cleared by team doctors.",
                 f"After substituting in {_ln(name)}'s absence, {substitute} will be on standby this weekend in case {_ln(name)} needs to exit the car during the race. {get_pronoun(name, 'subject').capitalize()} hopes that won't be the case.",
                 f"\u201c{substitute} has done a great job, but I'm hoping we won't need {get_pronoun(name, 'object')} this weekend,\u201d {_ln(name)} says, \u201conce I'm in the car, I think that'll take my mind off of it.\u201d",
-                f"{name} returns to the track ranked {pos_text} in the Cup Series standings, with {wins} wins and {top10} top-ten finishes.",
+                f"{name} returns to the track ranked {pos_text} in the Cup Series standings, with {news_plural(wins, 'win')} and {news_plural(top10, 'top-ten finish', 'top-ten finishes')}.",
             ]
         else:
             article = [
@@ -17504,8 +17717,7 @@ def build_track_record_news():
         for past_race in year_races:
             if not past_race:
                 continue
-            if (past_race.get("track") == track_name or
-                    past_race.get("race_name", "").lower() == race_name.lower()):
+            if past_race.get("track") == track_name:
                 winner = past_race.get("winner")
                 if winner and winner in eligible:
                     track_winners.append(winner)
@@ -17522,7 +17734,7 @@ def build_track_record_news():
             for past_race in reversed(race_winner_history.get(year, []) or []):
                 if not past_race:
                     continue
-                if past_race.get("track") == track_name or past_race.get("race_name", "").lower() == race_name.lower():
+                if past_race.get("track") == track_name:
                     recent_winners.append(f"{year} {past_race.get('race_name', race_name)} \u2014 #{past_race.get('winner_number') or get_driver_number(past_race.get('winner', ''))} {past_race.get('winner', '')}")
                     checked += 1
                     break
@@ -17756,7 +17968,7 @@ def build_next_gen_prospect_hype_news():
         kind, p, series_name, row, last_win = next(o for o in options if o[0] == "win")
     name = p.get("name", "")
     age = p.get("age", "")
-    team_name = p.get("team")
+    team_name = news_prospect_team(p)
     summary = news_lower_series_summary(name)
     if kind == "win":
         headline = f"Fans are buzzing about {name} after a win in the {series_name} at {last_win.get('track', 'last week')}."
@@ -17932,6 +18144,15 @@ def build_fan_favorite_moment_news():
     return _news_story(headline, article)
 
 
+def race_wins_by_driver_for_recap(races):
+    """{driver: wins} over a season's saved races."""
+    counts = {}
+    for race in races or []:
+        if race and race.get("winner"):
+            counts[race["winner"]] = counts.get(race["winner"], 0) + 1
+    return counts
+
+
 def build_season_recap_news_stories(year):
     """Generate 6 detailed season-recap headlines after the final race but
     before silly season runs. Draws on the full race history, standings,
@@ -18012,13 +18233,18 @@ def build_season_recap_news_stories(year):
     champ_wins = champion_row.get("wins", 0)
     champ_top5 = champion_row.get("top5", 0)
     champ_top10 = champion_row.get("top10", 0)
-    champ_career_titles = career_stats.get(champion, {}).get("championships", 0) + 1
     # career_stats["championships"] is incremented during save_completed_season_history,
     # which runs as part of silly season -- not at the end of the final race. Add 1
-    # here to account for the title just won but not yet credited.
+    # for the title just won only while it isn't credited yet (no season recap
+    # saved for this year).
+    title_credited = bool(season_recap_history.get(year))
+    champ_career_titles = career_stats.get(champion, {}).get("championships", 0) + (0 if title_credited else 1)
     runner_up = standings_list[1] if len(standings_list) >= 2 else None
     title_gap = champion_points - runner_up.get("points", 0) if runner_up else 9999
     is_close = title_gap <= 30
+    # "finished just N points behind" / "beating X by N points" only when
+    # there's a real points gap (a reset-points finale can end level).
+    gap_text = f"just {news_plural(title_gap, 'point')} behind {champion}" if title_gap > 0 else f"level on points with {champion}"
     is_first_title = champ_career_titles == 1
     if is_first_title:
         title_note = f"the first championship of {get_pronoun(champion, 'possessive')} career"
@@ -18042,7 +18268,7 @@ def build_season_recap_news_stories(year):
         ]
         if runner_up:
             champion_article.append(
-                f"\u201cThese guys put on a championship-level performance all season, and I feel like I let them down,\u201d {_ln(runner_up['driver'])} told reporters post-race on pit road, \u201cit's going to be a long offseason. It hurts to come that close and watch them celebrate.\u201d {_ln(runner_up['driver'])} finished the year just {title_gap} points behind {champion}."
+                f"\u201cThese guys put on a championship-level performance all season, and I feel like I let them down,\u201d {_ln(runner_up['driver'])} told reporters post-race on pit road, \u201cit's going to be a long offseason. It hurts to come that close and watch them celebrate.\u201d {_ln(runner_up['driver'])} finished the year {gap_text}."
             )
         champion_article.append("Now, teams prepare for the short NASCAR offseason, and it'll be back to the grind come February.")
     elif is_close and not is_first_title:
@@ -18054,7 +18280,7 @@ def build_season_recap_news_stories(year):
         if runner_up:
             champion_article.append(f"On pit road post-race, {runner_up['driver']} wondered what could have been.")
             champion_article.append(
-                f"\u201cThese guys put on a championship-level performance all season, and I feel like I let them down,\u201d {_ln(runner_up['driver'])} told reporters post-race on pit road, \u201cit's going to be a long offseason. It hurts to come that close and watch them celebrate.\u201d {_ln(runner_up['driver'])} finished the year just {title_gap} points behind {champion}."
+                f"\u201cThese guys put on a championship-level performance all season, and I feel like I let them down,\u201d {_ln(runner_up['driver'])} told reporters post-race on pit road, \u201cit's going to be a long offseason. It hurts to come that close and watch them celebrate.\u201d {_ln(runner_up['driver'])} finished the year {gap_text}."
             )
         champion_article.append("Now, teams prepare for the short NASCAR offseason, and it'll be back to the grind come February.")
     elif not is_close and is_first_title:
@@ -18064,8 +18290,8 @@ def build_season_recap_news_stories(year):
             f"\u201c{champion.split(' ')[0]} and {champion_team} dominated this season, and left no doubt that they are the best of the best,\u201d NASCAR's president said on stage before handing the Cup to {_ln(champion)}.",
             f"\u201c{champion.split(' ')[0]} has worked so hard to get to this point,\u201d {_ln(champion)}'s crew chief told NASCAR News, \u201c{get_pronoun(champion, 'subject')}'s in the shop every moment {get_pronoun(champion, 'subject')} can, running the sim, working on strategy, or even just talking with the engineers. I'm glad all of that is paying off.\u201d",
             (
-                f"{_ln(champion)} finished the season with {champion_points:,} points, {champ_wins} wins, and {champ_top10} top-ten finishes, beating {runner_up['driver']} by {title_gap} points."
-                if runner_up else f"{_ln(champion)} finished the season with {champion_points:,} points, {champ_wins} wins, and {champ_top10} top-ten finishes."
+                (f"{_ln(champion)} finished the season with {champion_points:,} points, {news_plural(champ_wins, 'win')}, and {news_plural(champ_top10, 'top-ten finish', 'top-ten finishes')}, beating {runner_up['driver']} by {news_plural(title_gap, 'point')}." if title_gap > 0 else f"{_ln(champion)} finished the season with {champion_points:,} points, {news_plural(champ_wins, 'win')}, and {news_plural(champ_top10, 'top-ten finish', 'top-ten finishes')}, edging {runner_up['driver']} for the title.")
+                if runner_up else f"{_ln(champion)} finished the season with {champion_points:,} points, {news_plural(champ_wins, 'win')}, and {news_plural(champ_top10, 'top-ten finish', 'top-ten finishes')}."
             ),
         ]
     else:
@@ -18075,8 +18301,8 @@ def build_season_recap_news_stories(year):
             f"\u201c{champion.split(' ')[0]} and {champion_team} were dominant this season, and left no doubt that they are the best of the best,\u201d NASCAR's president said on stage before handing the Cup to {_ln(champion)} for the {champ_career_titles}{get_ordinal_suffix(champ_career_titles)} time.",
             f"\u201c{champion.split(' ')[0]} is one of the greats, if you ask me,\u201d {_ln(champion)}'s crew chief told NASCAR News, \u201c{get_pronoun(champion, 'subject')}'s become an incredible leader for this team. {get_pronoun(champion, 'subject').capitalize()} sets the example, and we all are better for it.\u201d",
             (
-                f"{_ln(champion)} finished the season with {champion_points:,} points, {champ_wins} wins, and {champ_top10} top-ten finishes, beating {runner_up['driver']} by {title_gap} points."
-                if runner_up else f"{_ln(champion)} finished the season with {champion_points:,} points, {champ_wins} wins, and {champ_top10} top-ten finishes."
+                (f"{_ln(champion)} finished the season with {champion_points:,} points, {news_plural(champ_wins, 'win')}, and {news_plural(champ_top10, 'top-ten finish', 'top-ten finishes')}, beating {runner_up['driver']} by {news_plural(title_gap, 'point')}." if title_gap > 0 else f"{_ln(champion)} finished the season with {champion_points:,} points, {news_plural(champ_wins, 'win')}, and {news_plural(champ_top10, 'top-ten finish', 'top-ten finishes')}, edging {runner_up['driver']} for the title.")
+                if runner_up else f"{_ln(champion)} finished the season with {champion_points:,} points, {news_plural(champ_wins, 'win')}, and {news_plural(champ_top10, 'top-ten finish', 'top-ten finishes')}."
             ),
         ]
     stories.append(_news_story(champion_headline, champion_article))
@@ -18086,8 +18312,12 @@ def build_season_recap_news_stories(year):
     # a second champion-focused piece.
     win_leader = recap.get("most_wins_driver")
     win_count = recap.get("most_wins", 0)
+    tied_for_wins = [d for d, w in (race_wins_by_driver_for_recap(races)).items() if w == win_count]
+    if champion in tied_for_wins:
+        win_leader = champion  # the champion had (a share of) the most wins
     if win_leader and win_leader != champion and win_count >= 2:
-        headline = f"{win_leader} led the field with {win_count} wins this season, but the title went elsewhere."
+        headline = (f"{win_leader} led the field with {win_count} wins this season, but the title went elsewhere." if len(tied_for_wins) <= 1
+                    else f"{win_leader} tied for the most wins this season with {win_count}, but the title went elsewhere.")
         win_leader_entry = next((e for e in standings_list if e.get("driver") == win_leader), None)
         win_leader_pos = next((i + 1 for i, e in enumerate(standings_list) if e.get("driver") == win_leader), None)
         avg_finish_val = win_leader_entry.get("avg_finish") if win_leader_entry else None
@@ -18157,7 +18387,7 @@ def build_season_recap_news_stories(year):
             if race and race.get("pole"):
                 poles_by_driver[race["pole"]] = poles_by_driver.get(race["pole"], 0) + 1
         pole_lines = [
-            f"{i + 1}. #{get_driver_number(d)} {d} \u2014 {p} poles"
+            f"{i + 1}. #{get_driver_number(d)} {d} \u2014 {news_plural(p, 'pole')}"
             for i, (d, p) in enumerate(sorted(poles_by_driver.items(), key=lambda x: x[1], reverse=True))
         ]
         article = [
@@ -18176,7 +18406,9 @@ def build_season_recap_news_stories(year):
             winner = race.get("winner")
             if not winner:
                 continue
-            team_name = get_driver_team_name(winner)
+            # The team he won for (he may have moved since).
+            winner_row = next((x for x in race.get("results", []) if x.get("driver") == winner), {})
+            team_name = winner_row.get("team") or get_driver_team_name(winner)
             if not team_name:
                 continue
             team_win_counts[team_name] = team_win_counts.get(team_name, 0) + 1
@@ -18199,7 +18431,7 @@ def build_season_recap_news_stories(year):
             if len(driver_wins) >= 2:
                 extra = ", ".join(f"{d} to victory lane {w} times" for d, w in driver_wins[1:4])
                 article.append(f"The team also sent {extra}.")
-            team_lines = [f"{t} \u2014 {w} wins" for t, w in sorted(team_win_counts.items(), key=lambda x: x[1], reverse=True)]
+            team_lines = [f"{t} \u2014 {news_plural(w, 'win')}" for t, w in sorted(team_win_counts.items(), key=lambda x: x[1], reverse=True)]
             article.append("Here's a look at the top teams in the Cup Series this season:\n" + "\n".join(team_lines))
             stories.append(_news_story(headline, article))
         else:
@@ -18211,19 +18443,13 @@ def build_season_recap_news_stories(year):
                 stories.append(_news_story(headline, article))
 
     # Story 5: First-time or breakout winner
-    race_win_counts = {}
-    first_time_winners_this_year = []
-    for race in races:
-        if not race:
-            continue
-        winner = race.get("winner")
-        if not winner:
-            continue
-        race_win_counts[winner] = race_win_counts.get(winner, 0) + 1
-        career_total = career_stats.get(winner, {}).get("wins", 0)
-        career_before = career_total - race_win_counts[winner]
-        if career_before == 0 and winner not in first_time_winners_this_year:
-            first_time_winners_this_year.append(winner)
+    race_win_counts = race_wins_by_driver_for_recap(races)
+    # A first-time winner had no career wins before this season. (career
+    # wins already include every win this season.)
+    first_time_winners_this_year = [
+        d for d in race_win_counts
+        if career_stats.get(d, {}).get("wins", 0) - race_win_counts[d] == 0
+    ]
 
     if first_time_winners_this_year:
         name = random.choice(first_time_winners_this_year)
@@ -18234,8 +18460,12 @@ def build_season_recap_news_stories(year):
         if avg_finish_val is None:
             avg_finish_val = get_avg_finish_from_stats(season_stats.get(name, {}))
         avg_finish = f"{avg_finish_val:.1f}" if avg_finish_val is not None else "N/A"
-        win_race_name = next((r.get("race_name", r.get("track", "")) for r in races if r and r.get("winner") == name), "the race")
-        career_starts = career_stats.get(name, {}).get("starts", season_stats.get(name, {}).get("starts", 0))
+        first_win_index = next((i for i, r in enumerate(races) if r and r.get("winner") == name), 0)
+        win_race_name = (races[first_win_index] or {}).get("race_name", (races[first_win_index] or {}).get("track", "the race")) if races else "the race"
+        # His career start number at that first win: career starts now,
+        # less the starts he's made since.
+        starts_after = sum(1 for r in races[first_win_index + 1:] if r and any(x.get("driver") == name for x in r.get("results", [])))
+        career_starts = career_stats.get(name, {}).get("starts", season_stats.get(name, {}).get("starts", 0)) - starts_after
         team_owner = get_team_short_name(next((t for t in teams if t.get("name") == get_driver_team_name(name)), {})) or (get_driver_team_name(name) or "the team")
         article = [
             f"You never forget your first win. {name} certainly won't forget {get_pronoun(name, 'possessive')}.",
@@ -18246,7 +18476,12 @@ def build_season_recap_news_stories(year):
         stories.append(_news_story(headline, article))
     elif race_win_counts:
         covered = {champion, win_leader}
-        others = [(d, w) for d, w in race_win_counts.items() if d not in covered and w >= 2 and career_stats.get(d, {}).get("championships", 0) == 0]
+        def best_prior_season_wins(d):
+            return max([(row or {}).get("wins", 0) for y, row in (driver_yearly_stats.get(d) or {}).items() if int(y) < year] or [0])
+        others = [(d, w) for d, w in race_win_counts.items()
+                  if d not in covered and w >= 2 and career_stats.get(d, {}).get("championships", 0) == 0
+                  # a breakout: few wins before this year, and more than in any earlier season
+                  and career_stats.get(d, {}).get("wins", 0) - w <= 3 and best_prior_season_wins(d) < w]
         if others:
             name, w = max(others, key=lambda x: x[1])
             headline = f"{name} had a breakout {year} campaign, recording {w} wins and establishing {get_pronoun(name, 'reflexive')} as a contender."
@@ -18258,7 +18493,7 @@ def build_season_recap_news_stories(year):
             team_name = get_driver_team_name(name) or "the team"
             article = [
                 f"{team_name}'s {name} enjoyed the best season of {get_pronoun(name, 'possessive')} career, but the team believes {get_pronoun(name, 'subject')} still hasn't reached {get_pronoun(name, 'possessive')} full potential.",
-                f"\u201cThe thing about {name.split(' ')[0]} is, {get_pronoun(name, 'subject')}'s always learning. Always getting better. I wouldn't be surprised if {get_pronoun(name, 'subject')}'s racing for a title next year,\u201d {team_name}'s owner tells NASCAR News. {_ln(name)} finished this season with {w} wins, {top10} top-tens and a {name_pos}{get_ordinal_suffix(name_pos) if name_pos else ''} place points finish.",
+                f"\u201cThe thing about {name.split(' ')[0]} is, {get_pronoun(name, 'subject')}'s always learning. Always getting better. I wouldn't be surprised if {get_pronoun(name, 'subject')}'s racing for a title next year,\u201d {team_name}'s owner tells NASCAR News. {_ln(name)} finished this season with {news_plural(w, 'win')}, {news_plural(top10, 'top-ten')} and a {name_pos}{get_ordinal_suffix(name_pos) if name_pos else ''} place points finish.",
                 f"{_ln(name)} has {career_starts} starts in {get_pronoun(name, 'possessive')} career with {career_wins} wins and {career_top10} top-ten finishes. {get_pronoun(name, 'subject').capitalize()} enters next season near the top of NASCAR's power rankings.",
             ]
             stories.append(_news_story(headline, article))
@@ -18291,7 +18526,8 @@ def build_season_recap_news_stories(year):
             (make, points, make_wins), (second_make, second_points, _w) = rows[0], rows[1]
             lines = [f"{i + 1}. {m} \u2014 {p} \u2014 {news_plural(w, 'win')}" for i, (m, p, w) in enumerate(rows)]
             stories.insert(1, _news_story(
-                f"{make} wins the {year} manufacturer championship, {news_plural(points - second_points, 'point')} ahead of {second_make}.",
+                (f"{make} wins the {year} manufacturer championship on a tiebreaker over {second_make}." if points == second_points
+                 else f"{make} wins the {year} manufacturer championship, {news_plural(points - second_points, 'point')} ahead of {second_make}."),
                 [
                     f"{make} is the {year} NASCAR Cup Series manufacturer champion, with {news_plural(make_wins, 'win')} on the season.",
                     "Final Manufacturer Standings:\n" + "\n".join(lines),
@@ -18343,6 +18579,57 @@ def news_race_miles(race):
         return float(race.get("laps") or 0) * float(race.get("track_length") or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def news_lead_phrase(leader, second, gap):
+    """'A leads B by 12 points' -- or 'A and B are tied on points'."""
+    if gap <= 0:
+        return f"{leader} and {second} are tied on points"
+    return f"{leader} leads {second} by {news_plural(gap, 'point')}"
+
+
+def news_prospect_team(prospect):
+    """A prospect's development team, or None when unaffiliated (stored as
+    the text "None")."""
+    team = (prospect or {}).get("team")
+    return team if team and team != "None" else None
+
+
+def news_season_wins(name):
+    return season_stats.get(name, {}).get("wins", 0)
+
+
+def news_recent_finishes(name, count=3):
+    """The driver's finishes in this season's last `count` races (most
+    recent first), skipping races the driver wasn't in."""
+    out = []
+    for race in reversed([r for r in race_history[:current_race] if r]):
+        pos = next((r.get("position") for r in race.get("results", []) if r.get("driver") == name), None)
+        if pos is not None:
+            out.append(pos)
+        if len(out) >= count:
+            break
+    return out
+
+
+def news_last_race_at_track(track_name):
+    """The most recent race run at this track: this season's first, then
+    earlier seasons'. None if it's never been raced."""
+    for saved in reversed([r for r in race_history if r]):
+        if saved.get("track") == track_name:
+            return saved
+    for year in sorted((y for y in race_winner_history if y < current_year), reverse=True):
+        for saved in reversed(race_winner_history.get(year) or []):
+            if saved and saved.get("track") == track_name:
+                return saved
+    return None
+
+
+def news_pos_text(name, rows=None, fallback="among the leaders"):
+    """'12th' for a driver's standings position, or a phrase that still
+    reads right in "sits ___ in points"."""
+    pos = news_standings_position(name, rows)
+    return ordinal(pos) if pos else fallback
 
 
 def news_next_race_name():
@@ -18723,11 +19010,13 @@ def build_lower_series_spotlight_news():
     leader, second = rows[0], rows[1]
     gap = leader["points"] - second["points"]
     name = leader["driver"]
-    headline = f"{name} leads the {series_name} standings by {news_plural(gap, 'point')} over {second['driver']}."
+    headline = (f"{name} and {second['driver']} are tied atop the {series_name} standings." if gap == 0
+                else f"{name} leads the {series_name} standings by {news_plural(gap, 'point')} over {second['driver']}.")
     lines = [f"{r['position']}. #{r.get('number', '?')} {r['driver']} — {r['points']} — {news_plural(r.get('wins', 0), 'win')}" for r in rows[:10]]
     article = [
         f"Over in the {series_name}, {name} has been the driver to beat.",
-        f"{_ln(name)} has {news_plural(leader.get('wins', 0), 'win')} and {news_plural(leader.get('top5', 0), 'top-five')} this season, {news_plural(gap, 'point')} clear of {second['driver']}.",
+        f"{_ln(name)} has {news_plural(leader.get('wins', 0), 'win')} and {news_plural(leader.get('top5', 0), 'top-five')} this season"
+        + (f", level on points with {second['driver']}." if gap == 0 else f", {news_plural(gap, 'point')} clear of {second['driver']}."),
         f"{series_name} Top-10 Standings:\n" + "\n".join(lines),
     ]
     return _news_story(headline, article)
@@ -18943,13 +19232,13 @@ def generate_season_preview(year):
             notes.append(
                 f"Keep an eye on {pick['driver']}, a dark-horse contender who could surprise the field if {pick['team']} brings consistent speed."
             )
-    if len(predicted_chase) >= 8:
+    if len(predicted_chase) >= 8 and news_chase_enabled():
         # predicted_chase is already sliced to CHASE_FIELD_SIZE, so its
         # last entry IS the projected bubble spot for whatever field size
         # is configured -- no need to guess a fixed index like 16th.
         bubble = predicted_chase[-1]
         notes.append(
-            f"{bubble['driver']} is projected to sneak into the Chase — a good start to the season is key."
+            f"{bubble['driver']} is projected to sneak into the {news_postseason_label()} — a good start to the season is key."
         )
     return {
         "year": year,
@@ -20500,6 +20789,12 @@ def generate_prospects(target_series=None): #FUNCTION TO GENERATE NEW PROSPECTS 
     }
     # Own generator, so adding homes didn't shift the game's random sequence.
     prospect["home"] = pick_generated_home(random.Random(f"home:{prospect['name']}"))
+    # A few prospects come from outside the U.S. (more once the
+    # International Series run): their name and home from that country.
+    nat_rng = random.Random(f"nationality:{league_start_year}:{current_year}:{current_race}:{len(prospects)}:{prospect['name']}")
+    if nat_rng.random() * 100 < foreign_prospect_percent():
+        country = pick_weighted(nat_rng, FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
+        apply_nationality(prospect, country, nat_rng)
     assign_generated_prospect_team(prospect)
     maybe_give_signature_celebration(prospect.get("name"), prospect.get("gender"))
     return prospect
@@ -20624,6 +20919,7 @@ DRIVER_RENAME_STATE_VARS = [
     "ev_series_crossovers", "ev_series_numbers",
     "junior_series_standings", "junior_series_last_result", "junior_series_results_history",
     "junior_series_chase", "junior_series_numbers", "junior_series_full_time",
+    "extra_series_state",
     "playoff_field", "playoff_eliminated_drivers",
     "lower_series_entry_lists",
     "clash_result_cache", "clash_result_cache_history",
@@ -21365,7 +21661,7 @@ def build_suspension_news():
             already_released = name not in get_regular_seat_driver_names() and name not in [d.get("name") for d in drivers if get_driver_team_name(d.get("name")) == team_name]
             if already_released:
                 standings_pos = next((i + 1 for i, e in enumerate(get_news_sorted_standings()) if e.get("driver") == name), None)
-                wins = career_stats.get(name, {}).get("wins", 0)
+                wins = season_stats.get(name, {}).get("wins", 0) if standings_pos else career_stats.get(name, {}).get("wins", 0)
                 top10 = season_stats.get(name, {}).get("top10", 0)
                 headline = f"{name} has been released by {team_name} following an off-track suspension."
                 article = [
@@ -21373,8 +21669,8 @@ def build_suspension_news():
                     f"The move comes days after multiple sponsors parted ways with {_ln(name)} following news of the incident. Team officials released a statement this week confirming that {name} will no longer race for the team. {replacement} will drive the car for the rest of the season.",
                     f"{_ln(name)} posted a multiple-paragraph statement on X, thanking the team and apologizing to fans, saying {get_pronoun(name, 'subject')} \u201cregrets\u201d the incident and hopes to regain the trust of {get_pronoun(name, 'possessive')} fans and competitors.",
                     (
-                        f"{_ln(name)} was {standings_pos}{get_ordinal_suffix(standings_pos)} in points with {wins} wins and {top10} top-ten finishes prior to {get_pronoun(name, 'possessive')} suspension."
-                        if standings_pos else f"{_ln(name)} had {wins} career wins prior to {get_pronoun(name, 'possessive')} suspension."
+                        f"{_ln(name)} was {standings_pos}{get_ordinal_suffix(standings_pos)} in points with {news_plural(wins, 'win')} and {news_plural(top10, 'top-ten finish', 'top-ten finishes')} this season prior to {get_pronoun(name, 'possessive')} suspension."
+                        if standings_pos else f"{_ln(name)} had {news_plural(wins, 'career win')} prior to {get_pronoun(name, 'possessive')} suspension."
                     ),
                 ]
                 return _news_story(headline, article)
@@ -26677,7 +26973,7 @@ def _absent_driver_badge(session, driver):
                             or get_number_colors_for_driver(driver)}
             return None
         if series in OWN_CAR_SERIES:
-            entry = (globals()[f"{series}_series_numbers"].get(current_year) or {}).get(driver)
+            entry = (own_car_numbers_dict(series).get(current_year) or {}).get(driver)
             if entry and has_car_number(entry.get("number")):
                 return {"number": entry["number"], "number_colors": entry.get("colors")
                         or get_lower_series_fallback_colors(str(entry["number"]), f"{series}:{driver}")}
@@ -27712,7 +28008,9 @@ def build_points_leader_update(sorted_standings):
     third = sorted_standings[2]
     second_gap = leader["points"] - second["points"]
     third_gap = leader["points"] - third["points"]
-    return f"\n- {leader['driver']} now leads {second['driver']} by {second_gap} points and {third['driver']} by {third_gap} points."
+    if second_gap <= 0:
+        return f"\n- {leader['driver']} and {second['driver']} are now tied atop the standings, {news_plural(third_gap, 'point')} ahead of {third['driver']}."
+    return f"\n- {leader['driver']} now leads {second['driver']} by {news_plural(second_gap, 'point')} and {third['driver']} by {news_plural(third_gap, 'point')}."
 
 
 def build_chase_bubble_update():
@@ -27727,7 +28025,9 @@ def build_chase_bubble_update():
     last_in = bubble_standings[CHASE_FIELD_SIZE - 1]
     first_out = bubble_standings[CHASE_FIELD_SIZE]
     gap = last_in["points"] - first_out["points"]
-    return f"\n- {second_to_last_in['driver']} and {last_in['driver']} hold the final Chase spots over {first_out['driver']} by {gap} points."
+    if gap == 0:
+        return f"\n- {last_in['driver']} holds the final {news_postseason_label()} spot on a tiebreaker over {first_out['driver']}."
+    return f"\n- {second_to_last_in['driver']} and {last_in['driver']} hold the final {news_postseason_label()} spots over {first_out['driver']} by {news_plural(gap, 'point')}."
 
 
 def build_chase_elimination_update(race_number):
@@ -27769,7 +28069,9 @@ def build_final_championship_update(sorted_standings):
     champion = sorted_standings[0]
     runner_up = sorted_standings[1]
     margin = champion["points"] - runner_up["points"]
-    return f"{champion['driver']} wins the NASCAR Cup Series title by {margin} points over {runner_up['driver']}!"
+    if margin <= 0:
+        return f"{champion['driver']} wins the NASCAR Cup Series title over {runner_up['driver']}!"
+    return f"{champion['driver']} wins the NASCAR Cup Series title by {news_plural(margin, 'point')} over {runner_up['driver']}!"
 
 
 def build_championship_storyline(session):
@@ -27787,7 +28089,7 @@ def build_championship_storyline(session):
     if points_update:
         updates.append(points_update)
 
-    if not chase_active and race_number <= REGULAR_SEASON_RACES:
+    if not chase_active and race_number < REGULAR_SEASON_RACES and news_chase_enabled():
         bubble_update = build_chase_bubble_update()
         if bubble_update:
             updates.append(bubble_update)
@@ -29451,8 +29753,9 @@ def is_driver_eligible_for_cup_relief(driver_data):
 
 
 def can_prospect_switch_team_association(prospect):
-    """Prospects younger than 18 cannot switch development affiliations yet."""
-    return bool(prospect) and prospect.get("age", 99) >= MIN_CUP_DRIVER_AGE
+    """Prospects younger than 18 cannot switch development affiliations yet
+    (International Series drivers aren't in the Cup teams' pipelines)."""
+    return bool(prospect) and prospect.get("age", 99) >= MIN_CUP_DRIVER_AGE and not extra_series_of(prospect)
 
 
 def mark_driver_as_cup_promoted(driver_data, team_data=None, seat=None):
@@ -33153,6 +33456,7 @@ def offseason():
     retire_unsigned_prospects_age_30()
     retire_surplus_arca_prospects()
     retire_sidelined_lower_series_prospects()
+    process_extra_series_drivers_offseason()
     if silly_season_enabled and not is_scripted_moves_only_offseason():
         # Prospect team-affiliation shuffling, a top prospect proactively
         # switching development affiliations, and a driver buying into
@@ -34507,3 +34811,1353 @@ ORIGINAL_2026_NUMBER_TEAMS = {
 
 if __name__ == "__main__":
     main()
+
+
+# =============================================================================
+# Nationalities
+# =============================================================================
+# Generated drivers are mostly American (pick_generated_home()). About 1 in
+# 100 new prospects comes from one of these countries instead (1 in 33 once
+# an International Series runs), EV specialists far more often, and every
+# International Series driver is from that series' country. Each country
+# has its own common first and last names and its regions (shown as the
+# driver's home: "Ontario, Canada").
+FOREIGN_PROSPECT_PERCENT = 1.0
+FOREIGN_PROSPECT_PERCENT_WITH_INTL = 3.0
+EV_FOREIGN_DRIVER_PERCENT = 22
+FOREIGN_PROSPECT_COUNTRY_WEIGHTS = {
+    "Canada": 25, "Mexico": 15, "Australia": 12, "Brazil": 8, "England": 8, "New Zealand": 6,
+    "Japan": 5, "Germany": 4, "France": 4, "Italy": 4, "Spain": 3, "Netherlands": 3,
+    "Ireland": 2, "Belgium": 2, "Czechia": 2,
+}
+EV_FOREIGN_COUNTRY_WEIGHTS = {
+    "England": 12, "Germany": 11, "Italy": 9, "France": 9, "Australia": 9, "Brazil": 8,
+    "Netherlands": 7, "Spain": 7, "Belgium": 6, "New Zealand": 6, "Japan": 6, "Canada": 6,
+    "Mexico": 5, "Czechia": 3, "Ireland": 3,
+}
+# The countries the Euro Series draws from (a Commissioner-made series can
+# also be "Europe").
+EUROPEAN_COUNTRY_WEIGHTS = {
+    "England": 3, "France": 2.5, "Italy": 2.5, "Spain": 2.5, "Germany": 2, "Netherlands": 1.5,
+    "Belgium": 1.5, "Czechia": 1.5, "Ireland": 0.8,
+}
+FOREIGN_COUNTRIES = list(FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
+
+COUNTRY_REGIONS = {
+    "Canada": {"Ontario": 38, "Quebec": 26, "Alberta": 10, "British Columbia": 9, "Manitoba": 4,
+               "Saskatchewan": 3, "Nova Scotia": 4, "New Brunswick": 3, "Prince Edward Island": 1,
+               "Newfoundland and Labrador": 2},
+    "Mexico": {"Jalisco": 9, "Mexico City": 12, "Nuevo León": 10, "State of Mexico": 7, "Puebla": 5,
+               "Guanajuato": 5, "Querétaro": 4, "Aguascalientes": 4, "San Luis Potosí": 4, "Chihuahua": 4,
+               "Coahuila": 4, "Sonora": 3, "Baja California": 4, "Yucatán": 3, "Veracruz": 3,
+               "Michoacán": 2, "Chiapas": 2, "Sinaloa": 3, "Tamaulipas": 3, "Durango": 2},
+    "Brazil": {"São Paulo": 30, "Paraná": 12, "Rio Grande do Sul": 12, "Rio de Janeiro": 10,
+               "Minas Gerais": 10, "Santa Catarina": 7, "Goiás": 4, "Distrito Federal": 4, "Bahia": 3,
+               "Mato Grosso do Sul": 3, "Pernambuco": 2, "Ceará": 2},
+    "England": {"Greater London": 10, "Yorkshire": 8, "Lancashire": 6, "Kent": 6, "Essex": 5, "Surrey": 5,
+                "Hampshire": 5, "Norfolk": 4, "Northamptonshire": 5, "Oxfordshire": 4, "Buckinghamshire": 4,
+                "Leicestershire": 4, "Derbyshire": 3, "Cheshire": 3, "Devon": 3, "Cornwall": 2,
+                "West Midlands": 5, "Lincolnshire": 3, "Suffolk": 3, "Cumbria": 2},
+    "Ireland": {"Dublin": 14, "Cork": 9, "Galway": 5, "Limerick": 4, "Kerry": 3, "Wexford": 3, "Kildare": 4,
+                "Meath": 3, "Donegal": 3, "Mayo": 2, "Tipperary": 3, "Waterford": 2, "Wicklow": 2,
+                "Louth": 2, "Sligo": 1, "Clare": 2, "Kilkenny": 2},
+    "France": {"Île-de-France": 14, "Normandy": 6, "Brittany": 6, "Pays de la Loire": 7, "Nouvelle-Aquitaine": 8,
+               "Occitanie": 7, "Provence-Alpes-Côte d'Azur": 8, "Auvergne-Rhône-Alpes": 10, "Grand Est": 7,
+               "Hauts-de-France": 7, "Bourgogne-Franche-Comté": 4, "Centre-Val de Loire": 4},
+    "Italy": {"Lombardy": 14, "Emilia-Romagna": 12, "Piedmont": 8, "Veneto": 8, "Tuscany": 7, "Lazio": 8,
+              "Campania": 6, "Sicily": 5, "Liguria": 3, "Marche": 3, "Friuli-Venezia Giulia": 3,
+              "Trentino-Alto Adige": 2, "Apulia": 4, "Sardinia": 2, "Umbria": 2},
+    "Spain": {"Catalonia": 14, "Madrid": 12, "Andalusia": 10, "Valencia": 9, "Basque Country": 6, "Galicia": 5,
+              "Castile and León": 5, "Aragon": 4, "Asturias": 4, "Navarre": 3, "Murcia": 3,
+              "Balearic Islands": 3, "Canary Islands": 3, "Cantabria": 2},
+    "Germany": {"Bavaria": 14, "Baden-Württemberg": 12, "North Rhine-Westphalia": 14, "Lower Saxony": 8,
+                "Hesse": 7, "Saxony": 6, "Rhineland-Palatinate": 5, "Berlin": 5, "Hamburg": 3, "Thuringia": 3,
+                "Brandenburg": 3, "Schleswig-Holstein": 3, "Saxony-Anhalt": 2, "Saarland": 2, "Bremen": 1,
+                "Mecklenburg-Vorpommern": 2},
+    "Netherlands": {"North Holland": 14, "South Holland": 14, "North Brabant": 12, "Utrecht": 7, "Gelderland": 10,
+                    "Limburg": 6, "Overijssel": 6, "Groningen": 3, "Friesland": 3, "Drenthe": 2, "Zeeland": 2,
+                    "Flevoland": 2},
+    "Czechia": {"Prague": 14, "Central Bohemia": 10, "South Moravia": 10, "Moravia-Silesia": 9, "Ústí nad Labem": 6,
+                "South Bohemia": 5, "Plzeň": 5, "Olomouc": 5, "Hradec Králové": 4, "Liberec": 4, "Pardubice": 4,
+                "Zlín": 4, "Vysočina": 4, "Karlovy Vary": 2},
+    "Belgium": {"Antwerp": 12, "East Flanders": 10, "West Flanders": 9, "Flemish Brabant": 7, "Limburg": 7,
+                "Liège": 8, "Hainaut": 8, "Namur": 4, "Luxembourg": 2, "Walloon Brabant": 3, "Brussels": 8},
+    "Japan": {"Tokyo": 14, "Kanagawa": 8, "Osaka": 8, "Aichi": 9, "Saitama": 6, "Chiba": 5, "Hyogo": 5,
+              "Hokkaido": 4, "Fukuoka": 4, "Shizuoka": 6, "Mie": 4, "Hiroshima": 3, "Kyoto": 3, "Miyagi": 2,
+              "Tochigi": 3, "Gunma": 2, "Okayama": 2, "Nagano": 2},
+    "Australia": {"New South Wales": 30, "Victoria": 26, "Queensland": 20, "Western Australia": 10,
+                  "South Australia": 8, "Tasmania": 3, "Australian Capital Territory": 2, "Northern Territory": 1},
+    "New Zealand": {"Auckland": 30, "Canterbury": 14, "Wellington": 10, "Waikato": 10, "Bay of Plenty": 7,
+                    "Otago": 6, "Manawatū-Whanganui": 5, "Hawke's Bay": 4, "Taranaki": 4, "Northland": 3,
+                    "Southland": 3, "Nelson": 2},
+}
+
+# Name pools: (male first names, female first names, last names[, female
+# last names]). Canada and Belgium have two pools each, picked by region
+# (Quebec / Wallonia and Brussels French-speaking).
+_CANADA_EN = (
+    ["Liam", "Noah", "Owen", "Logan", "Ethan", "Benjamin", "Jacob", "Nathan", "William", "Lucas", "Andrew",
+     "Ryan", "Tyler", "Connor", "Brett", "Cameron", "Dylan", "Mitchell", "Kyle", "Evan", "Brayden", "Cole",
+     "Carter", "Hunter", "Jake", "Austin", "Zachary", "Justin", "Jesse", "Kody", "Matthew", "Jordan", "Scott",
+     "Graham", "Spencer", "Riley", "Wyatt", "Brody", "Lane", "Garrett", "Mason", "Jack", "Ben", "Curtis",
+     "Darcy", "Wade", "Travis", "Shawn", "Keegan", "Quinn"],
+    ["Olivia", "Emma", "Charlotte", "Ava", "Sophie", "Emily", "Hannah", "Megan", "Brooke", "Kayla", "Sarah",
+     "Jessica", "Madison", "Avery", "Paige", "Taylor", "Kaitlyn", "Abby", "Kelsey", "Morgan"],
+    ["Smith", "Brown", "Wilson", "MacDonald", "Campbell", "Anderson", "Taylor", "Thompson", "Martin", "Stewart",
+     "Robertson", "Fraser", "MacLeod", "McKenzie", "Henderson", "Murray", "Reid", "Ross", "Morrison", "Graham",
+     "Kennedy", "Sinclair", "Hamilton", "Chisholm", "Boyle", "Arsenault", "Cormier", "Gallant", "Kowalchuk",
+     "Hrynyk", "Wiebe", "Penner", "Klassen", "Tkachuk", "Sawchuk", "McIntyre", "Burnett", "Dunlop", "Ferguson",
+     "Johnston", "Gillis", "MacPherson", "Doucette", "Hiebert", "Dyck", "Nickel", "Petruk", "Kozak", "Lindsay",
+     "MacKinnon", "McNeil", "Fitzgerald", "Hartley", "Bowman", "Dawson", "Elliott", "Grant", "Hughes", "Irwin",
+     "Kerr", "Lockhart", "Munro", "Nicholson", "Patterson", "Quinlan", "Rankin", "Sutherland", "Thorne",
+     "Whitfield", "Yeomans", "Boychuk", "Zacharuk", "Fehr", "Kroeker", "Stoesz", "MacIsaac", "Cameron", "Bell"],
+)
+_CANADA_FR = (
+    ["Olivier", "Félix", "Gabriel", "Thomas", "Alexis", "Mathis", "Raphaël", "Antoine", "Louis", "Émile",
+     "Xavier", "Jérémy", "Maxime", "Marc-Antoine", "Jean-François", "Philippe", "Simon", "Vincent", "Samuel",
+     "William", "Mathieu", "Nicolas", "Hugo", "Charles", "Louis-Philippe", "Alexandre", "Étienne", "Guillaume",
+     "Jonathan", "Kevin", "Patrick", "Sébastien", "Frédéric", "Dominic", "Jean-Philippe", "Marc-Olivier",
+     "Benoît", "Pierre-Luc", "Raphael", "Zachary", "Jacob", "Loïc", "Anthony", "Cédric", "Yannick"],
+    ["Chloé", "Léa", "Florence", "Alice", "Rosalie", "Juliette", "Camille", "Maëlle", "Amélie", "Gabrielle",
+     "Laurence", "Marianne", "Émilie", "Catherine", "Audrey", "Noémie", "Zoé", "Béatrice"],
+    ["Tremblay", "Gagnon", "Roy", "Côté", "Bouchard", "Gauthier", "Morin", "Lavoie", "Fortin", "Gagné",
+     "Ouellet", "Pelletier", "Bélanger", "Lévesque", "Bergeron", "Leblanc", "Paquette", "Girard", "Simard",
+     "Boucher", "Caron", "Beaulieu", "Cloutier", "Dubé", "Poirier", "Fournier", "Lapointe", "Leclerc",
+     "Lefebvre", "Poulin", "Thibault", "St-Pierre", "Nadeau", "Martel", "Gilbert", "Hébert", "Desjardins",
+     "Lachance", "Dufour", "Champagne", "Langlois", "Mercier", "Bédard", "Proulx", "Dion", "Labelle",
+     "Tessier", "Gendron", "Rioux", "Larouche", "Vachon", "Ménard", "Boivin", "Doyon", "Grenier", "Lemieux",
+     "Turcotte", "Brochu", "Plante", "Robitaille", "Savard", "Marcoux", "Allard", "Dumas", "Blais", "Picard",
+     "Charbonneau", "Bisson", "Fréchette", "Hamel"],
+)
+_BELGIUM_NL = (
+    ["Lucas", "Arthur", "Noah", "Liam", "Wout", "Jens", "Pieter", "Kobe", "Arne", "Senne", "Lander", "Bram",
+     "Ruben", "Jonas", "Stijn", "Jarne", "Seppe", "Lowie", "Robbe", "Kenny", "Glenn", "Bert", "Dries", "Jef",
+     "Koen", "Tom", "Steven", "Laurens", "Michiel", "Thibaut", "Yannick", "Matthias", "Brecht", "Gilles",
+     "Toon", "Wannes", "Niels", "Jasper", "Sander", "Tijs"],
+    ["Emma", "Olivia", "Mila", "Elena", "Noor", "Lotte", "Fien", "Ella", "Hanne", "Lien", "Femke", "Lore",
+     "Jana", "Ine", "Marie", "Sarah", "Kato", "Nore"],
+    ["Peeters", "Janssens", "Maes", "Jacobs", "Mertens", "Willems", "Claes", "Goossens", "Wouters", "De Smet",
+     "Hermans", "Aerts", "Pauwels", "Vermeulen", "Van Damme", "Hendrickx", "Michiels", "Desmet", "Claessens",
+     "De Clercq", "Declercq", "Verhoeven", "Van de Velde", "Van den Broeck", "Vandenberghe", "Wuyts", "Cools",
+     "Segers", "Coppens", "Martens", "Smets", "Lenaerts", "Van Hecke", "Moens", "Bogaert", "Gielen",
+     "Verstraete", "De Backer", "Thys", "Baert", "De Wolf", "Vandamme", "Stevens", "Bauwens", "Verbruggen",
+     "Van Acker", "Lievens", "Hoste", "D'hondt", "Vanhoutte", "Vervaet", "Cornelis", "Geerts", "Van Hoof",
+     "Op de Beeck", "Van Looy", "Dewulf", "Vlaeminck", "Van Steenbergen", "Callens"],
+)
+_BELGIUM_FR = (
+    ["Louis", "Jules", "Adam", "Victor", "Mathis", "Léon", "Maxime", "Thomas", "Nathan", "Simon", "Olivier",
+     "Nicolas", "Guillaume", "Romain", "Antoine", "Benoît", "Cédric", "Xavier", "Gilles", "Quentin", "Florent",
+     "Hugo", "Alexandre", "Arnaud", "Damien", "Sébastien", "Grégory", "Loïc", "Martin", "Corentin"],
+    ["Louise", "Juliette", "Lina", "Charlotte", "Amélie", "Elise", "Laure", "Manon", "Camille", "Chloé",
+     "Pauline", "Marine", "Océane", "Justine"],
+    ["Dubois", "Lambert", "Dupont", "Martin", "Dumont", "Leclercq", "Simon", "Lemaire", "Renard", "Mathieu",
+     "Collard", "François", "Laurent", "Leroy", "Denis", "Delvaux", "Gilson", "Fontaine", "Hubert", "Jacquet",
+     "Lejeune", "Massart", "Piron", "Thiry", "Wauters", "Lecomte", "Goffin", "Henrard", "Lambotte", "Mahieu",
+     "Noël", "Pirard", "Remy", "Servais", "Delhaye", "Dethier", "Gérard", "Lhoest", "Marchal", "Bastin"],
+)
+NATIONALITY_NAMES = {
+    "Mexico": (
+        ["José", "Juan", "Luis", "Carlos", "Jorge", "Miguel", "Alejandro", "Diego", "Fernando", "Ricardo",
+         "Eduardo", "Javier", "Roberto", "Sergio", "Daniel", "Andrés", "Rodrigo", "Emilio", "Santiago",
+         "Sebastián", "Mateo", "Leonardo", "Iván", "Raúl", "Héctor", "Óscar", "Arturo", "Rubén", "Rafael",
+         "Gerardo", "Ramón", "Francisco", "Antonio", "Manuel", "Jesús", "Alfonso", "Salvador", "Ernesto",
+         "Adrián", "Gustavo", "Rogelio", "Abraham", "Germán", "Julio", "Mauricio", "Pablo", "Rodolfo",
+         "Enrique", "Hugo", "Patricio", "Axel", "Irving", "Homero", "Benito", "Marco", "Esteban"],
+        ["María", "Guadalupe", "Fernanda", "Valeria", "Ximena", "Daniela", "Sofía", "Regina", "Camila", "Andrea",
+         "Mariana", "Paola", "Alejandra", "Gabriela", "Renata", "Natalia", "Itzel", "Montserrat", "Lucía",
+         "Victoria", "Karla"],
+        ["Hernández", "García", "Martínez", "López", "González", "Pérez", "Rodríguez", "Sánchez", "Ramírez",
+         "Cruz", "Flores", "Gómez", "Morales", "Vázquez", "Reyes", "Jiménez", "Torres", "Díaz", "Gutiérrez",
+         "Ruiz", "Mendoza", "Aguilar", "Ortiz", "Moreno", "Castillo", "Romero", "Álvarez", "Méndez", "Chávez",
+         "Rivera", "Juárez", "Ramos", "Domínguez", "Herrera", "Medina", "Castro", "Vargas", "Guzmán",
+         "Velázquez", "Salazar", "Rojas", "Contreras", "Luna", "Ortega", "Estrada", "Guerrero", "Figueroa",
+         "Delgado", "Cervantes", "Ávila", "Navarro", "Cortés", "Fuentes", "Ibarra", "Valdez", "Escobar",
+         "Rosales", "Zamora", "Garza", "Treviño", "Villarreal", "Cantú", "Sandoval", "Camacho", "Lozano",
+         "Ochoa", "Peralta", "Montes", "Ponce", "Solís", "Bautista", "Arellano", "Tapia", "Carrillo", "Lara",
+         "Padilla", "Quiroz", "Elizondo", "Saldaña", "Benavides"],
+    ),
+    "Brazil": (
+        ["João", "Pedro", "Lucas", "Gabriel", "Matheus", "Rafael", "Gustavo", "Felipe", "Bruno", "Thiago",
+         "Rodrigo", "Leonardo", "Guilherme", "Vinícius", "Caio", "Diego", "Eduardo", "Fernando", "Marcelo",
+         "Ricardo", "André", "Daniel", "Henrique", "Igor", "Murilo", "Otávio", "Renan", "Rubens", "Átila",
+         "Danilo", "Fábio", "Júlio", "Luiz", "Márcio", "Paulo", "Sérgio", "Tiago", "Vitor", "Wagner", "Enzo",
+         "Arthur", "Davi", "Bernardo", "Heitor", "Lorenzo", "Samuel", "Breno", "Cauã", "Emerson", "Cristiano"],
+        ["Ana", "Maria", "Júlia", "Beatriz", "Larissa", "Camila", "Fernanda", "Gabriela", "Letícia", "Mariana",
+         "Bianca", "Isabela", "Luana", "Bruna", "Carolina", "Rafaela", "Vitória", "Lívia", "Manuela", "Helena"],
+        ["Silva", "Santos", "Oliveira", "Souza", "Rodrigues", "Ferreira", "Alves", "Pereira", "Lima", "Gomes",
+         "Costa", "Ribeiro", "Martins", "Carvalho", "Almeida", "Lopes", "Soares", "Fernandes", "Vieira",
+         "Barbosa", "Rocha", "Dias", "Nascimento", "Andrade", "Moreira", "Nunes", "Marques", "Machado", "Mendes",
+         "Freitas", "Cardoso", "Ramos", "Gonçalves", "Santana", "Teixeira", "Araújo", "Monteiro", "Moura",
+         "Cavalcanti", "Correia", "Pinto", "Batista", "Campos", "Castro", "Fonseca", "Medeiros", "Azevedo",
+         "Barros", "Brandão", "Cunha", "Duarte", "Farias", "Guimarães", "Leite", "Magalhães", "Miranda",
+         "Pacheco", "Peixoto", "Prado", "Queiroz", "Rezende", "Sampaio", "Siqueira", "Tavares", "Toledo",
+         "Xavier", "Zanetti", "Bittencourt", "Camargo", "Dutra", "Figueiredo", "Lacerda", "Nogueira", "Ventura"],
+    ),
+    "England": (
+        ["Oliver", "George", "Harry", "Jack", "Charlie", "Thomas", "James", "William", "Oscar", "Alfie", "Freddie",
+         "Archie", "Joshua", "Henry", "Leo", "Alexander", "Edward", "Samuel", "Joseph", "Daniel", "Benjamin",
+         "Max", "Lewis", "Callum", "Ryan", "Jake", "Ben", "Tom", "Luke", "Adam", "Matthew", "Josh", "Sam",
+         "Will", "Dan", "Rob", "Ollie", "Toby", "Rory", "Kieran", "Jordan", "Nathan", "Ashley", "Gary", "Mark",
+         "Lee", "Craig", "Dean", "Jamie", "Harvey", "Elliot", "Reece", "Finlay", "Ethan", "Mason"],
+        ["Amelia", "Olivia", "Isla", "Emily", "Poppy", "Ava", "Isabella", "Jessica", "Lily", "Sophie", "Grace",
+         "Ellie", "Charlotte", "Chloe", "Millie", "Freya", "Holly", "Abigail", "Georgia", "Hannah", "Katie",
+         "Lauren", "Rebecca"],
+        ["Smith", "Jones", "Taylor", "Brown", "Williams", "Wilson", "Johnson", "Davies", "Robinson", "Wright",
+         "Thompson", "Evans", "Walker", "White", "Roberts", "Green", "Hall", "Wood", "Jackson", "Clarke",
+         "Harris", "Lewis", "Clark", "Turner", "Hill", "Cooper", "Ward", "Morris", "Moore", "King", "Watson",
+         "Baker", "Harrison", "Morgan", "Patel", "Young", "Allen", "Mitchell", "James", "Anderson", "Phillips",
+         "Lee", "Bell", "Parker", "Davis", "Bennett", "Griffiths", "Lloyd", "Shaw", "Carter", "Price", "Hughes",
+         "Atkinson", "Barker", "Bailey", "Holmes", "Marshall", "Webb", "Chapman", "Pearson", "Fletcher", "Hunt",
+         "Ellis", "Hudson", "Barnes", "Mason", "Palmer", "Rogers", "Fowler", "Hopkins", "Lowe", "Payne",
+         "Sutton", "Whitfield", "Ashworth", "Pickering", "Hargreaves", "Cartwright", "Sheppard", "Tomlinson"],
+    ),
+    "Ireland": (
+        ["Seán", "Conor", "Cian", "Darragh", "Oisín", "Fionn", "Liam", "Patrick", "Eoin", "Ciarán", "Niall",
+         "Ronan", "Cillian", "Diarmuid", "Tadhg", "Pádraig", "Colm", "Declan", "Kevin", "Brian", "Shane",
+         "Aidan", "Rory", "Dara", "Eamon", "Finbar", "Killian", "Lorcan", "Odhrán", "Ruairí", "Senan", "Donal",
+         "Fergal", "Michael", "Jack", "James", "Daniel", "Mark", "Paul", "Barry", "Gavin", "Alan", "Dermot",
+         "Keith", "Stephen"],
+        ["Aoife", "Niamh", "Siobhán", "Saoirse", "Ciara", "Róisín", "Caoimhe", "Clodagh", "Orla", "Sinéad",
+         "Áine", "Éabha", "Gráinne", "Emer", "Muireann", "Aisling", "Méabh", "Laoise", "Sorcha", "Fiadh"],
+        ["Murphy", "Kelly", "O'Sullivan", "Walsh", "O'Brien", "Byrne", "Ryan", "O'Connor", "O'Neill", "O'Reilly",
+         "Doyle", "McCarthy", "Gallagher", "O'Doherty", "Kennedy", "Lynch", "Murray", "Quinn", "Moore",
+         "McLoughlin", "O'Carroll", "Connolly", "Daly", "O'Connell", "Dunne", "Brennan", "Burke", "Collins",
+         "Campbell", "Clarke", "Johnston", "Hughes", "O'Farrell", "Fitzgerald", "Maguire", "Nolan", "Flynn",
+         "O'Callaghan", "O'Donnell", "Duffy", "Mahony", "Boyle", "Healy", "O'Shea", "Sweeney", "Hayes",
+         "Kavanagh", "Power", "McGrath", "Moran", "Brady", "Casey", "Foley", "Fitzpatrick", "O'Leary",
+         "McDonnell", "MacNamara", "Donnelly", "Regan", "Keane", "Cullen", "Hennessy", "Costello", "Carey",
+         "Lennon", "Tierney", "Coughlan", "Dempsey", "Egan", "Furlong", "Galvin"],
+    ),
+    "France": (
+        ["Lucas", "Hugo", "Louis", "Gabriel", "Arthur", "Jules", "Raphaël", "Adam", "Nathan", "Théo", "Paul",
+         "Tom", "Maël", "Léo", "Mathis", "Clément", "Baptiste", "Antoine", "Maxime", "Alexandre", "Julien",
+         "Nicolas", "Pierre", "Thomas", "Romain", "Quentin", "Valentin", "Guillaume", "Florian", "Benjamin",
+         "Kevin", "Sébastien", "Jérôme", "Olivier", "Franck", "Mathieu", "Yann", "Loïc", "Bastien", "Victor",
+         "Enzo", "Matteo", "Noah", "Ethan", "Axel", "Esteban", "Corentin", "Damien", "Aurélien", "Fabien",
+         "Gaël", "Thibault", "Rémi", "Lilian"],
+        ["Emma", "Jade", "Louise", "Alice", "Chloé", "Léa", "Manon", "Inès", "Camille", "Sarah", "Juliette",
+         "Clara", "Lucie", "Margaux", "Pauline", "Océane", "Mathilde", "Anaïs", "Élodie", "Charlotte", "Zoé"],
+        ["Martin", "Bernard", "Thomas", "Petit", "Robert", "Richard", "Durand", "Dubois", "Moreau", "Laurent",
+         "Simon", "Michel", "Lefebvre", "Leroy", "Roux", "David", "Bertrand", "Morel", "Fournier", "Girard",
+         "Bonnet", "Dupont", "Lambert", "Fontaine", "Rousseau", "Vincent", "Muller", "Faure", "André", "Mercier",
+         "Blanc", "Guérin", "Boyer", "Garnier", "Chevalier", "François", "Legrand", "Gauthier", "Perrin",
+         "Robin", "Clément", "Morin", "Nicolas", "Henry", "Roussel", "Mathieu", "Gautier", "Masson", "Marchand",
+         "Duval", "Denis", "Dumont", "Lemaire", "Noël", "Meyer", "Dufour", "Meunier", "Brun", "Blanchard",
+         "Giraud", "Joly", "Rivière", "Brunet", "Gaillard", "Barbier", "Arnaud", "Gérard", "Roche", "Renard",
+         "Schmitt", "Leroux", "Colin", "Vidal", "Caron", "Picard", "Besson", "Charpentier", "Delattre"],
+    ),
+    "Italy": (
+        ["Leonardo", "Francesco", "Alessandro", "Lorenzo", "Mattia", "Andrea", "Gabriele", "Riccardo",
+         "Tommaso", "Edoardo", "Matteo", "Giuseppe", "Antonio", "Marco", "Luca", "Giovanni", "Davide",
+         "Federico", "Simone", "Stefano", "Paolo", "Roberto", "Fabio", "Massimo", "Alberto", "Daniele",
+         "Emanuele", "Filippo", "Giacomo", "Nicolò", "Pietro", "Samuele", "Michele", "Salvatore", "Vincenzo",
+         "Raffaele", "Claudio", "Enrico", "Gianluca", "Mirko", "Valerio", "Alessio", "Dario", "Enzo", "Giorgio",
+         "Luigi", "Mario", "Nicola", "Sergio", "Umberto", "Vittorio"],
+        ["Sofia", "Giulia", "Aurora", "Alice", "Ginevra", "Emma", "Giorgia", "Greta", "Beatrice", "Chiara",
+         "Francesca", "Martina", "Sara", "Elena", "Valentina", "Federica", "Alessia", "Silvia", "Ilaria",
+         "Arianna", "Camilla"],
+        ["Rossi", "Russo", "Esposito", "Bianchi", "Romano", "Colombo", "Ricci", "Marino", "Greco", "Bruno",
+         "Gallo", "Conti", "De Luca", "Mancini", "Costa", "Giordano", "Rizzo", "Lombardi", "Moretti", "Barbieri",
+         "Fontana", "Santoro", "Mariani", "Rinaldi", "Caruso", "Ferrara", "Galli", "Martini", "Leone", "Longo",
+         "Gentile", "Martinelli", "Vitale", "Lombardo", "Serra", "Coppola", "De Santis", "D'Angelo",
+         "Marchetti", "Parisi", "Villa", "Conte", "Ferraro", "Ferri", "Fabbri", "Bianco", "Marini", "Grasso",
+         "Valentini", "Messina", "Sala", "De Angelis", "Gatti", "Pellegrini", "Palumbo", "Sanna", "Farina",
+         "Rizzi", "Monti", "Cattaneo", "Morelli", "Amato", "Silvestri", "Mazza", "Testa", "Grassi",
+         "Pellegrino", "Carbone", "Giuliani", "Benedetti", "Barone", "Rossetti", "Caputo", "Montanari",
+         "Guerra", "Palmieri", "Bernardi", "Martino", "Fiore", "Zanetti"],
+    ),
+    "Spain": (
+        ["Hugo", "Martín", "Lucas", "Mateo", "Leo", "Daniel", "Alejandro", "Pablo", "Manuel", "Álvaro", "Adrián",
+         "David", "Mario", "Enzo", "Diego", "Marcos", "Izan", "Javier", "Marco", "Álex", "Bruno", "Oliver",
+         "Miguel", "Antonio", "Gonzalo", "Héctor", "Iker", "Sergio", "Jorge", "Carlos", "Rubén", "Raúl",
+         "Iván", "Víctor", "Roberto", "Óscar", "Jaime", "Íñigo", "Unai", "Aitor", "Xavier", "Jordi", "Pau",
+         "Marc", "Arnau", "Pol", "Nil", "Borja", "Rafael", "Joaquín"],
+        ["Lucía", "Sofía", "Martina", "María", "Paula", "Julia", "Daniela", "Valeria", "Alba", "Emma", "Carla",
+         "Sara", "Noa", "Carmen", "Claudia", "Laura", "Irene", "Elena", "Nerea", "Ainhoa", "Marta"],
+        ["García", "Rodríguez", "González", "Fernández", "López", "Martínez", "Sánchez", "Pérez", "Gómez",
+         "Martín", "Jiménez", "Ruiz", "Hernández", "Díaz", "Moreno", "Muñoz", "Álvarez", "Romero", "Alonso",
+         "Gutiérrez", "Navarro", "Torres", "Domínguez", "Vázquez", "Ramos", "Gil", "Ramírez", "Serrano",
+         "Blanco", "Molina", "Morales", "Suárez", "Ortega", "Delgado", "Castro", "Ortiz", "Rubio", "Marín",
+         "Sanz", "Núñez", "Iglesias", "Medina", "Garrido", "Cortés", "Castillo", "Santos", "Lozano", "Guerrero",
+         "Cano", "Prieto", "Méndez", "Calvo", "Gallego", "Vidal", "León", "Márquez", "Herrera", "Peña",
+         "Cabrera", "Campos", "Vega", "Fuentes", "Carrasco", "Caballero", "Nieto", "Pascual", "Herrero",
+         "Lorenzo", "Montero", "Hidalgo", "Giménez", "Ibáñez", "Ferrer", "Durán", "Benítez", "Crespo", "Pastor",
+         "Soler", "Moya", "Esteban", "Parra", "Bravo", "Echeverría", "Etxeberria", "Garmendia", "Puig",
+         "Vilà", "Pujol", "Aranda", "Arroyo"],
+    ),
+    "Germany": (
+        ["Ben", "Paul", "Leon", "Finn", "Elias", "Jonas", "Luis", "Noah", "Felix", "Lukas", "Maximilian",
+         "Henry", "Emil", "Anton", "Jakob", "Moritz", "Tim", "Niklas", "Jan", "Julian", "Philipp", "Tobias",
+         "Sebastian", "Florian", "Alexander", "Daniel", "Christian", "Michael", "Stefan", "Thomas", "Andreas",
+         "Markus", "Matthias", "Patrick", "Dennis", "Marcel", "Sven", "Kai", "Lars", "Timo", "Nico", "Fabian",
+         "Dominik", "Marvin", "Jannik", "Lennard", "Mats", "Ole", "Till", "Hannes", "Kilian", "Robin",
+         "Benedikt", "Johannes"],
+        ["Mia", "Emma", "Hannah", "Sophia", "Emilia", "Lina", "Lea", "Marie", "Clara", "Lena", "Laura", "Anna",
+         "Johanna", "Katharina", "Julia", "Sarah", "Lisa", "Nina", "Paula", "Franziska", "Carolin"],
+        ["Müller", "Schmidt", "Schneider", "Fischer", "Weber", "Meyer", "Wagner", "Becker", "Schulz", "Hoffmann",
+         "Schäfer", "Koch", "Bauer", "Richter", "Klein", "Wolf", "Schröder", "Neumann", "Schwarz", "Zimmermann",
+         "Braun", "Krüger", "Hofmann", "Hartmann", "Lange", "Schmitt", "Werner", "Schmitz", "Krause", "Meier",
+         "Lehmann", "Schmid", "Schulze", "Maier", "Köhler", "Herrmann", "König", "Walter", "Mayer", "Huber",
+         "Kaiser", "Fuchs", "Peters", "Lang", "Scholz", "Möller", "Weiß", "Jung", "Hahn", "Schubert", "Vogel",
+         "Friedrich", "Keller", "Günther", "Frank", "Berger", "Winkler", "Roth", "Beck", "Lorenz", "Baumann",
+         "Franke", "Albrecht", "Schuster", "Ludwig", "Böhm", "Winter", "Kraus", "Krämer", "Vogt", "Stein",
+         "Jäger", "Otto", "Sommer", "Groß", "Seidel", "Heinrich", "Brandt", "Haas", "Schreiber", "Graf",
+         "Dietrich", "Ziegler", "Kuhn", "Pohl", "Engel", "Horn", "Bergmann", "Voigt", "Sauer", "Arnold"],
+    ),
+    "Netherlands": (
+        ["Daan", "Sem", "Lucas", "Levi", "Finn", "Milan", "Luuk", "Bram", "Thijs", "Jesse", "Noah", "Lars",
+         "Tim", "Ruben", "Stijn", "Jasper", "Sven", "Thomas", "Niels", "Bas", "Joost", "Koen", "Wouter",
+         "Pieter", "Jeroen", "Martijn", "Sander", "Dennis", "Rick", "Kevin", "Mark", "Jan", "Dirk", "Gijs",
+         "Teun", "Jelle", "Wessel", "Hidde", "Sjoerd", "Floris", "Mees", "Siem", "Julian", "Robin", "Rutger",
+         "Joris", "Tijmen"],
+        ["Emma", "Julia", "Sophie", "Tess", "Zoë", "Fenna", "Sara", "Anna", "Lotte", "Evi", "Saar", "Lisa",
+         "Femke", "Isa", "Noor", "Sanne", "Eva", "Anouk", "Roos", "Fleur"],
+        ["de Jong", "Jansen", "de Vries", "van den Berg", "van Dijk", "Bakker", "Janssen", "Visser", "Smit",
+         "Meijer", "de Boer", "Mulder", "de Groot", "Bos", "Vos", "Peters", "Hendriks", "van Leeuwen", "Dekker",
+         "Brouwer", "de Wit", "Dijkstra", "Smits", "de Graaf", "van der Meer", "van der Linden", "Kok",
+         "Jacobs", "de Haan", "Vermeulen", "van den Heuvel", "van der Veen", "van den Broek", "de Bruijn",
+         "van der Heijden", "Schouten", "van Beek", "Willems", "van Vliet", "van de Ven", "Hoekstra", "Maas",
+         "Verhoeven", "Koster", "van Dam", "van der Wal", "Prins", "Blom", "Huisman", "Peeters", "de Lange",
+         "Kuipers", "van Wijk", "Post", "Kuiper", "Veenstra", "Kramer", "van den Brink", "Scholten",
+         "Martens", "Vonk", "Timmermans", "Groen", "Verbeek", "van der Laan", "Bosch", "Gerritsen", "Wouters",
+         "Molenaar", "Boersma", "Postma", "Hermans", "Sluiter", "Brink", "van Rijn"],
+    ),
+    "Czechia": (
+        ["Jakub", "Jan", "Tomáš", "Adam", "Matyáš", "Vojtěch", "Ondřej", "Filip", "David", "Lukáš", "Martin",
+         "Petr", "Pavel", "Josef", "Jiří", "Michal", "Václav", "Marek", "Daniel", "Štěpán", "Dominik", "Matěj",
+         "Šimon", "Antonín", "Karel", "Zdeněk", "Miroslav", "Radek", "Roman", "Aleš", "Libor", "Vít", "Kryštof",
+         "Patrik", "Richard", "Viktor", "Lubomír", "Milan", "Jaroslav", "Stanislav", "Tadeáš", "Robert", "Hynek"],
+        ["Tereza", "Eliška", "Anna", "Adéla", "Natálie", "Karolína", "Kateřina", "Klára", "Barbora", "Lucie",
+         "Veronika", "Nikola", "Kristýna", "Markéta", "Zuzana", "Michaela", "Petra", "Simona", "Hana", "Jana"],
+        ["Novák", "Svoboda", "Novotný", "Dvořák", "Černý", "Procházka", "Kučera", "Veselý", "Horák", "Němec",
+         "Pokorný", "Marek", "Pospíšil", "Hájek", "Jelínek", "Král", "Růžička", "Beneš", "Fiala", "Sedláček",
+         "Doležal", "Zeman", "Kolář", "Navrátil", "Čermák", "Vaněk", "Urban", "Blažek", "Kříž", "Kovář",
+         "Bartoš", "Vlček", "Polák", "Musil", "Kopecký", "Šimek", "Konečný", "Malý", "Holub", "Štěpánek",
+         "Kadlec", "Holý", "Dostál", "Soukup", "Šťastný", "Mareš", "Moravec", "Sýkora", "Tichý", "Valenta",
+         "Vávra", "Matoušek", "Bláha", "Kubíček", "Bureš", "Hruška", "Janda", "Mach", "Pešek", "Kratochvíl",
+         "Hora", "Brabec", "Toman", "Staněk", "Ševčík", "Hůla"],
+        ["Nováková", "Svobodová", "Novotná", "Dvořáková", "Černá", "Procházková", "Kučerová", "Veselá",
+         "Horáková", "Němcová", "Pokorná", "Marková", "Pospíšilová", "Hájková", "Jelínková", "Králová",
+         "Růžičková", "Benešová", "Fialová", "Sedláčková", "Doležalová", "Zemanová", "Kolářová", "Navrátilová",
+         "Čermáková", "Vaňková", "Urbanová", "Blažková", "Křížová", "Kovářová", "Bartošová", "Vlčková",
+         "Poláková", "Musilová", "Kopecká", "Šimková", "Konečná", "Malá", "Holubová", "Štěpánková"],
+    ),
+    "Japan": (
+        ["Haruto", "Sota", "Yuto", "Riku", "Ren", "Hinata", "Minato", "Takumi", "Kaito", "Yuki", "Daiki",
+         "Kenta", "Shota", "Ryota", "Naoki", "Takuya", "Kazuki", "Yusuke", "Kohei", "Hiroki", "Tatsuya",
+         "Masato", "Kenji", "Satoshi", "Takeshi", "Hiroshi", "Koji", "Kei", "Tomoki", "Yuya", "Sho", "Ryo",
+         "Daisuke", "Akira", "Makoto", "Shinji", "Taiga", "Sora", "Itsuki", "Yamato", "Asahi", "Ryusei",
+         "Kotaro", "Shun", "Jun", "Hayato", "Kosuke", "Keisuke", "Tsubasa", "Yuma"],
+        ["Yui", "Hina", "Sakura", "Aoi", "Mei", "Rin", "Yuna", "Akari", "Koharu", "Haruka", "Misaki", "Nanami",
+         "Ayaka", "Miku", "Saki", "Kaho", "Riko", "Mio", "Natsuki", "Emi"],
+        ["Sato", "Suzuki", "Takahashi", "Tanaka", "Watanabe", "Ito", "Yamamoto", "Nakamura", "Kobayashi", "Kato",
+         "Yoshida", "Yamada", "Sasaki", "Yamaguchi", "Matsumoto", "Inoue", "Kimura", "Hayashi", "Shimizu",
+         "Yamazaki", "Mori", "Abe", "Ikeda", "Hashimoto", "Yamashita", "Ishikawa", "Nakajima", "Maeda",
+         "Fujita", "Ogawa", "Goto", "Okada", "Hasegawa", "Murakami", "Kondo", "Ishii", "Saito", "Sakamoto",
+         "Endo", "Aoki", "Fujii", "Nishimura", "Fukuda", "Ota", "Miura", "Fujiwara", "Okamoto", "Matsuda",
+         "Nakagawa", "Nakano", "Harada", "Ono", "Tamura", "Takeuchi", "Kaneko", "Wada", "Nakayama", "Ishida",
+         "Ueda", "Morita", "Hara", "Shibata", "Sakai", "Kudo", "Yokoyama", "Miyazaki", "Miyamoto", "Uchida",
+         "Takagi", "Ando", "Taniguchi", "Maruyama", "Imai", "Takada", "Fujimoto", "Takeda", "Murata", "Ueno",
+         "Sugiyama", "Masuda", "Hirano", "Otsuka", "Chiba", "Kubo", "Matsui", "Iwasaki", "Sakurai",
+         "Kinoshita", "Noguchi", "Matsuo", "Nomura", "Kikuchi", "Sano", "Onishi", "Sugimoto", "Arai"],
+    ),
+    "Australia": (
+        ["Jack", "Oliver", "William", "Noah", "Thomas", "Lachlan", "Cooper", "Riley", "Hamish", "Angus",
+         "Mitchell", "Brodie", "Jayden", "Liam", "Ethan", "Jake", "Josh", "Lucas", "Max", "Harrison", "Charlie",
+         "Hunter", "Bailey", "Kai", "Nate", "Zac", "Fraser", "Tyson", "Blake", "Jarrod", "Nathan", "Shane",
+         "Craig", "Brett", "Darren", "Glenn", "Wayne", "Todd", "Cameron", "Declan", "Jye", "Tate", "Lincoln",
+         "Flynn", "Will", "Sam", "Matt", "Daniel", "Toby", "Jordan", "Brayden", "Ryan", "Jett", "Bodhi"],
+        ["Charlotte", "Olivia", "Amelia", "Isla", "Mia", "Ava", "Grace", "Chloe", "Ruby", "Sienna", "Matilda",
+         "Zoe", "Georgia", "Sophie", "Jessica", "Emily", "Madison", "Tahlia", "Jasmine", "Brooke", "Kirra"],
+        ["Smith", "Jones", "Williams", "Brown", "Wilson", "Taylor", "Johnson", "White", "Martin", "Anderson",
+         "Thompson", "Nguyen", "Thomas", "Walker", "Harris", "Ryan", "Robinson", "Kelly", "King", "Davis",
+         "Wright", "Evans", "Roberts", "Green", "Hall", "Wood", "Jackson", "Clarke", "Mitchell", "Murphy",
+         "Hughes", "Edwards", "Hill", "Cooper", "Campbell", "Morris", "Baker", "Stewart", "Turner", "Phillips",
+         "Watson", "Young", "Bennett", "Lewis", "Morgan", "Reid", "Price", "Kennedy", "Russell", "Fraser",
+         "Mackenzie", "Gilbert", "Dunstan", "Callaghan", "Petrovic", "Kowalski", "Papadopoulos", "Doyle",
+         "Barrett", "Lynch", "Tucker", "Sheridan", "Whitlock", "Pemberton", "Ashby", "Burgess", "Fitzgerald",
+         "Gallagher", "Hutchinson", "Kerr", "Lambert", "McGregor", "O'Brien", "Pearce", "Quinlan", "Ramsay",
+         "Simmons", "Tait", "Vaughan", "Waters", "Yates"],
+    ),
+    "New Zealand": (
+        ["Oliver", "Jack", "Noah", "Leo", "George", "Charlie", "William", "Lucas", "Hunter", "Mason", "Max",
+         "Liam", "James", "Thomas", "Nikau", "Tama", "Wiremu", "Rawiri", "Mikaere", "Tane", "Kauri", "Ari",
+         "Manaia", "Hemi", "Hamish", "Angus", "Fraser", "Cameron", "Blair", "Craig", "Brendon", "Glen", "Shane",
+         "Grant", "Ryan", "Jordan", "Jayden", "Josh", "Kieran", "Corey", "Logan", "Ethan", "Finn", "Archie",
+         "Harry", "Isaac", "Sam", "Zac", "Reuben", "Tyler", "Matt"],
+        ["Isla", "Charlotte", "Olivia", "Amelia", "Ella", "Ava", "Lily", "Harper", "Mia", "Aria", "Mila",
+         "Maia", "Aroha", "Kaia", "Ana", "Hana", "Ruby", "Zoe", "Georgia", "Jess", "Anahera", "Ngaio"],
+        ["Smith", "Wilson", "Williams", "Brown", "Taylor", "Jones", "Anderson", "Thompson", "Walker", "Campbell",
+         "Stewart", "Robertson", "Young", "Clark", "Murray", "Wright", "Mitchell", "Ross", "Harris", "Reid",
+         "Kelly", "King", "Martin", "Morris", "Hall", "Wood", "Jackson", "Bell", "Graham", "Ngata", "Parata",
+         "Tipene", "Rangi", "Henare", "Te Huia", "Pomare", "Whaanga", "Paewai", "Turei", "Nicholson",
+         "Fergusson", "McDonald", "Mackay", "Gibson", "Fisher", "Sutherland", "Cunningham", "Hewitt", "Morrison",
+         "Watts", "Dobson", "Gray", "Fleming", "Russell", "Hunter", "Bruce", "Gordon", "Sinclair", "Paterson",
+         "Cameron", "McKay", "Hamilton", "Lockhart", "Baird", "Forsyth", "Inglis", "Kirkpatrick", "Lindsay",
+         "Moffat", "Rutherford", "Weir"],
+    ),
+}
+# Regions whose drivers take the second (French) pool.
+_FRENCH_REGIONS = {"Canada": {"Quebec"}, "Belgium": {"Liège", "Hainaut", "Namur", "Luxembourg", "Walloon Brabant", "Brussels"}}
+
+
+def pick_weighted(rng, weights):
+    keys = list(weights)
+    return rng.choices(keys, weights=[weights[k] for k in keys])[0]
+
+
+def foreign_prospect_percent():
+    """% of new US-series prospects from outside the U.S."""
+    if any(is_series_enabled(k) for k in INTL_SERIES_KEYS):
+        return FOREIGN_PROSPECT_PERCENT_WITH_INTL
+    return FOREIGN_PROSPECT_PERCENT
+
+
+def nationality_name_pool(country, region=None):
+    """(male first, female first, last, female last) names for a country."""
+    if country == "Canada":
+        pool = _CANADA_FR if region in _FRENCH_REGIONS["Canada"] else _CANADA_EN
+    elif country == "Belgium":
+        pool = _BELGIUM_FR if region in _FRENCH_REGIONS["Belgium"] else _BELGIUM_NL
+    else:
+        pool = NATIONALITY_NAMES.get(country)
+    if not pool:
+        return PROSPECT_FIRST_NAMES, FEMALE_PROSPECT_FIRST_NAMES, PROSPECT_LAST_NAMES, PROSPECT_LAST_NAMES
+    return pool[0], pool[1], pool[2], (pool[3] if len(pool) > 3 else pool[2])
+
+
+def pick_country_home(country, rng):
+    regions = COUNTRY_REGIONS.get(country)
+    if not regions:
+        return None, country
+    region = pick_weighted(rng, regions)
+    return region, f"{region}, {country}"
+
+
+def apply_nationality(driver, country, rng, known=None):
+    """Make a newly generated driver from `country`: a name common there
+    (never one already used) and a home in one of its regions."""
+    region, home = pick_country_home(country, rng)
+    male, female, last, female_last = nationality_name_pool(country, region)
+    female_driver = driver.get("gender") == "female"
+    firsts = female if female_driver else male
+    lasts = female_last if female_driver else last
+    taken = set(known) if known is not None else set()
+    taken |= {p.get("name") for p in prospects} | {d.get("name") for d in drivers} | set(free_agents)
+    taken |= {r.get("name") for r in retired_drivers_history}
+    name = None
+    for _ in range(300):
+        candidate = f"{rng.choice(firsts)} {rng.choice(lasts)}"
+        if candidate not in taken:
+            name = candidate
+            break
+    if name is None:
+        name = make_unique_driver_name(f"{rng.choice(firsts)} {rng.choice(lasts)}", taken)
+    old = driver.get("name")
+    driver["name"] = name
+    driver["home"] = home
+    driver["nationality"] = country
+    if old and old != name and "move_signature_celebration" in globals():
+        try:
+            move_signature_celebration(old, name)
+        except Exception:
+            pass
+    return driver
+
+
+def get_driver_country(name):
+    """'USA' or the driver's country, from their home."""
+    home = get_driver_home(name) or ""
+    if home.endswith(", USA") or not home:
+        return "USA"
+    return home.rsplit(", ", 1)[-1]
+
+
+# =============================================================================
+# International Series and Commissioner-made series
+# =============================================================================
+# The Canada, Euro, México and Brasil Series (off until the player turns
+# them on), and any series the player makes under Commissioner. They work
+# like the EV and Junior Series -- no teams, each driver in their own car
+# with their own number, no stages or Chase -- with their own drivers
+# (prospects marked "series_only": its key; an International Series' are
+# from its country) and their own schedule:
+#   - an International Series races its own tracks, in its own order
+#     ("rounds"), its race weekends spread evenly across the Cup season
+#     (the Euro Series runs two races each weekend);
+#   - a Commissioner-made Development series races at the Cup track on the
+#     Cup weekends picked for it ("weeks").
+# Races are 150 miles, or 150 laps at a short track. Each season's races
+# are worked out when it begins (extra_series_plan()); results are kept one
+# per race (not one per week like the weekly series).
+EXTRA_SERIES_RACE_MILES = 150
+EXTRA_SERIES_SHORT_TRACK_LAPS = 150
+EXTRA_SERIES_FULL_TIME_RANGE = (15, 20)
+EXTRA_SERIES_LOCAL_PART_TIMERS = (3, 6)      # their own drivers racing part-time
+EXTRA_SERIES_PART_TIMER_STARTS = (2, 6)
+EXTRA_SERIES_PART_TIMER_ENTRY_CHANCE = 50
+EXTRA_SERIES_MAX_FIELD_SIZE = 36
+EXTRA_SERIES_MIN_AGE = 18
+# % chance per race that a U.S. lower-series driver (whose own series is off
+# that weekend) makes a guest start.
+EXTRA_SERIES_US_GUEST_CHANCE = 10
+# % chance per National/Truck/ARCA race that an International Series
+# full-timer makes a guest start there (never when their own series races
+# that weekend), and the rating it takes.
+INTL_GUEST_CHANCE = {"national": 3, "truck": 5, "arca": 8}
+INTL_GUEST_MIN_SKILL = {"national": 63, "truck": 57, "arca": 0}
+# Each offseason, an International Series' best young driver may move to the
+# U.S. series (this % chance, one per series).
+INTL_MOVE_TO_US_CHANCE = 30
+INTL_MOVE_TO_US_MIN_SKILL = 62
+INTL_MOVE_TO_US_MAX_AGE = 27
+EXTRA_SERIES_CATEGORIES = ("developmental", "international")
+MAX_CUSTOM_SERIES = 10
+EXTRA_SERIES_SCHEDULE_SWAP_CHANCE = 40
+EXTRA_SERIES_SCHEDULE_REPLACE_CHANCE = 30
+EXTRA_SERIES_SCHEDULE_SIZE_CHANCE = 12
+
+# The built-in International Series and their 2027 schedules. A track
+# marked shared is one the Cup Series already has (its length and type come
+# from there).
+_BUILTIN_EXTRA_SERIES_SPEC = {
+    "canada": {
+        "name": "Canada Series", "country": "Canada", "races_per_weekend": 1,
+        "tracks": [("CTMP", 2.459, "road_course", True), ("Chaudiére", 0.25, "short_track"),
+                   ("Riverside", 0.333, "short_track"), ("Montmagny", 0.375, "short_track"),
+                   ("Calabogie", 3.138, "road_course"), ("Edmonton", 0.25, "short_track"),
+                   ("Trois-Rivières", 1.521, "road_course"), ("Markham", 2.1, "road_course"),
+                   ("ICAR", 2.125, "road_course"), ("Delaware", 0.5, "short_track")],
+        "rounds": ["CTMP", "Chaudiére", "Chaudiére", "Riverside", "Montmagny", "Montmagny", "Calabogie",
+                   "Edmonton", "Edmonton", "Trois-Rivières", "Markham", "ICAR", "CTMP", "Delaware"],
+    },
+    "euro": {
+        "name": "Euro Series", "country": "Europe", "races_per_weekend": 2,
+        "tracks": [("Spain", 2.489, "road_course"), ("France", 3.63, "road_course"),
+                   ("England", 1.208, "road_course"), ("Czechia", 2.617, "road_course"),
+                   ("Italy", 2.538, "road_course"), ("Belgium", 2.492, "road_course")],
+        "rounds": ["Spain", "Spain", "France", "France", "England", "England", "Czechia", "Czechia",
+                   "Italy", "Italy", "Belgium", "Belgium"],
+    },
+    "mexico": {
+        "name": "México Series", "country": "Mexico", "races_per_weekend": 1,
+        "tracks": [("Potosino", 0.5, "short_track"), ("Chiapas", 0.75, "short_track"),
+                   ("Tullum", 0.37, "short_track"), ("Amozoc", 2.09, "road_course"),
+                   ("Aguascalientes", 0.875, "short_track"), ("Querétaro", 0.797, "short_track"),
+                   ("Monterrey", 0.994, "intermediate"), ("Yucatán", 2.075, "road_course"),
+                   ("Mexico City", 2.518, "road_course", True)],
+        "rounds": ["Potosino", "Chiapas", "Tullum", "Amozoc", "Aguascalientes", "Querétaro", "Potosino",
+                   "Amozoc", "Monterrey", "Aguascalientes", "Yucatán", "Yucatán", "Mexico City"],
+    },
+    "brasil": {
+        "name": "Brasil Series", "country": "Brazil", "races_per_weekend": 1,
+        "tracks": [("Campo Grande", 2.195, "road_course"), ("Londrina", 1.954, "road_course"),
+                   ("Interlagos", 2.677, "road_course"), ("Viamão", 1.888, "road_course"),
+                   ("Cascavel", 1.9, "road_course"), ("São Paulo", 2.139, "road_course"),
+                   ("Curvelo", 0.777, "short_track")],
+        "rounds": ["Campo Grande", "Londrina", "Interlagos", "Viamão", "Cascavel", "São Paulo", "Curvelo",
+                   "São Paulo", "Interlagos"],
+    },
+}
+BUILTIN_EXTRA_SERIES_KEYS = tuple(_BUILTIN_EXTRA_SERIES_SPEC)
+
+
+def builtin_extra_series_def(key):
+    spec = _BUILTIN_EXTRA_SERIES_SPEC[key]
+    tracks = {}
+    for entry in spec["tracks"]:
+        name, length, kind = entry[0], entry[1], entry[2]
+        tracks[name] = {"name": name, "type": kind, "track_length": length}
+        if len(entry) > 3 and entry[3]:
+            tracks[name]["shared"] = True
+    return {
+        "key": key, "name": spec["name"], "category": "international", "country": spec["country"],
+        "builtin": True, "races_per_weekend": spec["races_per_weekend"], "tracks": tracks,
+        "rounds": list(spec["rounds"]), "weeks": [], "race_miles": EXTRA_SERIES_RACE_MILES,
+        "short_track_laps": EXTRA_SERIES_SHORT_TRACK_LAPS, "full_time_range": list(EXTRA_SERIES_FULL_TIME_RANGE),
+        "order": list(BUILTIN_EXTRA_SERIES_KEYS).index(key),
+    }
+
+
+# {key: definition} -- the built-in International Series and the player's
+# own (saved with the league).
+extra_series_defs = {key: builtin_extra_series_def(key) for key in BUILTIN_EXTRA_SERIES_KEYS}
+# {key: {"standings", "chase", "results_history", "last_result", "numbers",
+# "full_time", "plans"}} -- each one's season data.
+extra_series_state = {}
+# The race of an International/Commissioner-made series being run right now
+# (not saved).
+_extra_active_slot = {}
+
+
+def _extra_series_sort_key(key):
+    d = extra_series_defs[key]
+    return (0 if d.get("category") == "developmental" else 1, 0 if d.get("builtin") else 1, d.get("order", 99), key)
+
+
+def refresh_series_keys():
+    """Rebuild the series lists after the International/Commissioner-made
+    series change (a new league, a load, a series made or removed)."""
+    global ALL_LOWER_SERIES_KEYS, OWN_CAR_SERIES, SERIES_KEYS, LOWER_SERIES_LABELS, LOWER_SERIES_KEY_BY_LABEL
+    global SERIES_DEFAULT_NAMES, EXTRA_SERIES_KEYS, INTL_SERIES_KEYS
+    ordered = sorted(extra_series_defs or {}, key=_extra_series_sort_key)
+    EXTRA_SERIES_KEYS = tuple(ordered)
+    INTL_SERIES_KEYS = tuple(k for k in ordered if extra_series_defs[k].get("category") == "international")
+    OWN_CAR_SERIES = ("ev", "junior") + EXTRA_SERIES_KEYS
+    ALL_LOWER_SERIES_KEYS = LOWER_SERIES_KEYS + OWN_CAR_SERIES
+    SERIES_KEYS = ("cup",) + ALL_LOWER_SERIES_KEYS
+    labels = dict(BASE_LOWER_SERIES_LABELS)
+    labels.update({k: extra_series_defs[k]["name"] for k in ordered})
+    LOWER_SERIES_LABELS = labels
+    LOWER_SERIES_KEY_BY_LABEL = {label: key for key, label in labels.items()}
+    names = dict(BASE_SERIES_DEFAULT_NAMES)
+    names.update({k: extra_series_defs[k]["name"] for k in ordered})
+    SERIES_DEFAULT_NAMES = names
+
+
+def _int_year_keys(mapping):
+    """{year: ...} with int keys (a save once written as JSON has strings)."""
+    if not isinstance(mapping, dict):
+        return {}
+    fixed = {}
+    for k, v in mapping.items():
+        try:
+            fixed[int(k)] = v
+        except (TypeError, ValueError):
+            fixed[k] = v
+    return fixed
+
+
+def _extra_state(key):
+    st = extra_series_state.get(key)
+    if st is None:
+        st = extra_series_state[key] = {}
+    for field, default in (("standings", {}), ("chase", {}), ("results_history", []), ("last_result", None),
+                           ("numbers", {}), ("full_time", {}), ("plans", {})):
+        if field not in st:
+            st[field] = copy.deepcopy(default)
+    return st
+
+
+def ensure_extra_series():
+    """On every load and new league: the built-in International Series are
+    there (older saves), year keys are numbers, the series lists are up to
+    date and this season's races fit their schedules. Idempotent."""
+    global extra_series_defs, extra_series_state
+    if not isinstance(extra_series_defs, dict):
+        extra_series_defs = {}
+    if not isinstance(extra_series_state, dict):
+        extra_series_state = {}
+    for key in BUILTIN_EXTRA_SERIES_KEYS:
+        if key not in extra_series_defs:
+            extra_series_defs[key] = builtin_extra_series_def(key)
+    for key, d in extra_series_defs.items():
+        d.setdefault("key", key)
+        d.setdefault("tracks", {})
+        d.setdefault("rounds", [])
+        d.setdefault("weeks", [])
+        d.setdefault("races_per_weekend", 1)
+        d.setdefault("race_miles", EXTRA_SERIES_RACE_MILES)
+        d.setdefault("short_track_laps", EXTRA_SERIES_SHORT_TRACK_LAPS)
+        d.setdefault("full_time_range", list(EXTRA_SERIES_FULL_TIME_RANGE))
+        st = _extra_state(key)
+        for field in ("standings", "chase", "numbers", "full_time", "plans"):
+            st[field] = _int_year_keys(st[field])
+    for key in list(extra_series_state):
+        if key not in extra_series_defs:
+            extra_series_state.pop(key, None)
+    refresh_series_keys()
+    for key in EXTRA_SERIES_KEYS:
+        if is_series_enabled(key):
+            fit_extra_series_results_history(key)
+
+
+def extra_series_of(source):
+    """The International/Commissioner-made series a driver races only (their
+    key), else None."""
+    if not isinstance(source, dict):
+        return None
+    key = source.get("series_only")
+    return key if key and key in (extra_series_defs or {}) else None
+
+
+def is_international_series(key):
+    return (extra_series_defs.get(key) or {}).get("category") == "international"
+
+
+# --- Tracks and schedules -------------------------------------------------------
+
+def _cup_track_copy(track_name):
+    for pool in (schedule, potential_races, street_courses):
+        for race in pool:
+            if race.get("name") == track_name:
+                return race
+    return None
+
+
+def all_cup_track_names():
+    return {r.get("name") for pool in (schedule, potential_races, street_courses) for r in pool}
+
+
+def extra_track_info(key, track_name):
+    """{"name", "type", "track_length"} of a track an International series
+    races (a track the Cup Series has keeps the Cup track's details)."""
+    d = extra_series_defs.get(key) or {}
+    t = (d.get("tracks") or {}).get(track_name) or {}
+    if t.get("shared"):
+        cup = _cup_track_copy(track_name)
+        if cup:
+            return {"name": track_name, "type": cup.get("type") or t.get("type") or "road_course",
+                    "track_length": float(cup.get("track_length") or t.get("track_length") or 1.0)}
+        for other_key, other in (extra_series_defs or {}).items():
+            src = (other.get("tracks") or {}).get(track_name)
+            if other_key != key and src and not src.get("shared"):
+                return {"name": track_name, "type": src.get("type", "road_course"),
+                        "track_length": float(src.get("track_length") or 1.0)}
+    return {"name": track_name, "type": t.get("type") or "road_course",
+            "track_length": float(t.get("track_length") or 1.0)}
+
+
+def extra_series_race_laps(key, track_type, length):
+    d = extra_series_defs.get(key) or {}
+    if track_type == "short_track":
+        return max(1, int(d.get("short_track_laps") or EXTRA_SERIES_SHORT_TRACK_LAPS))
+    miles = float(d.get("race_miles") or EXTRA_SERIES_RACE_MILES)
+    return max(1, int(round(miles / max(0.1, float(length or 1.0)))))
+
+
+def _extra_race_base_name(key, track_name, track_type):
+    d = extra_series_defs.get(key) or {}
+    custom = ((d.get("tracks") or {}).get(track_name) or {}).get("race_name")
+    if custom:
+        return custom
+    distance = d.get("short_track_laps") if track_type == "short_track" else d.get("race_miles")
+    return f"{track_name} {int(distance or 150)}"
+
+
+def spread_weeks(count, weeks_in_season):
+    """`count` race weekends spaced evenly over the Cup season (0-based
+    weeks)."""
+    if count <= 0 or weeks_in_season <= 0:
+        return []
+    if count >= weeks_in_season:
+        return list(range(weeks_in_season))
+    return [min(weeks_in_season - 1, int((k + 0.5) * weeks_in_season / count)) for k in range(count)]
+
+
+def extra_series_weekends(key, rounds=None):
+    d = extra_series_defs[key]
+    rounds = [t for t in (d.get("rounds") if rounds is None else rounds) or [] if t in (d.get("tracks") or {})]
+    per = max(1, int(d.get("races_per_weekend") or 1))
+    return [rounds[i:i + per] for i in range(0, len(rounds), per)]
+
+
+def _make_extra_slot(key, track, week, race_in_weekend, weekend_races):
+    laps = extra_series_race_laps(key, track["type"], track["track_length"])
+    return {"week": week, "track": track["name"], "type": track["type"],
+            "track_length": track["track_length"], "laps": laps,
+            "base_name": _extra_race_base_name(key, track["name"], track["type"]),
+            "race_in_weekend": race_in_weekend, "weekend_races": weekend_races}
+
+
+def _name_extra_slots(slots):
+    """Race names: a track raced more than once that season numbers its
+    races ("Spain 150 Race 1", "Spain 150 Race 2")."""
+    counts = {}
+    for slot in slots:
+        counts[slot["base_name"]] = counts.get(slot["base_name"], 0) + 1
+    seen = {}
+    for slot in slots:
+        base = slot["base_name"]
+        if counts[base] > 1:
+            seen[base] = seen.get(base, 0) + 1
+            slot["race_name"] = f"{base} Race {seen[base]}"
+        else:
+            slot["race_name"] = base
+    return slots
+
+
+def build_extra_series_plan(key):
+    """This season's races: [{"week", "track", "type", "track_length",
+    "laps", "race_name", "race_in_weekend", "weekend_races"}] in order."""
+    d = extra_series_defs[key]
+    weeks_in_season = len(schedule)
+    slots = []
+    if d.get("category") == "international":
+        weekends = extra_series_weekends(key)
+        weeks = spread_weeks(len(weekends), weeks_in_season)
+        for week, group in zip(weeks, weekends):
+            for j, track_name in enumerate(group):
+                slots.append(_make_extra_slot(key, extra_track_info(key, track_name), week, j + 1, len(group)))
+    else:
+        for week in sorted({int(w) for w in d.get("weeks") or [] if 0 <= int(w) < weeks_in_season}):
+            race = schedule[week]
+            track = {"name": race.get("name", "Unknown"), "type": race.get("type") or "intermediate",
+                     "track_length": float(race.get("track_length") or 1.0)}
+            slots.append(_make_extra_slot(key, track, week, 1, 1))
+    return _name_extra_slots(slots)
+
+
+def extra_series_plan(key, year=None):
+    """A season's races for an International/Commissioner-made series
+    (worked out once, when first needed)."""
+    year = current_year if year is None else year
+    if key not in (extra_series_defs or {}):
+        return []
+    plans = _extra_state(key)["plans"]
+    plan = plans.get(year)
+    if plan is None and year == current_year:
+        plan = plans[year] = build_extra_series_plan(key)
+    return plan or []
+
+
+def fit_extra_series_results_history(key):
+    st = _extra_state(key)
+    plan = extra_series_plan(key)
+    history = st["results_history"]
+    if len(history) != len(plan):
+        kept = list(history[:len(plan)])
+        st["results_history"] = kept + [None] * (len(plan) - len(kept))
+
+
+def replan_extra_series(key, force=False):
+    """After the Cup schedule (or this series' schedule) changes mid-
+    season: races already run stay; the rest are laid out again over the
+    weeks left. With force=False only when a race fell off the end of the
+    season (or a Development series' Cup track changed)."""
+    plan = extra_series_plan(key)
+    history = _extra_state(key)["results_history"]
+    ran = [i for i, slot in enumerate(plan) if i < len(history) and history[i]]
+    weeks_in_season = len(schedule)
+    stale = any(s["week"] >= weeks_in_season for s in plan)
+    if extra_series_defs[key].get("category") != "international":
+        stale = stale or any(s["week"] < weeks_in_season and s["track"] != schedule[s["week"]].get("name")
+                             for i, s in enumerate(plan) if i not in ran)
+    if not (force or stale):
+        return False
+    fresh = build_extra_series_plan(key)
+    if not ran:
+        new_plan = fresh
+    else:
+        kept = plan[:max(ran) + 1]
+        first_open = kept[-1]["week"] + (0 if kept[-1]["race_in_weekend"] < kept[-1]["weekend_races"] else 1)
+        first_open = max(first_open, current_race)
+        if extra_series_defs[key].get("category") == "international":
+            done = len(kept)
+            rest_rounds = [s["track"] for s in fresh][done:] if len(fresh) > done else []
+            per = max(1, int(extra_series_defs[key].get("races_per_weekend") or 1))
+            # A doubleheader weekend that's half run keeps its other race.
+            tail = []
+            if kept[-1]["race_in_weekend"] < kept[-1]["weekend_races"] and rest_rounds:
+                tail.append(_make_extra_slot(key, extra_track_info(key, rest_rounds[0]), kept[-1]["week"],
+                                             kept[-1]["race_in_weekend"] + 1, kept[-1]["weekend_races"]))
+                rest_rounds = rest_rounds[1:]
+            groups = [rest_rounds[i:i + per] for i in range(0, len(rest_rounds), per)]
+            span = max(0, weeks_in_season - first_open)
+            weeks = [first_open + w for w in spread_weeks(len(groups), span)]
+            for week, group in zip(weeks, groups):
+                for j, track_name in enumerate(group):
+                    tail.append(_make_extra_slot(key, extra_track_info(key, track_name), week, j + 1, len(group)))
+            new_plan = kept + tail
+        else:
+            new_plan = kept + [s for s in fresh if s["week"] >= first_open and s["week"] > kept[-1]["week"]]
+        new_plan = _name_extra_slots(new_plan)
+        # Races already run keep their names.
+        for i in range(len(kept)):
+            new_plan[i]["race_name"] = plan[i]["race_name"]
+    _extra_state(key)["plans"][current_year] = new_plan
+    fit_extra_series_results_history(key)
+    lower_series_entry_lists.pop(key, None)
+    return True
+
+
+def replan_extra_series_after_cup_schedule_change():
+    for key in EXTRA_SERIES_KEYS:
+        try:
+            replan_extra_series(key)
+        except Exception:
+            pass
+
+
+def extra_series_week_slots(key, week=None):
+    """Indices of this series' races on Cup week `week` (default: this
+    week)."""
+    week = current_race if week is None else week
+    return [i for i, slot in enumerate(extra_series_plan(key)) if slot["week"] == week]
+
+
+def _slot_track(key, slot):
+    return {"name": slot["track"], "type": slot["type"], "track_length": slot["track_length"],
+            "laps": slot["laps"], "race_name": slot["race_name"],
+            key: {"race_name": slot["race_name"], "laps": slot["laps"]}}
+
+
+def extra_series_track(key, week_index=None):
+    """The track dict of the series' race being run (or its first race on
+    that week)."""
+    plan = extra_series_plan(key)
+    slot = _extra_active_slot.get(key)
+    if slot is None or not (0 <= slot < len(plan)):
+        slots = extra_series_week_slots(key, current_race if week_index is None else week_index)
+        slot = slots[0] if slots else None
+    if slot is None:
+        return {"type": "road_course", "name": "Unknown"}
+    return _slot_track(key, plan[slot])
+
+
+def extra_series_race_info_for_cup_race(key, race):
+    """{race_name, laps} of the series' race(s) on the Cup weekend of
+    `race`, or None if it doesn't race that weekend."""
+    index = next((i for i, r in enumerate(schedule) if r is race), None)
+    if index is None:
+        index = next((i for i, r in enumerate(schedule) if r.get("race_name") == race.get("race_name")), None)
+    if index is None:
+        return None
+    plan = extra_series_plan(key)
+    slots = [plan[i] for i in extra_series_week_slots(key, index)]
+    if not slots:
+        return None
+    if len(slots) == 1:
+        return {"race_name": slots[0]["race_name"], "laps": slots[0]["laps"]}
+    return {"race_name": " / ".join(s["race_name"] for s in slots), "laps": slots[0]["laps"]}
+
+
+def extra_series_weekend_label(key, week=None):
+    """'Canada Series @ Chaudiére' -- what the Race Weekend button says."""
+    plan = extra_series_plan(key)
+    slots = extra_series_week_slots(key, week)
+    if not slots:
+        return get_series_name(key)
+    return f"{get_series_name(key)} @ {plan[slots[0]]['track']}"
+
+
+# --- Drivers --------------------------------------------------------------------
+
+def get_extra_series_pool(key):
+    """{name: source} of everyone who races this series only."""
+    pool = {}
+    for p in prospects:
+        if p.get("series_only") == key and p.get("name"):
+            pool[p["name"]] = p
+    for name in free_agents:
+        d = get_driver_data(name)
+        if d and d.get("series_only") == key:
+            pool[name] = d
+    return pool
+
+
+def extra_series_full_time_target(key, year=None):
+    year = current_year if year is None else year
+    low, high = (extra_series_defs.get(key) or {}).get("full_time_range") or EXTRA_SERIES_FULL_TIME_RANGE
+    low, high = int(low), int(high)
+    return random.Random(f"extra-full-time:{league_start_year}:{key}:{year}").randint(min(low, high), max(low, high))
+
+
+def _pick_extra_full_timers(key, pool):
+    """This season's full-timers: last season's (still racing) first, then
+    the best of the rest."""
+    target = extra_series_full_time_target(key)
+    last = set((_extra_state(key)["full_time"].get(current_year - 1)) or [])
+    ranked = sorted(pool, key=lambda n: (n not in last, -(pool[n] or {}).get("skill", 0), n))
+    adults = [n for n in ranked if (pool[n] or {}).get("age", 99) >= EXTRA_SERIES_MIN_AGE]
+    return adults[:target]
+
+
+def get_extra_series_regulars(key):
+    """{name: source} of this season's full-time drivers."""
+    pool = get_extra_series_pool(key)
+    chosen = _extra_state(key)["full_time"].get(current_year)
+    if chosen is None:
+        chosen = _pick_extra_full_timers(key, pool)
+    cup = get_cup_seat_holder_names()
+    return {n: pool[n] for n in chosen if n in pool and n not in cup}
+
+
+def extra_series_country_pick(key, rng):
+    d = extra_series_defs.get(key) or {}
+    country = d.get("country") or "USA"
+    if country == "Europe":
+        return pick_weighted(rng, EUROPEAN_COUNTRY_WEIGHTS)
+    return country
+
+
+def generate_extra_series_driver(key, rng):
+    """A new driver for this series: from its country, rated about like an
+    ARCA driver (a few better), any age from 18 to the mid-40s."""
+    country = extra_series_country_pick(key, rng)
+    roll = rng.random()
+    if roll < 0.55:
+        skill = rng.randint(46, 58)
+    elif roll < 0.9:
+        skill = rng.randint(58, 64)
+    else:
+        skill = rng.randint(64, 70)
+    roll = rng.random()
+    age = rng.randint(18, 23) if roll < 0.45 else rng.randint(24, 32) if roll < 0.8 else rng.randint(33, 44)
+    road_bias = 6 if all(extra_track_info(key, t)["type"] == "road_course" for t in (extra_series_defs[key].get("tracks") or {})) else 0
+
+    def rating(spread_low, spread_high, bias=0):
+        return max(35, min(120, skill + bias + rng.randint(spread_low, spread_high)))
+
+    makes = get_active_manufacturers() if "get_active_manufacturers" in globals() else ["Chevrolet", "Ford", "Toyota"]
+    driver = {
+        "name": "",
+        "age": age,
+        "skill": skill,
+        "consistency": rng.randint(50, 85),
+        "aggression": rng.randint(55, 92),
+        "intermediate": rating(-8, 8),
+        "short_track": rating(-6, 10),
+        "superspeedway": rating(-10, 4),
+        "road_course": max(35, min(150, skill + road_bias + rng.randint(-6, 14))),
+        "manufacturer": rng.choice(makes),
+        "team": "None",
+        "contract_years": 1,
+        "gender": "female" if rng.randint(1, 1000) <= 30 else "male",
+        "series_only": key,
+    }
+    if country == "USA":
+        firsts = FEMALE_PROSPECT_FIRST_NAMES if driver["gender"] == "female" else PROSPECT_FIRST_NAMES
+        taken = get_all_known_driver_names()
+        name = None
+        for _ in range(300):
+            candidate = f"{rng.choice(firsts)} {rng.choice(PROSPECT_LAST_NAMES)}"
+            if candidate not in taken:
+                name = candidate
+                break
+        driver["name"] = name or make_unique_driver_name(f"{rng.choice(firsts)} {rng.choice(PROSPECT_LAST_NAMES)}")
+        driver["home"] = pick_generated_home(rng)
+    else:
+        apply_nationality(driver, country, rng, known=get_all_known_driver_names())
+    prospects.append(driver)
+    return driver
+
+
+def ensure_extra_series_ready(key):
+    """Before a season of this series: its races are laid out, its results
+    list matches, its roster is topped up (full-timers and a few local
+    part-timers), this season's full-timers are picked and their numbers
+    set. Idempotent."""
+    if key not in (extra_series_defs or {}):
+        return
+    extra_series_plan(key)
+    fit_extra_series_results_history(key)
+    st = _extra_state(key)
+    if current_year not in st["full_time"]:
+        rng = random.Random(f"extra-series:{key}:{league_start_year}:{current_year}")
+        target = extra_series_full_time_target(key)
+        wanted = target + rng.randint(*EXTRA_SERIES_LOCAL_PART_TIMERS)
+        pool = get_extra_series_pool(key)
+        adults = sum(1 for s in pool.values() if s.get("age", 99) >= EXTRA_SERIES_MIN_AGE)
+        for _ in range(max(0, wanted - len(pool), target - adults)):
+            generate_extra_series_driver(key, rng)
+        st["full_time"][current_year] = _pick_extra_full_timers(key, get_extra_series_pool(key))
+    for name, source in sorted(get_extra_series_regulars(key).items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0])):
+        get_own_car_number(key, name)
+
+
+def _extra_part_timer_can_start(key, name):
+    year_rows = lower_series_standings_dict(key).get(current_year) or {}
+    starts = int((year_rows.get(name) or {}).get("starts", 0) or 0)
+    budget = random.Random(f"{key}-part-time-budget:{current_year}:{name}").randint(*EXTRA_SERIES_PART_TIMER_STARTS)
+    return starts < budget
+
+
+def _driver_free_to_race(name):
+    return not is_driver_suspended(name) and not is_driver_injured(name) and season_released_drivers.get(name) != current_year
+
+
+def extra_series_us_guests(key):
+    """Now and then a U.S. lower-series driver whose own series is off this
+    weekend makes a guest start ({name: source}, at most one)."""
+    if random.randint(1, 100) > EXTRA_SERIES_US_GUEST_CHANCE:
+        return {}
+    cup = get_cup_seat_holder_names()
+    candidates = []
+    for source in list(prospects) + [get_driver_data(n) for n in free_agents]:
+        if not isinstance(source, dict) or extra_series_of(source) or is_ev_specialist(source):
+            continue
+        name = source.get("name")
+        if not name or name in cup or source.get("is_player") or source.get("age", 0) < EXTRA_SERIES_MIN_AGE:
+            continue
+        home = LOWER_SERIES_KEY_BY_LABEL.get(get_driver_lower_series(name) or "")
+        if home not in LOWER_SERIES_KEYS:
+            continue
+        if is_series_enabled(home) and is_lower_series_week(home, current_race):
+            continue
+        if not _driver_free_to_race(name):
+            continue
+        candidates.append((name, source))
+    if not candidates:
+        return {}
+    candidates.sort(key=lambda item: item[0])
+    name, source = random.choices(candidates, weights=[max(1, s.get("skill", 50) - 40) for _n, s in candidates])[0]
+    return {name: source}
+
+
+def extra_series_guest_entries(series):
+    """{name: source}: an International Series full-timer making a rare
+    guest start in this week's National/Truck/ARCA race (never on a weekend
+    their own series races)."""
+    chance = INTL_GUEST_CHANCE.get(series, 0)
+    if not chance or not INTL_SERIES_KEYS:
+        return {}
+    candidates = []
+    for key in INTL_SERIES_KEYS:
+        if not is_series_enabled(key) or is_lower_series_week(key, current_race):
+            continue
+        for name, source in get_extra_series_regulars(key).items():
+            if source.get("age", 0) >= 18 and source.get("skill", 0) >= INTL_GUEST_MIN_SKILL.get(series, 0) \
+                    and _driver_free_to_race(name):
+                candidates.append((name, source))
+    if not candidates or random.randint(1, 100) > chance:
+        return {}
+    candidates.sort(key=lambda item: item[0])
+    name, source = random.choices(candidates, weights=[max(1, s.get("skill", 50) - 40) for _n, s in candidates])[0]
+    return {name: source}
+
+
+def build_extra_series_field(key):
+    """This weekend's entry list: the full-timers, some of the series' own
+    part-timers, and now and then a guest from a U.S. series (no points).
+    The same field races both races of a doubleheader."""
+    track = get_series_track(key)
+    track_type = track.get("type", "road_course")
+
+    def can_race(name, source):
+        return isinstance(source, dict) and source.get("age", 99) >= EXTRA_SERIES_MIN_AGE and _driver_free_to_race(name)
+
+    regulars = {n: s for n, s in get_extra_series_regulars(key).items() if can_race(n, s)}
+    part_timers = {}
+    for name, source in sorted(get_extra_series_pool(key).items()):
+        if name in regulars or not can_race(name, source) or name in get_cup_seat_holder_names():
+            continue
+        if _extra_part_timer_can_start(key, name) and random.randint(1, 100) <= EXTRA_SERIES_PART_TIMER_ENTRY_CHANCE:
+            part_timers[name] = source
+    guests = {n: s for n, s in extra_series_us_guests(key).items() if n not in regulars and n not in part_timers}
+    entries = sorted(regulars.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
+    entries += sorted(part_timers.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
+    entries += list(guests.items())
+    field = []
+    for name, source in entries[:EXTRA_SERIES_MAX_FIELD_SIZE]:
+        number, colors = get_own_car_number(key, name)
+        field.append({
+            "driver": name,
+            "number": number,
+            "number_colors": colors or get_lower_series_fallback_colors(number, f"{key}:{name}"),
+            "skill": source.get("skill", 55),
+            "track_skill": get_lower_series_track_skill(source, track_type),
+            "team_rating": None,
+            "make": source.get("manufacturer") or get_lower_series_entry_make(name, source),
+            "full_time": name in regulars,
+            "scores_points": name not in guests,
+            "no_team": True,
+        })
+    return field
+
+
+def process_extra_series_drivers_offseason():
+    """Each offseason: International/Commissioner-made series drivers age
+    out on their own schedule (veterans retire from their mid-30s on;
+    part-timers drift away), and each International Series' best young
+    driver may leave for the U.S. series."""
+    rng = random.Random(f"extra-offseason:{league_start_year}:{current_year}")
+    for p in list(prospects):
+        key = p.get("series_only")
+        if not key:
+            continue
+        if key not in extra_series_defs:
+            prospects.remove(p)
+            continue
+        age = p.get("age", 0)
+        if age >= 36:
+            p["skill"] = max(35, p.get("skill", 50) - rng.randint(0, 2))
+        chance = 0
+        if age >= 33:
+            chance = (age - 32) * 8
+        if age >= 48:
+            chance = 100
+        full_timers = (_extra_state(key)["full_time"].get(current_year)) or []
+        if p.get("name") not in full_timers and age >= 22:
+            chance += 12
+        if not p.get("is_player") and rng.randint(1, 100) <= chance:
+            prospects.remove(p)
+            # Kept on record (home, ratings) for their driver page.
+            add_retired_driver_record(p, reason="Stepped away from racing")
+    for key in INTL_SERIES_KEYS:
+        if not is_series_enabled(key):
+            continue
+        candidates = [p for p in prospects if p.get("series_only") == key and not p.get("is_player")
+                      and p.get("skill", 0) >= INTL_MOVE_TO_US_MIN_SKILL
+                      and EXTRA_SERIES_MIN_AGE <= p.get("age", 0) <= INTL_MOVE_TO_US_MAX_AGE]
+        if not candidates or rng.randint(1, 100) > INTL_MOVE_TO_US_CHANCE:
+            continue
+        best = max(candidates, key=lambda p: (p.get("skill", 0), p.get("name", "")))
+        best.pop("series_only", None)
+        best["former_series"] = key
+        target = LOWER_SERIES_KEY_BY_LABEL.get(get_lower_series_name(best.get("skill", 0)), "arca")
+        record_offseason_event(
+            "international_move",
+            f"{best.get('name')} leaves the {get_series_name(key)} to race the {get_series_name(target)}.",
+            driver=best.get("name"),
+        )
+
+
+def apply_extra_series_schedule_changes(year):
+    """Now and then an International Series' schedule changes for next
+    season: two weekends swap dates, a track with two dates loses one to
+    another of the series' tracks, or the season gains or loses a weekend.
+    Only the series' own tracks are ever used (never the Cup schedule's).
+    Notes go with the season's schedule changes."""
+    notes_all = []
+    mult = get_commissioner_rule_multiplier("schedule_change_multiplier", 1.0)
+    for key in INTL_SERIES_KEYS:
+        if not (is_series_enabled(key) or series_enabled_next_season(key)):
+            continue
+        d = extra_series_defs[key]
+        rng = random.Random(f"extra-schedule:{league_start_year}:{key}:{year}")
+        weekends = extra_series_weekends(key)
+        if len(weekends) < 2:
+            continue
+        label = get_series_name(key)
+        notes = []
+        if len(weekends) >= 3 and rng.randint(1, 100) <= EXTRA_SERIES_SCHEDULE_SWAP_CHANCE * mult:
+            a, b = sorted(rng.sample(range(len(weekends)), 2))
+            if weekends[a][0] != weekends[b][0]:
+                weekends[a], weekends[b] = weekends[b], weekends[a]
+                notes.append(f"{weekends[b][0]} and {weekends[a][0]} swap dates.")
+        counts = {}
+        for group in weekends:
+            counts[group[0]] = counts.get(group[0], 0) + 1
+        unused = [t for t in (d.get("tracks") or {}) if t not in counts]
+        doubled = [i for i, g in enumerate(weekends) if counts[g[0]] >= 2]
+        if rng.randint(1, 100) <= EXTRA_SERIES_SCHEDULE_REPLACE_CHANCE * mult and doubled:
+            singles = [t for t, c in counts.items() if c == 1]
+            choices = unused or singles
+            if choices:
+                i = rng.choice(doubled)
+                old, new = weekends[i][0], rng.choice(choices)
+                weekends[i] = [new] * len(weekends[i])
+                notes.append(f"{new} takes one of {old}'s dates.")
+                counts[old] -= 1
+                counts[new] = counts.get(new, 0) + 1
+                unused = [t for t in unused if t != new]
+        if rng.randint(1, 100) <= EXTRA_SERIES_SCHEDULE_SIZE_CHANCE * mult:
+            per = len(weekends[0])
+            spec_count = len(_BUILTIN_EXTRA_SERIES_SPEC.get(key, {}).get("rounds") or []) // max(1, per) or len(weekends)
+            grow = rng.random() < 0.5
+            if grow and len(weekends) < spec_count + 3:
+                pick_from = unused or list(counts)
+                new = rng.choice(pick_from)
+                spot = rng.randint(1, len(weekends))
+                weekends.insert(spot, [new] * per)
+                notes.append(f"{new} adds a race weekend.")
+            elif not grow and len(weekends) > max(4, spec_count - 3):
+                doubled = [i for i, g in enumerate(weekends) if sum(1 for x in weekends if x[0] == g[0]) >= 2]
+                if doubled:
+                    i = rng.choice(doubled[1:] or doubled)
+                    notes.append(f"{weekends[i][0]} drops to one race weekend.")
+                    weekends.pop(i)
+        if notes:
+            d["rounds"] = [t for group in weekends for t in group]
+            notes_all.extend(f"{label}: {n}" for n in notes)
+    if notes_all:
+        changes = schedule_change_history.setdefault(year, [])
+        changes[:] = [c for c in changes if not str(c).startswith("No major schedule changes")]
+        changes.extend(notes_all)
+    return notes_all
+
+
+# --- Commissioner: making and editing series -------------------------------------
+
+def extra_series_has_raced(key):
+    st = _extra_state(key)
+    return any((st.get("standings") or {}).values()) or any(st.get("results_history") or [])
+
+
+def all_track_names_everywhere():
+    names = set(all_cup_track_names())
+    for d in (extra_series_defs or {}).values():
+        names |= set((d.get("tracks") or {}))
+    return names
+
+
+def extra_series_schedule_applies_now(key):
+    """A schedule edit takes effect this season if the series hasn't raced
+    yet this season."""
+    history = _extra_state(key).get("results_history") or []
+    return not any(history)
+
+
+def apply_extra_series_definition_change(key):
+    """After its schedule/tracks/distances change: this season's races are
+    laid out again if none have run yet."""
+    if extra_series_schedule_applies_now(key):
+        _extra_state(key)["plans"].pop(current_year, None)
+        if current_race < len(schedule):
+            extra_series_plan(key)
+            fit_extra_series_results_history(key)
+        lower_series_entry_lists.pop(key, None)
+        return True
+    return False
+
+
+def create_extra_series(name, category, country=None, races_per_weekend=1):
+    """A new (empty) series of the player's: International (in a country,
+    or "Europe") or Development (U.S. drivers, at Cup weekends). Off until
+    turned on. Returns its key."""
+    count = sum(1 for d in extra_series_defs.values() if not d.get("builtin"))
+    if count >= MAX_CUSTOM_SERIES:
+        raise ValueError(f"A league can have at most {MAX_CUSTOM_SERIES} series of its own.")
+    n = 1
+    while f"custom{n}" in extra_series_defs or f"custom{n}" in BASE_SERIES_DEFAULT_NAMES:
+        n += 1
+    key = f"custom{n}"
+    extra_series_defs[key] = {
+        "key": key, "name": name, "category": category,
+        "country": country if category == "international" else "USA",
+        "builtin": False, "races_per_weekend": max(1, min(2, int(races_per_weekend or 1))),
+        "tracks": {}, "rounds": [], "weeks": [], "race_miles": EXTRA_SERIES_RACE_MILES,
+        "short_track_laps": EXTRA_SERIES_SHORT_TRACK_LAPS,
+        "full_time_range": list(EXTRA_SERIES_FULL_TIME_RANGE), "order": 100 + n, "created_year": current_year,
+    }
+    series_enabled[key] = False
+    _extra_state(key)
+    refresh_series_keys()
+    return key
+
+
+def delete_extra_series(key):
+    """Remove one of the player's series that has never raced (its drivers
+    go with it)."""
+    d = extra_series_defs.get(key)
+    if not d or d.get("builtin"):
+        raise ValueError("Only a series you made can be removed.")
+    if extra_series_has_raced(key):
+        raise ValueError("This series has raced, so it can't be removed (turn it off instead).")
+    prospects[:] = [p for p in prospects if p.get("series_only") != key]
+    extra_series_defs.pop(key, None)
+    extra_series_state.pop(key, None)
+    series_enabled.pop(key, None)
+    series_enabled_next.pop(key, None)
+    series_names.pop(key, None)
+    lower_series_entry_lists.pop(key, None)
+    refresh_series_keys()
+
+
+def rename_track_in_extra_series(old_name, new_name):
+    """A Cup track renamed in the Editor keeps its place on International
+    schedules that share it."""
+    for d in (extra_series_defs or {}).values():
+        tracks = d.get("tracks") or {}
+        if old_name in tracks and new_name not in tracks:
+            entry = tracks.pop(old_name)
+            entry["name"] = new_name
+            tracks[new_name] = entry
+            d["rounds"] = [new_name if t == old_name else t for t in d.get("rounds") or []]
+    for key in EXTRA_SERIES_KEYS:
+        for slot in (_extra_state(key)["plans"].get(current_year) or []):
+            if slot.get("track") == old_name:
+                slot["track"] = new_name
+
+refresh_series_keys()

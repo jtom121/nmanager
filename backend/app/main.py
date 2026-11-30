@@ -647,12 +647,12 @@ def lower_series_status(series: str):
 
 
 @app.post("/api/race-weekend/lower-series/{series}/run")
-def lower_series_run(series: str):
+def lower_series_run(series: str, slot: Optional[int] = None):
     global CURRENT_STATE
     require_active_game()
     with game_lock, guarded_state():
         state.load_state(CURRENT_STATE)
-        result, error = api.api_run_lower_series_race(series)
+        result, error = api.api_run_lower_series_race(series, slot)
         if error:
             raise HTTPException(status_code=400, detail=error)
         CURRENT_STATE = state.dump_state()
@@ -2381,6 +2381,25 @@ def update_series(req: SeriesUpdateRequest):
         if error:
             raise HTTPException(status_code=400, detail=error)
         CURRENT_STATE = state.dump_state()
+    return result
+
+
+class ExtraSeriesRequest(BaseModel):
+    key: Optional[str] = None
+    data: Optional[dict] = None
+
+
+@app.post("/api/commissioner/extra-series/{action}")
+def extra_series_action(action: str, req: ExtraSeriesRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_extra_series_action(action, req.key, req.data or {})
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        if action != "get":
+            CURRENT_STATE = state.dump_state()
     return result
 
 

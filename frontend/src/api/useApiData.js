@@ -48,6 +48,9 @@ const SERIES_DEFAULT_NAMES = {
   junior: 'Junior Series',
 };
 export const LOWER_SERIES_ORDER = ['national', 'truck', 'arca', 'ev', 'junior'];
+const DEFAULT_KEY_BY_LABEL = {
+  'National Series': 'national', 'Truck Series': 'truck', 'ARCA Series': 'arca', 'EV Series': 'ev', 'Junior Series': 'junior',
+};
 // Off until the player turns them on.
 const OFF_BY_DEFAULT = ['ev', 'junior'];
 let seriesCache = null;
@@ -88,15 +91,34 @@ export function useSeriesInfo() {
     return () => { seriesListeners.delete(setInfo); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const byKey = {};
-  (info?.series || []).forEach((row) => { byKey[row.key] = row; });
+  const byLabel = {};
+  (info?.series || []).forEach((row) => { byKey[row.key] = row; byLabel[row.label] = row.key; });
+  // Every lower series in the game's order (the International and
+  // Commissioner-made series come from the league).
+  const order = info?.series ? info.series.map((row) => row.key).filter((key) => key !== 'cup') : LOWER_SERIES_ORDER;
+  const isOn = (key) => (byKey[key] ? byKey[key].enabled : !OFF_BY_DEFAULT.includes(key));
+  const lower = order.filter(isOn);
+  const category = (key) => byKey[key]?.category || (key === 'cup' ? 'cup' : 'developmental');
   return {
     info,
     ready: !!info,
     // The player's name for a series ('cup', 'national', 'truck', 'arca', 'ev').
     name: (key) => byKey[key]?.name || SERIES_DEFAULT_NAMES[key] || key,
     // Whether it runs this season (the EV Series is off unless turned on).
-    enabled: (key) => (byKey[key] ? byKey[key].enabled : !OFF_BY_DEFAULT.includes(key)),
+    enabled: isOn,
     // Lower series running this season, in order.
-    lower: LOWER_SERIES_ORDER.filter((key) => (byKey[key] ? byKey[key].enabled : !OFF_BY_DEFAULT.includes(key))),
+    lower,
+    // ...the U.S. development series and the International Series among them.
+    development: lower.filter((key) => category(key) !== 'international'),
+    international: lower.filter((key) => category(key) === 'international'),
+    // Every lower series, running or not (their stats stay on drivers' pages).
+    allLower: order,
+    category,
+    row: (key) => byKey[key],
+    // The series whose results/stats are saved under this label.
+    keyForLabel: (label) => byLabel[label] || DEFAULT_KEY_BY_LABEL[label] || null,
+    // No stages: ARCA and the series without teams.
+    noStages: (key) => (byKey[key] ? !!byKey[key].no_stages : ['arca', 'ev', 'junior'].includes(key)),
+    ownCars: (key) => (byKey[key] ? !!byKey[key].own_cars : ['ev', 'junior'].includes(key)),
   };
 }

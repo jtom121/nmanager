@@ -534,11 +534,12 @@ function ROTYTab({ openDriver, openTeam }) {
 }
 
 function LowerSeriesStandingsTab({ series, seriesName, openDriver }) {
+  const noStages = useSeriesInfo().noStages(series);
   const { data, error, loading, refetch } = useApiData(() => api.lowerSeriesStandings(series), [series]);
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data?.rows?.length) return <EmptyState>No {seriesName} races have run yet this season.</EmptyState>;
-  return <LowerSeriesStandingsTable data={data} openDriver={openDriver} noStages={['arca', 'ev', 'junior'].includes(series)} />;
+  return <LowerSeriesStandingsTable data={data} openDriver={openDriver} noStages={noStages} />;
 }
 
 export default function StandingsPage() {
@@ -630,7 +631,7 @@ export function PastSeasonStandings({ year, onClose }) {
             ? <ROTYTable rows={data.roty} openDriver={openDriver} openTeam={openTeam} />
             : <EmptyState>No rookies in the field in {year}.</EmptyState>)}
           {lowerKey && (data[lowerKey]?.rows?.length
-            ? <LowerSeriesStandingsTable data={data[lowerKey]} openDriver={openDriver} past noStages={['arca', 'ev', 'junior'].includes(lowerKey)} />
+            ? <LowerSeriesStandingsTable data={data[lowerKey]} openDriver={openDriver} past noStages={series.noStages(lowerKey)} />
             : <EmptyState>No {series.name(lowerKey)} standings saved for {year}.</EmptyState>)}
         </>
       )}
