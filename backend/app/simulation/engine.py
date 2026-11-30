@@ -6299,7 +6299,7 @@ def other_series_full_timer_names():
     if is_series_enabled("junior"):
         names |= set(get_junior_series_regulars())
     for key in EXTRA_SERIES_KEYS:
-        if is_series_enabled(key):
+        if is_series_enabled(key) and extra_series_roster(key) not in ("senior", "iroc"):
             names |= set(get_extra_series_regulars(key))
     return names
 
@@ -6378,8 +6378,20 @@ def get_own_car_number(series, name):
             keep_chance = 0.35
     except (TypeError, ValueError):
         pass
+    cup_number, cup_colors = None, None
+    if extra_series_roster(series) == "senior" and not previous:
+        # The number they ran most in their Cup career, in its colors.
+        try:
+            cup_number, cup_colors = get_driver_career_number(name)
+        except Exception:
+            cup_number = None
+        if not has_car_number(cup_number):
+            cup_number = get_driver_number(name)
     if previous and str(previous["number"]) not in taken and rng.random() < keep_chance:
         number, colors = str(previous["number"]), previous.get("colors")
+    elif has_car_number(cup_number) and str(cup_number) not in taken:
+        # A retired Cup driver runs his old Cup number.
+        number, colors = str(cup_number), cup_colors or get_historical_number_colors(str(cup_number))
     else:
         number = pick_own_car_number(name, taken | ({str(previous["number"])} if previous else set()), rng) \
             or pick_own_car_number(name, taken, rng) or str(rng.randint(100, 199))
@@ -13333,6 +13345,7 @@ def get_all_known_driver_names():
         | {r.get("name") for r in retired_drivers_history}
         | set(driver_yearly_stats.keys())
         | set(career_stats.keys())
+        | {d.get("name") for d in (iroc_outsiders() if "iroc_outsiders" in globals() else [])}
     )
     for series_standings in (lower_series_standings_dict(k) for k in ALL_LOWER_SERIES_KEYS):
         for season in (series_standings or {}).values():
@@ -15976,6 +15989,9 @@ def get_real_driver_home(name):
 
 
 def _driver_home_records(name):
+    outsider = next((d for d in iroc_outsiders() if d.get("name") == name), None) if "iroc_outsiders" in globals() else None
+    if outsider:
+        return [outsider]
     return [r for r in (
         get_driver_data(name),
         next((p for p in prospects if p.get("name") == name), None),
@@ -33898,6 +33914,9 @@ def get_driver_bio_info(driver_name):
     driver = get_driver_data(driver_name)
     retired_record = next((retired for retired in retired_drivers_history if retired.get("name") == driver_name), None)
     prospect_record = None if (driver or retired_record) else next((p for p in prospects if p.get("name") == driver_name), None)
+    if not (driver or retired_record or prospect_record):
+        # An IROC invitee from another kind of racing.
+        prospect_record = next((d for d in iroc_outsiders() if d.get("name") == driver_name), None)
     raw_age = driver.get("age") if driver else retired_record.get("age") if retired_record else prospect_record.get("age") if prospect_record else None
     birth_year = driver.get("birth_year") if driver else retired_record.get("birth_year") if retired_record else None
     if birth_year is None and isinstance(raw_age, int):
@@ -35359,10 +35378,36 @@ _BUILTIN_EXTRA_SERIES_SPEC = {
                    "São Paulo", "Interlagos"],
     },
 }
-BUILTIN_EXTRA_SERIES_KEYS = tuple(_BUILTIN_EXTRA_SERIES_SPEC)
+# The built-in special series (U.S., raced on Cup weekends at the Cup
+# track, chosen by a rule each season rather than a fixed list of weeks):
+#   - W Series: women only; ~12 races spread across the season.
+#   - Senior Series: drivers retired within the last 6 seasons; every
+#     other short-track Cup weekend, 100 laps.
+#   - IROC: four races at random intermediate/superspeedway Cup weekends;
+#     ~16 invited drivers in identical cars (Cup top 10, other series'
+#     champions, stars from other kinds of racing).
+_BUILTIN_SPECIAL_SERIES_SPEC = {
+    "wseries": {"name": "W Series", "rule": "spread", "rule_races": 12, "roster": "women",
+                "race_miles": 150, "short_track_laps": 150, "full_time_range": [16, 20]},
+    "senior": {"name": "Senior Series", "rule": "short_every_other", "roster": "senior",
+               "race_miles": 100, "short_track_laps": 100, "full_time_range": [10, 15]},
+    "iroc": {"name": "IROC", "rule": "iroc", "roster": "iroc",
+             "race_miles": 100, "short_track_laps": 100, "full_time_range": [16, 16]},
+}
+BUILTIN_EXTRA_SERIES_KEYS = tuple(_BUILTIN_EXTRA_SERIES_SPEC) + tuple(_BUILTIN_SPECIAL_SERIES_SPEC)
 
 
 def builtin_extra_series_def(key):
+    if key in _BUILTIN_SPECIAL_SERIES_SPEC:
+        spec = _BUILTIN_SPECIAL_SERIES_SPEC[key]
+        return {
+            "key": key, "name": spec["name"], "category": "developmental", "country": "USA", "countries": ["USA"],
+            "builtin": True, "races_per_weekend": 1, "tracks": {}, "rounds": [], "weeks": [],
+            "rule": spec["rule"], "rule_races": spec.get("rule_races"), "roster": spec["roster"],
+            "race_miles": spec["race_miles"], "short_track_laps": spec["short_track_laps"],
+            "full_time_range": list(spec["full_time_range"]),
+            "order": 10 + list(_BUILTIN_SPECIAL_SERIES_SPEC).index(key),
+        }
     spec = _BUILTIN_EXTRA_SERIES_SPEC[key]
     tracks = {}
     for entry in spec["tracks"]:
@@ -35575,13 +35620,17 @@ def _name_extra_slots(slots, key=None):
         visits[slot["track"]] = visit + 1
         short = slot["type"] == "short_track"
         full = int((d.get("short_track_laps") if short else d.get("race_miles")) or 150)
-        distance = max(EXTRA_SERIES_MIN_DISTANCE, full - EXTRA_SERIES_REPEAT_VISIT_CUT * visit) if visit else full
+        intl = d.get("category") == "international"
+        distance = max(EXTRA_SERIES_MIN_DISTANCE, full - EXTRA_SERIES_REPEAT_VISIT_CUT * visit) if visit and intl else full
         if short:
             slot["laps"] = distance
         else:
             slot["laps"] = max(1, int(round(distance / max(0.1, float(slot["track_length"] or 1.0)))))
         custom = ((d.get("tracks") or {}).get(slot["track"]) or {}).get("race_name")
         slot["race_name"] = custom if (custom and not visit) else f"{slot['track']} {distance}"
+        if visit and not intl:
+            # (Races at the Cup track keep their distance: "Phoenix 100 II".)
+            slot["race_name"] += " " + "I" * (visit + 1) if visit < 3 else f" {visit + 1}"
     return slots
 
 
@@ -35598,12 +35647,47 @@ def build_extra_series_plan(key):
             for j, track_name in enumerate(group):
                 slots.append(_make_extra_slot(key, extra_track_info(key, track_name), week, j + 1, len(group)))
     else:
-        for week in sorted({int(w) for w in d.get("weeks") or [] if 0 <= int(w) < weeks_in_season}):
+        weeks = d.get("weeks") or []
+        if not weeks and d.get("rule"):
+            weeks = extra_series_rule_weeks(key)
+        for week in sorted({int(w) for w in weeks if 0 <= int(w) < weeks_in_season}):
             race = schedule[week]
             track = {"name": race.get("name", "Unknown"), "type": race.get("type") or "intermediate",
                      "track_length": float(race.get("track_length") or 1.0)}
             slots.append(_make_extra_slot(key, track, week, 1, 1))
     return _name_extra_slots(slots, key)
+
+
+def extra_series_rule_weeks(key, year=None):
+    """This season's Cup weeks for a built-in special series (see
+    _BUILTIN_SPECIAL_SERIES_SPEC)."""
+    year = current_year if year is None else year
+    d = extra_series_defs[key]
+    rule = d.get("rule")
+    if rule == "spread":
+        return spread_weeks(int(d.get("rule_races") or 12), len(schedule))
+    if rule == "short_every_other":
+        shorts = [i for i, r in enumerate(schedule) if r.get("type") == "short_track"]
+        return shorts[::2]
+    if rule == "iroc":
+        candidates = [i for i, r in enumerate(schedule) if r.get("type") in ("intermediate", "superspeedway")]
+        rng = random.Random(f"iroc-weeks:{league_start_year}:{year}")
+        if len(candidates) <= 4:
+            return candidates
+        # One from each quarter of the season, at four different tracks.
+        picks, used = [], set()
+        for q in range(4):
+            chunk = candidates[q * len(candidates) // 4:(q + 1) * len(candidates) // 4] or candidates
+            fresh = [i for i in chunk if schedule[i].get("name") not in used] or chunk
+            week = rng.choice(fresh)
+            picks.append(week)
+            used.add(schedule[week].get("name"))
+        return sorted(set(picks))
+    return []
+
+
+def extra_series_roster(key):
+    return (extra_series_defs.get(key) or {}).get("roster")
 
 
 def extra_series_plan(key, year=None):
@@ -35743,7 +35827,14 @@ def extra_series_weekend_label(key, week=None):
 # --- Drivers --------------------------------------------------------------------
 
 def get_extra_series_pool(key):
-    """{name: source} of everyone who races this series only."""
+    """{name: source} of everyone who races this series only (the Senior
+    Series: recently retired drivers; IROC: its stars from other kinds of
+    racing)."""
+    roster = extra_series_roster(key)
+    if roster == "senior":
+        return get_senior_series_eligible()
+    if roster == "iroc":
+        return {d["name"]: d for d in iroc_outsiders() if d.get("name")}
     pool = {}
     for p in prospects:
         if p.get("series_only") == key and p.get("name"):
@@ -35767,6 +35858,13 @@ def _pick_extra_full_timers(key, pool):
     the best of the rest."""
     target = extra_series_full_time_target(key)
     last = set((_extra_state(key)["full_time"].get(current_year - 1)) or [])
+    if extra_series_roster(key) == "senior":
+        # The biggest names first.
+        def fame(n):
+            stats = career_stats.get(n) or (pool[n] or {}).get("stats") or {}
+            return (stats.get("championships", 0) or 0) * 20 + (stats.get("wins", 0) or 0) + (stats.get("starts", 0) or 0) / 100
+        ranked = sorted(pool, key=lambda n: (n not in last, -fame(n), n))
+        return ranked[:target]
     ranked = sorted(pool, key=lambda n: (n not in last, -(pool[n] or {}).get("skill", 0), n))
     adults = [n for n in ranked if (pool[n] or {}).get("age", 99) >= EXTRA_SERIES_MIN_AGE]
     return adults[:target]
@@ -35774,17 +35872,28 @@ def _pick_extra_full_timers(key, pool):
 
 def get_extra_series_regulars(key):
     """{name: source} of this season's full-time drivers."""
+    if extra_series_roster(key) == "iroc":
+        return get_iroc_field()
     pool = get_extra_series_pool(key)
     chosen = _extra_state(key)["full_time"].get(current_year)
     if chosen is None:
         chosen = _pick_extra_full_timers(key, pool)
+    if extra_series_roster(key) == "senior":
+        return {n: pool[n] for n in chosen if n in pool}
     cup = get_cup_seat_holder_names()
     return {n: pool[n] for n in chosen if n in pool and n not in cup}
 
 
-def extra_series_country_pick(key, rng):
+def extra_series_countries(key):
+    """The countries a series' drivers come from ("Europe" means every
+    European country in the game)."""
     d = extra_series_defs.get(key) or {}
-    country = d.get("country") or "USA"
+    countries = [c for c in (d.get("countries") or []) if c]
+    return countries or [d.get("country") or "USA"]
+
+
+def extra_series_country_pick(key, rng):
+    country = rng.choice(extra_series_countries(key))
     if country == "Europe":
         return pick_weighted(rng, EUROPEAN_COUNTRY_WEIGHTS)
     return country
@@ -35792,8 +35901,12 @@ def extra_series_country_pick(key, rng):
 
 def generate_extra_series_driver(key, rng):
     """A new driver for this series: from its country, rated about like an
-    ARCA driver (a few better), any age from 18 to the mid-40s."""
+    ARCA driver (a few better), any age from 18 to the mid-40s. (W Series:
+    women, from anywhere -- mostly the U.S.)"""
+    women = extra_series_roster(key) == "women"
     country = extra_series_country_pick(key, rng)
+    if women and rng.random() < 0.35:
+        country = pick_weighted(rng, EV_FOREIGN_COUNTRY_WEIGHTS)
     roll = rng.random()
     if roll < 0.55:
         skill = rng.randint(46, 58)
@@ -35822,9 +35935,11 @@ def generate_extra_series_driver(key, rng):
         "manufacturer": rng.choice(makes),
         "team": "None",
         "contract_years": 1,
-        "gender": "female" if rng.randint(1, 1000) <= 30 else "male",
+        "gender": "female" if women or rng.randint(1, 1000) <= 30 else "male",
         "series_only": key,
     }
+    if women:
+        driver["skill"] = skill = min(74, skill + rng.randint(2, 8))
     if country == "USA":
         firsts = FEMALE_PROSPECT_FIRST_NAMES if driver["gender"] == "female" else PROSPECT_FIRST_NAMES
         taken = get_all_known_driver_names()
@@ -35852,6 +35967,12 @@ def ensure_extra_series_ready(key):
     extra_series_plan(key)
     fit_extra_series_results_history(key)
     st = _extra_state(key)
+    roster = extra_series_roster(key)
+    if roster == "iroc":
+        ensure_iroc_field()
+    elif roster == "senior" and current_year not in st["full_time"]:
+        ensure_senior_real_retirees()
+        st["full_time"][current_year] = _pick_extra_full_timers(key, get_extra_series_pool(key))
     if current_year not in st["full_time"]:
         rng = random.Random(f"extra-series:{key}:{league_start_year}:{current_year}")
         target = extra_series_full_time_target(key)
@@ -35936,14 +36057,33 @@ def build_extra_series_field(key):
     def can_race(name, source):
         return isinstance(source, dict) and source.get("age", 99) >= EXTRA_SERIES_MIN_AGE and _driver_free_to_race(name)
 
+    roster = extra_series_roster(key)
     regulars = {n: s for n, s in get_extra_series_regulars(key).items() if can_race(n, s)}
     part_timers = {}
     for name, source in sorted(get_extra_series_pool(key).items()):
+        if roster == "iroc":
+            break  # invitation only
         if name in regulars or not can_race(name, source) or name in get_cup_seat_holder_names():
             continue
-        if _extra_part_timer_can_start(key, name) and random.randint(1, 100) <= EXTRA_SERIES_PART_TIMER_ENTRY_CHANCE:
+        chance = SENIOR_PART_TIME_CHANCE if roster == "senior" else EXTRA_SERIES_PART_TIMER_ENTRY_CHANCE
+        if _extra_part_timer_can_start(key, name) and random.randint(1, 100) <= chance:
             part_timers[name] = source
-    guests = {n: s for n, s in extra_series_us_guests(key).items() if n not in regulars and n not in part_timers}
+    if roster == "women":
+        # Women from the other series race part-time (Cup drivers: guests).
+        guests = {}
+        cup = get_cup_seat_holder_names()
+        for name, source in w_series_outside_women().items():
+            if name in regulars or name in part_timers or not can_race(name, source):
+                continue
+            if name in cup:
+                if random.randint(1, 100) <= W_SERIES_CUP_GUEST_CHANCE:
+                    guests[name] = source
+            elif _extra_part_timer_can_start(key, name) and random.randint(1, 100) <= W_SERIES_OUTSIDE_PART_TIME_CHANCE:
+                part_timers[name] = source
+    elif roster in ("senior", "iroc"):
+        guests = {}
+    else:
+        guests = {n: s for n, s in extra_series_us_guests(key).items() if n not in regulars and n not in part_timers}
     entries = sorted(regulars.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
     entries += sorted(part_timers.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
     entries += list(guests.items())
@@ -35998,6 +36138,7 @@ def process_extra_series_drivers_offseason():
                    for y, rows in (lower_series_standings_dict(key) or {}).items()
                    if isinstance(y, int) and p.get("name") in (rows or {}) and is_lower_series_season_complete(y)):
                 record_offseason_event("prospect_retirement", f"{p.get('name')} has retired.", driver=p.get("name"))
+    age_iroc_outsiders(rng)
     for key in INTL_SERIES_KEYS:
         if not is_series_enabled(key):
             continue
@@ -36013,7 +36154,7 @@ def process_extra_series_drivers_offseason():
         record_offseason_event(
             "international_move",
             f"{best.get('name')} leaves the {get_series_name(key)} to race the {get_series_name(target)}.",
-            driver=best.get("name"),
+            driver=best.get("name"), series=key,
         )
 
 
@@ -36116,7 +36257,7 @@ def apply_extra_series_definition_change(key):
     return False
 
 
-def create_extra_series(name, category, country=None, races_per_weekend=1):
+def create_extra_series(name, category, country=None, races_per_weekend=1, countries=None):
     """A new (empty) series of the player's: International (in a country,
     or "Europe") or Development (U.S. drivers, at Cup weekends). Off until
     turned on. Returns its key."""
@@ -36129,7 +36270,8 @@ def create_extra_series(name, category, country=None, races_per_weekend=1):
     key = f"custom{n}"
     extra_series_defs[key] = {
         "key": key, "name": name, "category": category,
-        "country": country if category == "international" else "USA",
+        "country": (countries or [country])[0] if category == "international" else "USA",
+        "countries": list(countries or [country]) if category == "international" else ["USA"],
         "builtin": False, "races_per_weekend": max(1, min(2, int(races_per_weekend or 1))),
         "tracks": {}, "rounds": [], "weeks": [], "race_miles": EXTRA_SERIES_RACE_MILES,
         "short_track_laps": EXTRA_SERIES_SHORT_TRACK_LAPS,
@@ -36173,5 +36315,464 @@ def rename_track_in_extra_series(old_name, new_name):
         for slot in (_extra_state(key)["plans"].get(current_year) or []):
             if slot.get("track") == old_name:
                 slot["track"] = new_name
+
+
+# --- More nationalities (NMAlpha-0.2.3.9.7) -------------------------------------
+COUNTRY_REGIONS.update({
+    "India": {"Maharashtra": 14, "Tamil Nadu": 12, "Karnataka": 11, "Delhi": 10, "Kerala": 6, "Gujarat": 6,
+              "Telangana": 7, "West Bengal": 5, "Punjab": 5, "Uttar Pradesh": 6, "Rajasthan": 4, "Goa": 2},
+    "China": {"Shanghai": 14, "Beijing": 12, "Guangdong": 14, "Zhejiang": 8, "Jiangsu": 8, "Sichuan": 6,
+              "Hubei": 5, "Fujian": 5, "Shandong": 6, "Hong Kong": 6, "Macau": 3, "Chongqing": 4},
+    "Russia": {"Moscow": 22, "Saint Petersburg": 14, "Moscow Oblast": 8, "Tatarstan": 6, "Sverdlovsk": 5,
+               "Krasnodar": 6, "Novosibirsk": 4, "Samara": 4, "Nizhny Novgorod": 4, "Rostov": 4, "Perm": 3},
+    "South Korea": {"Seoul": 30, "Gyeonggi": 22, "Busan": 10, "Incheon": 8, "Daegu": 6, "Daejeon": 5,
+                    "Gwangju": 5, "Ulsan": 4, "Gangwon": 3, "Jeju": 2},
+    "Argentina": {"Buenos Aires": 30, "Córdoba": 14, "Santa Fe": 12, "Mendoza": 7, "Entre Ríos": 5, "Tucumán": 4,
+                  "Neuquén": 4, "Río Negro": 3, "Chubut": 3, "Salta": 3, "San Luis": 2},
+    "Poland": {"Masovia": 18, "Lesser Poland": 11, "Silesia": 13, "Greater Poland": 10, "Lower Silesia": 9,
+               "Łódź": 7, "Pomerania": 7, "Kuyavia-Pomerania": 5, "Lublin": 5, "Subcarpathia": 5, "West Pomerania": 4},
+    "South Africa": {"Gauteng": 30, "Western Cape": 22, "KwaZulu-Natal": 16, "Eastern Cape": 9, "Free State": 6,
+                     "Mpumalanga": 5, "North West": 4, "Limpopo": 4, "Northern Cape": 2},
+    "Sweden": {"Stockholm": 24, "Västra Götaland": 18, "Skåne": 14, "Östergötland": 5, "Uppsala": 4, "Jönköping": 4,
+               "Halland": 4, "Örebro": 3, "Dalarna": 3, "Värmland": 3, "Norrbotten": 2},
+    "Greece": {"Attica": 38, "Central Macedonia": 18, "Crete": 8, "Thessaly": 7, "Western Greece": 6,
+               "Peloponnese": 5, "Epirus": 4, "Central Greece": 4, "Eastern Macedonia and Thrace": 4},
+    "Austria": {"Vienna": 22, "Lower Austria": 16, "Upper Austria": 15, "Styria": 14, "Tyrol": 9, "Carinthia": 6,
+                "Salzburg": 7, "Vorarlberg": 4, "Burgenland": 3},
+    "Finland": {"Uusimaa": 32, "Pirkanmaa": 10, "Southwest Finland": 9, "North Ostrobothnia": 7, "Central Finland": 5,
+                "North Savo": 4, "Päijät-Häme": 4, "Satakunta": 4, "Lapland": 3, "Ostrobothnia": 3},
+    "Puerto Rico": {"San Juan": 24, "Bayamón": 12, "Carolina": 10, "Ponce": 10, "Caguas": 8, "Guaynabo": 7,
+                    "Mayagüez": 6, "Arecibo": 5, "Trujillo Alto": 4, "Toa Baja": 4, "Humacao": 3},
+})
+NATIONALITY_NAMES.update({
+    "India": (
+        ["Arjun", "Rohan", "Aditya", "Vikram", "Rahul", "Karan", "Siddharth", "Aarav", "Vivaan", "Ishaan", "Kabir",
+         "Aryan", "Nikhil", "Pranav", "Rajesh", "Sanjay", "Amit", "Varun", "Kunal", "Harsh", "Akshay", "Dev",
+         "Jehan", "Kush", "Naren", "Narain", "Karthik", "Ashwin", "Manav", "Shreyas", "Yash", "Tanay", "Arnav",
+         "Rishi", "Gaurav", "Abhishek", "Vihaan", "Aniket", "Raghav", "Sahil"],
+        ["Priya", "Ananya", "Aditi", "Diya", "Isha", "Kavya", "Meera", "Neha", "Pooja", "Riya", "Saanvi", "Sneha",
+         "Tara", "Aisha", "Anjali", "Divya", "Lakshmi", "Nandini", "Shruti", "Zara"],
+        ["Sharma", "Verma", "Patel", "Gupta", "Singh", "Kumar", "Reddy", "Iyer", "Nair", "Menon", "Rao", "Shah",
+         "Mehta", "Joshi", "Desai", "Kapoor", "Malhotra", "Chopra", "Bhatia", "Banerjee", "Chatterjee", "Mukherjee",
+         "Das", "Bose", "Pillai", "Krishnan", "Subramanian", "Agarwal", "Jain", "Saxena", "Mishra", "Pandey",
+         "Tiwari", "Chauhan", "Thakur", "Sinha", "Kulkarni", "Deshpande", "Naidu", "Shetty", "Hegde", "Kamath",
+         "Bhat", "Gill", "Sandhu", "Dhillon", "Grewal", "Sethi", "Arora", "Khanna", "Ahuja", "Chandhok",
+         "Karthikeyan", "Raman", "Venkatesh", "Ganguly", "Dutta", "Ghosh", "Sen", "Varma"],
+    ),
+    "China": (
+        ["Wei", "Hao", "Jun", "Lei", "Yang", "Jie", "Tao", "Peng", "Bo", "Chen", "Hui", "Ming", "Qiang", "Gang",
+         "Long", "Feng", "Kai", "Yu", "Zhen", "Rui", "Haoran", "Yuxuan", "Zihao", "Junjie", "Guanyu", "Zhiwei",
+         "Jiahao", "Tianyu", "Yifan", "Haoyu", "Mingyu", "Ruixuan", "Bowen", "Xiang", "Lin", "Shuai", "Cheng",
+         "Yong", "Jian", "Dong"],
+        ["Li", "Mei", "Xin", "Yan", "Ying", "Jing", "Lan", "Hua", "Fang", "Na", "Xiaomei", "Yuxi", "Zihan", "Yutong",
+         "Shiyu", "Ruoxi", "Xinyi", "Jiayi", "Yiting", "Siqi"],
+        ["Wang", "Li", "Zhang", "Liu", "Chen", "Yang", "Huang", "Zhao", "Wu", "Zhou", "Xu", "Sun", "Ma", "Zhu",
+         "Hu", "Guo", "He", "Lin", "Luo", "Gao", "Zheng", "Liang", "Xie", "Song", "Tang", "Han", "Feng", "Deng",
+         "Cao", "Peng", "Zeng", "Xiao", "Tian", "Dong", "Pan", "Yuan", "Cai", "Jiang", "Yu", "Du", "Ye", "Cheng",
+         "Wei", "Su", "Lu", "Ding", "Ren", "Shen", "Yao", "Jin", "Fu", "Zhong", "Cui", "Tan", "Liao", "Fan", "Wen",
+         "Shi", "Qin", "Kong"],
+    ),
+    "Russia": (
+        ["Alexander", "Dmitry", "Sergey", "Andrey", "Alexey", "Maxim", "Ivan", "Mikhail", "Nikita", "Artem",
+         "Daniil", "Kirill", "Egor", "Ilya", "Roman", "Pavel", "Vladimir", "Nikolai", "Denis", "Anton", "Yuri",
+         "Oleg", "Konstantin", "Vitaly", "Timur", "Ruslan", "Stanislav", "Vadim", "Matvey", "Arseny", "Gleb",
+         "Bogdan", "Fyodor", "Grigory", "Leonid", "Viktor"],
+        ["Anastasia", "Maria", "Daria", "Anna", "Elena", "Olga", "Natalia", "Ekaterina", "Sofia", "Polina",
+         "Alina", "Ksenia", "Victoria", "Irina", "Yulia", "Svetlana", "Tatiana", "Valeria", "Veronika", "Alisa"],
+        ["Ivanov", "Smirnov", "Kuznetsov", "Popov", "Vasiliev", "Petrov", "Sokolov", "Mikhailov", "Novikov",
+         "Fedorov", "Morozov", "Volkov", "Alekseev", "Lebedev", "Semenov", "Egorov", "Pavlov", "Kozlov",
+         "Stepanov", "Nikolaev", "Orlov", "Andreev", "Makarov", "Nikitin", "Zakharov", "Zaitsev", "Solovyov",
+         "Borisov", "Yakovlev", "Grigoriev", "Romanov", "Vorobyov", "Sergeev", "Frolov", "Belov", "Gusev",
+         "Titov", "Kiselev", "Tarasov", "Medvedev", "Sorokin", "Kovalev", "Ilyin", "Gerasimov", "Markov",
+         "Komarov", "Polyakov", "Kozlovsky", "Shcherbakov", "Bogdanov", "Vinogradov", "Davydov", "Karpov",
+         "Chernov", "Gromov", "Belyakov"],
+        None,  # women: the -a forms (below)
+    ),
+    "South Korea": (
+        ["Min-jun", "Seo-jun", "Do-yun", "Ha-joon", "Ji-ho", "Joon-young", "Hyun-woo", "Ji-hoon", "Sung-min",
+         "Dong-hyun", "Jae-won", "Tae-yang", "Woo-jin", "Seung-hyun", "Jin-woo", "Young-ho", "Sang-woo",
+         "Kyung-soo", "Jung-ho", "Yoon-seok", "Hyun-jun", "Si-woo", "Eun-woo", "Gun-woo", "Jae-hyun", "Min-ho",
+         "Tae-hoon", "Jun-seo", "Ye-jun", "Kang-min"],
+        ["Seo-yeon", "Ji-woo", "Ha-eun", "Min-seo", "Seo-yun", "Ji-min", "Soo-ah", "Yu-na", "Da-eun", "Eun-ji",
+         "Hye-jin", "So-yeon", "Ye-eun", "Chae-won", "Ji-yeon", "Na-yeon", "Hae-won", "Su-bin"],
+        ["Kim", "Lee", "Park", "Choi", "Jung", "Kang", "Cho", "Yoon", "Jang", "Lim", "Han", "Oh", "Seo", "Shin",
+         "Kwon", "Hwang", "Ahn", "Song", "Jeon", "Hong", "Yoo", "Ko", "Moon", "Yang", "Son", "Bae", "Baek", "Heo",
+         "Nam", "Noh", "Ha", "Kwak", "Sung", "Cha", "Joo", "Woo", "Min", "Ryu", "Na", "Jin"],
+    ),
+    "Argentina": (
+        ["Santiago", "Mateo", "Juan", "Facundo", "Nicolás", "Tomás", "Agustín", "Lucas", "Matías", "Franco",
+         "Joaquín", "Ignacio", "Martín", "Gonzalo", "Federico", "Lautaro", "Bautista", "Thiago", "Benjamín",
+         "Valentino", "Julián", "Emiliano", "Leandro", "Mariano", "Esteban", "Germán", "Ezequiel", "Diego", "Pablo",
+         "Sebastián", "Gastón", "Maximiliano", "Rodrigo", "Ramiro", "Hernán", "Guillermo", "Agustín", "Néstor"],
+        ["Sofía", "Valentina", "Martina", "Catalina", "Camila", "Lucía", "Julieta", "Agustina", "Florencia",
+         "Micaela", "Milagros", "Abril", "Paula", "Carolina", "Victoria", "Delfina", "Josefina", "Rocío"],
+        ["González", "Rodríguez", "Gómez", "Fernández", "López", "Díaz", "Martínez", "Pérez", "García", "Sánchez",
+         "Romero", "Sosa", "Álvarez", "Torres", "Ruiz", "Ramírez", "Flores", "Acosta", "Benítez", "Medina",
+         "Suárez", "Herrera", "Aguirre", "Pereyra", "Gutiérrez", "Giménez", "Molina", "Silva", "Castro", "Rojas",
+         "Ortiz", "Núñez", "Luna", "Juárez", "Cabrera", "Ríos", "Ferreyra", "Godoy", "Morales", "Domínguez",
+         "Moreno", "Peralta", "Vega", "Carrizo", "Quiroga", "Ponce", "Vera", "Ledesma", "Rossi", "Bianchi",
+         "Ferrari", "Russo", "Romano", "Costa", "Colombo", "Paz", "Ojeda", "Figueroa", "Correa", "Barrios"],
+    ),
+    "Poland": (
+        ["Jakub", "Kacper", "Szymon", "Filip", "Jan", "Antoni", "Mateusz", "Bartosz", "Michał", "Piotr", "Paweł",
+         "Tomasz", "Krzysztof", "Łukasz", "Marcin", "Adam", "Wojciech", "Dawid", "Kamil", "Maciej", "Damian",
+         "Grzegorz", "Robert", "Rafał", "Sebastian", "Przemysław", "Adrian", "Igor", "Oskar", "Hubert",
+         "Mikołaj", "Wiktor", "Aleksander", "Kuba", "Dominik", "Patryk"],
+        ["Zuzanna", "Julia", "Maja", "Zofia", "Hanna", "Lena", "Alicja", "Maria", "Amelia", "Oliwia", "Natalia",
+         "Aleksandra", "Wiktoria", "Martyna", "Karolina", "Magdalena", "Agnieszka", "Katarzyna", "Joanna",
+         "Weronika"],
+        ["Nowak", "Kowalski", "Wiśniewski", "Wójcik", "Kowalczyk", "Kamiński", "Lewandowski", "Zieliński",
+         "Szymański", "Woźniak", "Dąbrowski", "Kozłowski", "Jankowski", "Mazur", "Wojciechowski", "Kwiatkowski",
+         "Krawczyk", "Kaczmarek", "Piotrowski", "Grabowski", "Zając", "Pawłowski", "Michalski", "Król",
+         "Wieczorek", "Jabłoński", "Wróbel", "Nowakowski", "Majewski", "Olszewski", "Stępień", "Malinowski",
+         "Jaworski", "Adamczyk", "Dudek", "Nowicki", "Pawlak", "Górski", "Witkowski", "Walczak", "Sikora",
+         "Baran", "Rutkowski", "Michalak", "Szewczyk", "Ostrowski", "Tomaszewski", "Pietrzak", "Duda",
+         "Zalewski", "Wróblewski", "Jasiński", "Marciniak", "Bąk", "Zawadzki", "Sadowski", "Chmielewski"],
+        None,
+    ),
+    "South Africa": (
+        ["Johan", "Pieter", "Jacques", "Hendrik", "Willem", "Ruan", "Dewald", "Francois", "Gerhard", "Christiaan",
+         "Liam", "Ethan", "Jayden", "Michael", "Daniel", "Matthew", "Ryan", "Dylan", "Connor", "Keegan", "Sipho",
+         "Thabo", "Lwazi", "Bongani", "Kagiso", "Tshepo", "Mandla", "Lebo", "Sizwe", "Ayanda", "Kyle", "Brandon",
+         "Wade", "Morné", "Riaan", "Jandré", "Zane", "Tristan"],
+        ["Anri", "Lize", "Marike", "Chané", "Elmarie", "Nicole", "Kayla", "Megan", "Jessica", "Chloe", "Thandi",
+         "Lerato", "Nomvula", "Zanele", "Naledi", "Ayanda", "Lindiwe", "Mia"],
+        ["van der Merwe", "Botha", "Pretorius", "du Plessis", "Nel", "van Wyk", "Joubert", "Venter", "Coetzee",
+         "Smit", "Fourie", "Kruger", "Steyn", "Swanepoel", "Jacobs", "Visser", "Le Roux", "Marais", "Viljoen",
+         "Erasmus", "du Toit", "Vermaak", "Louw", "Engelbrecht", "Malan", "Nkosi", "Dlamini", "Ndlovu",
+         "Khumalo", "Mokoena", "Mahlangu", "Mthembu", "Zulu", "Sithole", "Ngcobo", "Molefe", "Mabaso", "Naidoo",
+         "Govender", "Pillay", "Moodley", "Smith", "Williams", "Jones", "Taylor", "Brown", "Wilson", "Johnson",
+         "Fraser", "Stewart", "Murray", "Robertson", "Scheckter", "Theron", "Basson", "Bezuidenhout", "Cronje"],
+    ),
+    "Sweden": (
+        ["Erik", "Lars", "Karl", "Anders", "Johan", "Per", "Nils", "Mikael", "Jonas", "Oscar", "William", "Lucas",
+         "Hugo", "Elias", "Alexander", "Liam", "Axel", "Viktor", "Filip", "Emil", "Gustav", "Linus", "Felix",
+         "Oliver", "Isak", "Albin", "Ludvig", "Anton", "Viggo", "Sixten", "Mattias", "Fredrik", "Henrik", "Joakim",
+         "Rickard", "Björn", "Stefan", "Magnus"],
+        ["Alice", "Maja", "Elsa", "Ella", "Wilma", "Ebba", "Astrid", "Saga", "Freja", "Agnes", "Alva", "Linnea",
+         "Klara", "Julia", "Ida", "Emma", "Sara", "Matilda", "Elin", "Hanna"],
+        ["Andersson", "Johansson", "Karlsson", "Nilsson", "Eriksson", "Larsson", "Olsson", "Persson", "Svensson",
+         "Gustafsson", "Pettersson", "Jonsson", "Jansson", "Hansson", "Bengtsson", "Jönsson", "Lindberg",
+         "Jakobsson", "Magnusson", "Lindström", "Olofsson", "Lindqvist", "Lindgren", "Berg", "Axelsson",
+         "Bergström", "Lundberg", "Lind", "Lundgren", "Lundqvist", "Mattsson", "Berglund", "Fredriksson",
+         "Sandberg", "Henriksson", "Forsberg", "Sjöberg", "Wallin", "Engström", "Eklund", "Danielsson", "Lundin",
+         "Håkansson", "Björk", "Bergman", "Gunnarsson", "Holm", "Wikström", "Samuelsson", "Isaksson",
+         "Fransson", "Bergqvist", "Nyström", "Holmberg", "Arvidsson", "Löfgren", "Söderberg", "Nyberg"],
+    ),
+    "Greece": (
+        ["Georgios", "Ioannis", "Konstantinos", "Dimitrios", "Nikolaos", "Panagiotis", "Vasileios", "Christos",
+         "Athanasios", "Michail", "Evangelos", "Spyridon", "Antonios", "Emmanouil", "Stavros", "Alexandros",
+         "Petros", "Theodoros", "Stefanos", "Andreas", "Kyriakos", "Angelos", "Thanos", "Giannis", "Nikos",
+         "Kostas", "Dimitris", "Lefteris", "Manolis", "Stelios", "Takis", "Yannis"],
+        ["Maria", "Eleni", "Aikaterini", "Vasiliki", "Sofia", "Georgia", "Dimitra", "Anastasia", "Konstantina",
+         "Christina", "Ioanna", "Paraskevi", "Despoina", "Athina", "Eirini", "Angeliki", "Theodora", "Zoi"],
+        ["Papadopoulos", "Papadakis", "Pappas", "Georgiou", "Nikolaidis", "Oikonomou", "Papageorgiou",
+         "Vlachos", "Karagiannis", "Dimitriou", "Konstantinidis", "Antoniou", "Christodoulou", "Ioannou",
+         "Makris", "Alexiou", "Athanasiou", "Vasileiou", "Michailidis", "Theodorou", "Karalis", "Kyriakou",
+         "Angelopoulos", "Stavropoulos", "Panagiotopoulos", "Petropoulos", "Kontos", "Lambrou", "Mavros",
+         "Galanis", "Sotiriou", "Raptis", "Spanos", "Zervas", "Tsakalos", "Economou", "Katsaros", "Drakos",
+         "Kostopoulos", "Manolas", "Psaltis", "Samaras", "Triantafyllou", "Vrettos", "Xenakis", "Zografos"],
+        ["Papadopoulou", "Papadaki", "Pappa", "Georgiou", "Nikolaidou", "Oikonomou", "Papageorgiou", "Vlachou",
+         "Karagianni", "Dimitriou", "Konstantinidou", "Antoniou", "Christodoulou", "Ioannou", "Makri",
+         "Alexiou", "Athanasiou", "Vasileiou", "Michailidou", "Theodorou", "Kyriakou", "Angelopoulou",
+         "Stavropoulou", "Petropoulou", "Lambrou", "Mavrou", "Galani", "Sotiriou", "Spanou", "Zerva"],
+    ),
+    "Austria": (
+        ["Lukas", "Tobias", "David", "Florian", "Maximilian", "Elias", "Jakob", "Felix", "Paul", "Leon", "Simon",
+         "Julian", "Fabian", "Sebastian", "Stefan", "Thomas", "Michael", "Christoph", "Andreas", "Markus",
+         "Dominik", "Philipp", "Matthias", "Manuel", "Patrick", "Daniel", "Alexander", "Clemens", "Moritz",
+         "Valentin", "Lorenz", "Ferdinand", "Johannes", "Niklas", "Raphael"],
+        ["Anna", "Hannah", "Lena", "Sophie", "Marie", "Emma", "Laura", "Leonie", "Sarah", "Julia", "Katharina",
+         "Magdalena", "Valentina", "Johanna", "Theresa", "Elena", "Lisa", "Viktoria"],
+        ["Gruber", "Huber", "Bauer", "Wagner", "Müller", "Pichler", "Steiner", "Moser", "Mayer", "Hofer",
+         "Leitner", "Berger", "Fuchs", "Eder", "Fischer", "Schmid", "Winkler", "Weber", "Schwarz", "Maier",
+         "Schneider", "Reiter", "Mayr", "Schmidt", "Wimmer", "Egger", "Brunner", "Lang", "Baumgartner",
+         "Auer", "Binder", "Lechner", "Wolf", "Wallner", "Aigner", "Ebner", "Koller", "Lehner", "Haas",
+         "Schuster", "Holzer", "Strasser", "Hager", "Stadler", "Kogler", "Riegler", "Pirker", "Kofler",
+         "Hackl", "Unterberger", "Danner", "Zauner", "Grabner", "Hinterberger"],
+    ),
+    "Finland": (
+        ["Juhani", "Mikko", "Antti", "Jukka", "Matti", "Timo", "Kimi", "Valtteri", "Heikki", "Jari", "Ville",
+         "Teemu", "Janne", "Sami", "Toni", "Lauri", "Eetu", "Onni", "Eino", "Väinö", "Leo", "Elias", "Oliver",
+         "Aleksi", "Joonas", "Niko", "Juho", "Olli", "Tuomas", "Pekka", "Kalle", "Aaro", "Veeti", "Otto", "Emil",
+         "Tapio", "Esa", "Kari"],
+        ["Aino", "Eevi", "Helmi", "Venla", "Sofia", "Olivia", "Ellen", "Emma", "Lilja", "Isla", "Aada", "Siiri",
+         "Kerttu", "Iida", "Laura", "Anni", "Noora", "Emilia", "Veera", "Saara"],
+        ["Korhonen", "Virtanen", "Mäkinen", "Nieminen", "Mäkelä", "Hämäläinen", "Laine", "Heikkinen",
+         "Koskinen", "Järvinen", "Lehtonen", "Lehtinen", "Saarinen", "Salminen", "Heinonen", "Niemi",
+         "Heikkilä", "Kinnunen", "Salonen", "Turunen", "Salo", "Laitinen", "Tuominen", "Rantanen", "Karjalainen",
+         "Jokinen", "Mattila", "Savolainen", "Lahtinen", "Ahonen", "Leinonen", "Hiltunen", "Hirvonen",
+         "Kallio", "Lindholm", "Peltonen", "Seppälä", "Manninen", "Laaksonen", "Vainio", "Lindroos",
+         "Suominen", "Pitkänen", "Rissanen", "Kokkonen", "Aaltonen", "Toivonen", "Väisänen", "Halonen",
+         "Kiiskinen", "Rautiainen", "Ojala", "Huttunen"],
+    ),
+    "Puerto Rico": (
+        ["José", "Luis", "Carlos", "Juan", "Ángel", "Jorge", "Miguel", "Javier", "Héctor", "Edwin", "Jean",
+         "Xavier", "Christian", "Joel", "Gabriel", "Sebastián", "Adrián", "Jayden", "Yadier", "Iván", "Ricardo",
+         "Félix", "Omar", "Rubén", "Wilfredo", "Raúl", "Kelvin", "Josué", "Emmanuel", "Elías", "Andrés",
+         "Alexis", "Néstor", "Ramón"],
+        ["Valeria", "Camila", "Isabella", "Natalia", "Gabriela", "Sofía", "Andrea", "Nicole", "Paola", "Kiara",
+         "Alondra", "Yaritza", "Coral", "Mariana", "Glorimar", "Zuleika", "Mía", "Victoria"],
+        ["Rodríguez", "Rivera", "González", "Hernández", "López", "Martínez", "Pérez", "Díaz", "Torres",
+         "Ramos", "Colón", "Vázquez", "Ortiz", "Sánchez", "Cruz", "Santiago", "Rosario", "Morales", "Reyes",
+         "Ortega", "Medina", "Figueroa", "Rosa", "Rivas", "Meléndez", "Negrón", "Ayala", "Burgos", "Cintrón",
+         "Feliciano", "Maldonado", "Marrero", "Matos", "Nieves", "Pagán", "Quiñones", "Rentas", "Robles",
+         "Serrano", "Soto", "Velázquez", "Acevedo", "Báez", "Cardona", "Cotto", "Del Valle", "Irizarry",
+         "Lugo", "Mercado", "Olivo", "Padilla", "Quiles", "Toro", "Vega"],
+    ),
+})
+
+
+def _russian_female(surname):
+    if surname.endswith(("ov", "ev", "in", "yov", "ev")):
+        return surname + "a"
+    if surname.endswith("sky"):
+        return surname[:-3] + "skaya"
+    return surname
+
+
+def _polish_female(surname):
+    if surname.endswith("ski"):
+        return surname[:-1] + "a"
+    if surname.endswith("cki") or surname.endswith("dzki"):
+        return surname[:-1] + "a"
+    return surname
+
+
+for _country, _fn in (("Russia", _russian_female), ("Poland", _polish_female)):
+    _m, _f, _l, _ = NATIONALITY_NAMES[_country]
+    NATIONALITY_NAMES[_country] = (_m, _f, _l, [_fn(x) for x in _l])
+
+FOREIGN_PROSPECT_COUNTRY_WEIGHTS.update({
+    "Puerto Rico": 3, "Argentina": 3, "South Africa": 2, "Sweden": 2, "Austria": 2, "Poland": 2, "Finland": 1.5,
+    "Russia": 1.5, "India": 1, "China": 1, "South Korea": 1, "Greece": 1,
+})
+EV_FOREIGN_COUNTRY_WEIGHTS.update({
+    "Sweden": 4, "Austria": 4, "Finland": 4, "Argentina": 4, "China": 3, "India": 2, "South Korea": 2,
+    "Poland": 3, "South Africa": 2, "Russia": 2, "Greece": 1, "Puerto Rico": 2,
+})
+EUROPEAN_COUNTRY_WEIGHTS.update({"Russia": 1.0, "Sweden": 1.2, "Greece": 0.6, "Austria": 1.2, "Finland": 1.0})
+FOREIGN_COUNTRIES[:] = list(FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
+
+
+# --- W Series, Senior Series, IROC (NMAlpha-0.2.3.9.9) ---------------------------
+W_SERIES_OUTSIDE_PART_TIME_CHANCE = 30   # % a woman from another series enters a W race
+W_SERIES_CUP_GUEST_CHANCE = 12           # % a woman with a Cup ride makes a guest start
+SENIOR_SERIES_YEARS = 6                  # retired within this many seasons
+SENIOR_PART_TIME_CHANCE = 30
+SENIOR_SERIES_MAX_AGE = 70
+IROC_FIELD_SIZE = 16
+IROC_CUP_DRIVERS = 6                     # the Cup champion + 5 more of the top 10
+IROC_CHAMPIONS = 4                       # other series' champions
+IROC_DISCIPLINES = {"Formula 1": 3, "IndyCar": 3, "WEC": 2, "IMSA": 1, "WRC": 1.5, "MotoGP": 1,
+                    "Supercars": 1.5, "Formula E": 1, "DTM": 1}
+_senior_cache = {"key": None, "pool": {}}
+
+
+# Real Cup drivers who retired in the few seasons before the league began,
+# so the Senior Series has a field from its first season:
+# (name, retired, born, number, wins, starts, titles, skill, home state).
+SENIOR_SERIES_REAL_RETIREES = [
+    ("Kevin Harvick", 2023, 1975, "4", 60, 826, 1, 82, "California"),
+    ("Martin Truex Jr.", 2024, 1980, "19", 34, 700, 1, 84, "New Jersey"),
+    ("Kurt Busch", 2022, 1978, "45", 34, 776, 1, 80, "Nevada"),
+    ("Ryan Newman", 2021, 1977, "6", 18, 725, 0, 76, "Indiana"),
+    ("Aric Almirola", 2023, 1984, "10", 3, 470, 0, 74, "Florida"),
+    ("David Ragan", 2021, 1985, "38", 2, 547, 0, 70, "Georgia"),
+    ("Matt DiBenedetto", 2022, 1991, "21", 0, 260, 0, 71, "California"),
+    ("Landon Cassill", 2021, 1989, "89", 0, 370, 0, 66, "Iowa"),
+    ("BJ McLeod", 2024, 1983, "78", 0, 130, 0, 62, "Florida"),
+]
+
+
+def ensure_senior_real_retirees():
+    """Add the real recent retirees to the league's retired drivers (once;
+    anyone the league already knows is left alone)."""
+    known = {d.get("name") for d in drivers} | {p.get("name") for p in prospects} \
+        | {r.get("name") for r in retired_drivers_history}
+    for name, retired, born, number, wins, starts, titles, skill, state_name in SENIOR_SERIES_REAL_RETIREES:
+        if name in known or retired >= league_start_year:
+            continue
+        retired_drivers_history.append({
+            "name": name, "reason": "Retired", "retired_year": retired, "birth_year": born,
+            "age": retired - born, "last_number": number, "home": f"{state_name}, USA", "gender": "male",
+            "skill": skill, "consistency": 80, "aggression": 75, "intermediate": skill, "short_track": skill,
+            "superspeedway": skill - 2, "road_course": skill - 4, "manufacturer": "Chevrolet",
+            "stats": {"starts": starts, "wins": wins, "championships": titles},
+            "senior_seed": True,
+        })
+
+
+def get_senior_series_eligible():
+    """{name: source} of Cup drivers who retired within the last
+    SENIOR_SERIES_YEARS seasons (ratings slipped a little for each year
+    away)."""
+    key = (current_year, len(retired_drivers_history))
+    if _senior_cache["key"] == key:
+        return _senior_cache["pool"]
+    active = {d.get("name") for d in drivers} | {p.get("name") for p in prospects}
+    pool = {}
+    for record in retired_drivers_history or []:
+        name = record.get("name")
+        try:
+            retired = int(record.get("retired_year"))
+        except (TypeError, ValueError):
+            continue
+        years = current_year - retired
+        if not name or name in active or not (1 <= years <= SENIOR_SERIES_YEARS):
+            continue
+        stats = career_stats.get(name) or record.get("stats") or {}
+        if not stats.get("starts"):
+            continue  # Cup drivers only
+        if isinstance(record.get("birth_year"), int):
+            age = current_year - record["birth_year"]
+        else:
+            age = int(record.get("age") or 40) + years
+        if age > SENIOR_SERIES_MAX_AGE:
+            continue
+        base = record.get("skill") or 72
+        slip = 2 + 1.5 * years
+        source = {
+            "name": name, "age": age, "skill": max(45, round(base - slip)),
+            "consistency": record.get("consistency", 70), "aggression": record.get("aggression", 70),
+            "manufacturer": record.get("manufacturer") or "Chevrolet", "gender": record.get("gender", "male"),
+            "home": record.get("home"), "retired": True, "stats": stats,
+        }
+        for track in ("intermediate", "short_track", "superspeedway", "road_course"):
+            source[track] = max(45, round((record.get(track) or base) - slip))
+        pool[name] = source
+    _senior_cache.update(key=key, pool=pool)
+    return pool
+
+
+def w_series_outside_women():
+    """{name: source}: women racing other series (or with a Cup ride)."""
+    out = {}
+    for source in list(prospects) + list(drivers):
+        if not isinstance(source, dict) or source.get("gender") != "female" or source.get("series_only"):
+            continue
+        name = source.get("name")
+        if name and not source.get("is_player") and source.get("age", 0) >= 18:
+            out[name] = source
+    return out
+
+
+def iroc_outsiders():
+    """IROC's invited stars from other kinds of racing (kept with IROC, not
+    with the NASCAR prospects)."""
+    if "iroc" not in (extra_series_defs or {}):
+        return []
+    return _extra_state("iroc").setdefault("outsiders", [])
+
+
+def generate_iroc_outsider(rng, discipline=None):
+    discipline = discipline or pick_weighted(rng, IROC_DISCIPLINES)
+    if discipline in ("IndyCar", "IMSA") and rng.random() < 0.55:
+        country = "USA"
+    elif discipline == "Supercars":
+        country = "Australia" if rng.random() < 0.7 else "New Zealand"
+    elif discipline == "MotoGP":
+        country = pick_weighted(rng, {"Italy": 4, "Spain": 4, "France": 2, "Australia": 1, "Japan": 1, "England": 1})
+    else:
+        country = pick_weighted(rng, EV_FOREIGN_COUNTRY_WEIGHTS)
+    skill = rng.randint(74, 88)
+    road = {"Formula 1": (12, 30), "WEC": (10, 26), "IMSA": (8, 24), "DTM": (8, 24), "Formula E": (8, 22),
+            "Supercars": (8, 24), "IndyCar": (5, 20), "WRC": (0, 15), "MotoGP": (-5, 10)}[discipline]
+    oval = {"IndyCar": (-2, 6), "WRC": (-18, -6), "MotoGP": (-18, -6)}.get(discipline, (-10, 2))
+    driver = {
+        "name": "", "age": rng.randint(21, 38), "skill": skill,
+        "consistency": rng.randint(65, 92), "aggression": rng.randint(60, 92),
+        "intermediate": max(45, min(120, skill + rng.randint(*oval))),
+        "superspeedway": max(45, min(120, skill + rng.randint(*oval))),
+        "short_track": max(45, min(120, skill + rng.randint(oval[0] - 2, oval[1] - 2))),
+        "road_course": max(45, min(150, skill + rng.randint(*road))),
+        "manufacturer": rng.choice(get_active_manufacturers() if "get_active_manufacturers" in globals() else ["Chevrolet", "Ford", "Toyota"]),
+        "gender": "female" if rng.randint(1, 100) <= 5 else "male",
+        "discipline": discipline,
+    }
+    known = get_all_known_driver_names()
+    if country == "USA":
+        firsts = FEMALE_PROSPECT_FIRST_NAMES if driver["gender"] == "female" else PROSPECT_FIRST_NAMES
+        name = None
+        for _ in range(300):
+            candidate = f"{rng.choice(firsts)} {rng.choice(PROSPECT_LAST_NAMES)}"
+            if candidate not in known:
+                name = candidate
+                break
+        driver["name"] = name or make_unique_driver_name(f"{rng.choice(firsts)} {rng.choice(PROSPECT_LAST_NAMES)}")
+        driver["home"] = pick_generated_home(rng)
+    else:
+        apply_nationality(driver, country, rng, known=known)
+    iroc_outsiders().append(driver)
+    return driver
+
+
+def get_iroc_field():
+    """{name: source} of this season's IROC field."""
+    names = (_extra_state("iroc")["full_time"].get(current_year)) or []
+    outsiders = {d.get("name"): d for d in iroc_outsiders()}
+    field = {}
+    for name in names:
+        source = outsiders.get(name) or get_driver_data(name) or get_lower_series_source(name)
+        if isinstance(source, dict):
+            field[name] = source
+    return field
+
+
+def ensure_iroc_field():
+    """Pick this season's IROC invitations (once): last season's Cup
+    champion and five more of the Cup top 10, up to four other series'
+    champions, and stars from other kinds of racing to make 16."""
+    st = _extra_state("iroc")
+    if current_year in st["full_time"]:
+        return
+    rng = random.Random(f"iroc-field:{league_start_year}:{current_year}")
+    prev = current_year - 1
+    active = {d.get("name"): d for d in drivers}
+    active.update({p.get("name"): p for p in prospects if not p.get("series_only")})
+    rows = sorted(standings_history.get(prev) or [], key=lambda e: e.get("position") or 999)
+    top10 = [e.get("driver") for e in rows[:10] if e.get("driver") in active]
+    if not top10:
+        seated = [n for n in get_full_time_cup_seat_holder_names() if n in active]
+        top10 = sorted(seated, key=lambda n: (-(active[n].get("skill") or 0), n))[:10]
+    field = []
+    if top10:
+        field.append(top10[0])
+        rest = top10[1:]
+        field += rng.sample(rest, min(IROC_CUP_DRIVERS - 1, len(rest)))
+    champions = []
+    for key in ("national", "truck", "arca", "ev") + tuple(INTL_SERIES_KEYS):
+        if not any((lower_series_standings_dict(key).get(prev) or {}).values()):
+            continue
+        champ = get_lower_series_champion(key, year=prev)
+        if champ in active and champ not in field and champ not in champions and (active[champ].get("age") or 99) >= 18:
+            champions.append(champ)
+    if not champions:
+        real = (REAL_LIFE_CHAMPIONS.get(prev) or {}) if "REAL_LIFE_CHAMPIONS" in globals() else {}
+        for key in ("national", "truck"):
+            entry = real.get(key)
+            if isinstance(entry, (tuple, list)) and len(entry) > 1 and entry[1] in active and entry[1] not in field:
+                champions.append(entry[1])
+    field += champions[:IROC_CHAMPIONS]
+    need = max(0, IROC_FIELD_SIZE - len(field))
+    pool = [d for d in iroc_outsiders() if d.get("name")]
+    while len(pool) < need + 4:
+        pool.append(generate_iroc_outsider(rng))
+    chosen = rng.sample(sorted(pool, key=lambda d: d["name"]), need)
+    field += [d["name"] for d in chosen]
+    st["full_time"][current_year] = field
+
+
+def age_iroc_outsiders(rng):
+    """Each offseason the IROC stars age; veterans retire from their late
+    30s on."""
+    outsiders = iroc_outsiders()
+    for d in list(outsiders):
+        d["age"] = d.get("age", 30) + 1
+        if d["age"] >= 34:
+            d["skill"] = max(60, d.get("skill", 80) - rng.randint(0, 2))
+        if d["age"] >= 38 and rng.randint(1, 100) <= (d["age"] - 37) * 15:
+            outsiders.remove(d)
+            add_retired_driver_record(d, reason="Stepped away from racing")
 
 refresh_series_keys()

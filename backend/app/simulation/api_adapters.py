@@ -3902,6 +3902,7 @@ def api_driver_lookup(driver_name: str):
         or driver_name in engine.driver_yearly_stats
         or driver_name in engine.career_stats
         or any(p.get("name") == driver_name for p in engine.prospects)
+        or any(d.get("name") == driver_name for d in engine.iroc_outsiders())
     )
     if not is_known_driver:
         return None
@@ -4141,6 +4142,12 @@ def _driver_card_series_info(driver_name, bio, cup_colors):
              "cup_number": None, "cup_colors": None, "cup_status": None}
     if not isinstance(bio, dict):
         return empty
+    outsider = next((d for d in engine.iroc_outsiders() if d.get("name") == driver_name), None)
+    if outsider:
+        # A star from another kind of racing, invited to IROC.
+        own = (engine.own_car_numbers_dict("iroc").get(engine.current_year) or {}).get(driver_name) or {}
+        return {**empty, "series": f"{outsider.get('discipline', 'Racing')} · IROC invitee",
+                "car_number": own.get("number"), "car_colors": own.get("colors")}
     if bio.get("is_retired"):
         # The number they used most in their career.
         number, colors = engine.get_driver_career_number(driver_name)
@@ -5175,6 +5182,31 @@ def build_offseason_recap(year, events, recap):
                 head, detail = _recap_split(text)
             development.append({"headline": head, "detail": detail, "number": None, "number_colors": None})
 
+    # International Series drivers leaving for the U.S. series.
+    for ev in texts_by_cat.get("international_move", []):
+        driver = ev.get("driver")
+        text = " ".join((ev.get("text") or "").split())
+        key = ev.get("series") or next((k for k in engine.EXTRA_SERIES_KEYS
+                                        if f"leaves the {engine.get_series_name(k)} " in text), None)
+        rows = engine.get_lower_series_standings_rows(key, year=year) if key and driver else []
+        row = next((r for r in rows if r.get("driver") == driver), None)
+        if row:
+            # Their last season there, and the car they ran.
+            wins = row.get("wins", 0)
+            last = _recap_last_name(driver)
+            record = f"{_recap_plural(wins, 'win')}" if wins else "no wins"
+            starts = _recap_plural(row.get("starts", 0), "start")
+            if engine.get_lower_series_champion(key, year=year) == driver:
+                detail = f"{last} won the {year} {engine.get_series_name(key)} title with {record} in {starts}."
+            elif row.get("position"):
+                detail = f"{last} finished {ordinal_text(row['position'])} in points in {year}, with {record} in {starts}."
+            else:
+                detail = f"{last} had {record} in {starts} in {year}."
+            badge = _recap_badge(row.get("number"), row.get("number_colors"))
+        else:
+            detail, badge = "", (_recap_last_number(driver, year) if driver else {"number": None, "number_colors": None})
+        development.append({"headline": text, "detail": detail, **badge})
+
     # Cup drivers still without a full-time ride: they lost a full-time car
     # or raced in the Cup Series this season. (Lower-series drivers coming
     # free aren't listed.)
@@ -5208,7 +5240,7 @@ def build_offseason_recap(year, events, recap):
     other = []
     for cat, evs in texts_by_cat.items():
         if cat in ("charter", "ownership", "manufacturer", "lower_series_promotion", "free_agent", "extension",
-                   "retirement", "prospect_retirement", "signing", "move"):
+                   "retirement", "prospect_retirement", "signing", "move", "international_move"):
             continue
         for ev in evs:
             head, detail = _recap_split(ev.get("text"))
@@ -7513,7 +7545,7 @@ def api_series_info():
             # The label its results and stats are saved under.
             "label": engine.LOWER_SERIES_LABELS.get(key, "Cup Series"),
             "category": "cup" if key == "cup" else extra.get("category", "developmental"),
-            "country": extra.get("country"),
+            "country": ", ".join(engine.extra_series_countries(key)) if extra else None,
             "custom": bool(extra) and not extra.get("builtin"),
             "races_per_weekend": extra.get("races_per_weekend", 1),
             # No stages (ARCA and the own-car series).
@@ -7556,6 +7588,7 @@ def _extra_series_detail(key):
         "name": engine.get_series_name(key),
         "category": d.get("category"),
         "country": d.get("country"),
+        "countries": engine.extra_series_countries(key),
         "builtin": bool(d.get("builtin")),
         "enabled": engine.is_series_enabled(key),
         "races_per_weekend": d.get("races_per_weekend", 1),
@@ -7616,10 +7649,12 @@ def api_extra_series_action(action, key=None, data=None):
             category = data.get("category")
             if category not in engine.EXTRA_SERIES_CATEGORIES:
                 return None, "Pick International or Development."
-            country = data.get("country")
-            if category == "international" and country not in (["Europe"] + engine.FOREIGN_COUNTRIES):
-                return None, "Pick the country the series races in."
-            key = engine.create_extra_series(name, category, country, data.get("races_per_weekend") or 1)
+            countries = [c for c in (data.get("countries") or ([data.get("country")] if data.get("country") else []))]
+            countries = list(dict.fromkeys(countries))
+            if category == "international" and (not countries or any(c not in (["Europe"] + engine.FOREIGN_COUNTRIES) for c in countries)):
+                return None, "Pick the countries the series' drivers come from."
+            key = engine.create_extra_series(name, category, countries[0] if countries else None,
+                                             data.get("races_per_weekend") or 1, countries=countries)
             engine.log_commissioner_action("series", f"{name} created ({'International' if category == 'international' else 'Development'})", series=key)
             return {"series": api_series_info(), "detail": _extra_series_detail(key)}, None
         if key not in engine.extra_series_defs:
@@ -7672,11 +7707,12 @@ def api_extra_series_action(action, key=None, data=None):
                     return None, "Full-time drivers: between 5 and 36 (fewest first)."
                 d["full_time_range"] = [low, high]
                 changed.append("full-time drivers")
-            if "country" in data and not d.get("builtin") and d.get("category") == "international":
-                if data["country"] not in (["Europe"] + engine.FOREIGN_COUNTRIES):
-                    return None, "Unknown country."
-                d["country"] = data["country"]
-                changed.append("country")
+            if "countries" in data and not d.get("builtin") and d.get("category") == "international":
+                countries = list(dict.fromkeys(data.get("countries") or []))
+                if not countries or any(c not in (["Europe"] + engine.FOREIGN_COUNTRIES) for c in countries):
+                    return None, "Pick at least one country."
+                d["countries"], d["country"] = countries, countries[0]
+                changed.append("countries")
             now = engine.apply_extra_series_definition_change(key)
             if changed:
                 engine.log_commissioner_action("series", f"{label}: {', '.join(dict.fromkeys(changed))} changed"

@@ -547,7 +547,7 @@ function SeriesPanel() {
 }
 
 function CreateSeriesForm({ countries, onCreated }) {
-  const [form, setForm] = useState({ name: '', category: 'international', country: 'Canada', races_per_weekend: 1 });
+  const [form, setForm] = useState({ name: '', category: 'international', countries: [], races_per_weekend: 1 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const set = (patch) => setForm((p) => ({ ...p, ...patch }));
@@ -565,7 +565,7 @@ function CreateSeriesForm({ countries, onCreated }) {
     <div style={{ marginTop: '1rem' }}>
       <div className="section-heading">CREATE A SERIES</div>
       <p className="muted" style={{ marginTop: 0 }}>
-        An International Series races its own tracks in one country (or across Europe) with drivers from there; a
+        An International Series races its own tracks with drivers from the countries you pick; a
         Development Series races at the Cup track on the weekends you pick, with its own U.S. drivers. Both work like
         the EV and Junior Series: drivers in their own cars, no stages or Chase. A new series starts off -- add its
         tracks and schedule, then turn it on.
@@ -580,10 +580,6 @@ function CreateSeriesForm({ countries, onCreated }) {
           </select></label>
         {form.category === 'international' && (
           <>
-            <label style={{ fontSize: '0.9rem' }}>Country:<br />
-              <select value={form.country} style={{ width: '100%' }} onChange={(e) => set({ country: e.target.value })}>
-                {countries.map((c) => <option key={c} value={c}>{c === 'Europe' ? 'Europe (all European countries)' : c}</option>)}
-              </select></label>
             <label style={{ fontSize: '0.9rem' }}>Races per weekend:<br />
               <select value={form.races_per_weekend} style={{ width: '100%' }} onChange={(e) => set({ races_per_weekend: parseInt(e.target.value, 10) })}>
                 <option value={1}>One</option><option value={2}>Two (doubleheaders)</option>
@@ -591,13 +587,36 @@ function CreateSeriesForm({ countries, onCreated }) {
           </>
         )}
       </div>
+      {form.category === 'international' && (
+        <CountryPicker countries={countries} value={form.countries} onChange={(list) => set({ countries: list })} />
+      )}
       <ErrorBox error={error} />
-      <button className="cta" disabled={busy || !form.name.trim()} onClick={create}>{busy ? 'CREATING...' : 'CREATE SERIES'}</button>
+      <button className="cta" disabled={busy || !form.name.trim() || (form.category === 'international' && !form.countries.length)}
+        onClick={create}>{busy ? 'CREATING...' : 'CREATE SERIES'}</button>
+    </div>
+  );
+}
+
+// Tick every country an International Series' drivers come from.
+function CountryPicker({ countries, value, onChange }) {
+  return (
+    <div style={{ marginBottom: '0.5rem' }}>
+      <div style={{ fontSize: '0.9rem', marginBottom: '0.25rem' }}>Drivers from (pick one or more):</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(9.5rem, 1fr))', gap: '0.25rem' }}>
+        {countries.map((c) => (
+          <label key={c} style={{ fontSize: '0.85rem', display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+            <input type="checkbox" checked={value.includes(c)}
+              onChange={(e) => onChange(e.target.checked ? [...value, c] : value.filter((x) => x !== c))} />
+            {c === 'Europe' ? 'Europe (all)' : c}
+          </label>
+        ))}
+      </div>
     </div>
   );
 }
 
 function ExtraSeriesEditor({ seriesKey, onClose }) {
+  const { info } = useSeriesInfo();
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -614,7 +633,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
     setWeeks(d.weeks || []);
     setSettings({
       races_per_weekend: d.races_per_weekend, race_miles: d.race_miles, short_track_laps: d.short_track_laps,
-      ft_low: (d.full_time_range || [15, 20])[0], ft_high: (d.full_time_range || [15, 20])[1], country: d.country,
+      ft_low: (d.full_time_range || [15, 20])[0], ft_high: (d.full_time_range || [15, 20])[1], countries: d.countries || [],
     });
     setAddAt((d.tracks[0] || {}).name || '');
   };
@@ -672,10 +691,16 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
           <input type="number" min={5} max={36} value={settings.ft_high ?? ''} style={{ width: '100%' }}
             onChange={(e) => setSettings((p) => ({ ...p, ft_high: parseInt(e.target.value, 10) || '' }))} /></label>
       </div>
+      {intl && !detail.builtin && (
+        <CountryPicker countries={info?.countries || []} value={settings.countries || []}
+          onChange={(list) => setSettings((p) => ({ ...p, countries: list }))} />
+      )}
+      {intl && detail.builtin && <p className="muted" style={{ marginTop: 0 }}>Drivers from: {detail.countries.join(', ')}</p>}
       <div className="cta-row">
-        <button className="cta secondary" disabled={busy} onClick={() => call('update', {
+        <button className="cta secondary" disabled={busy || (intl && !detail.builtin && !(settings.countries || []).length)} onClick={() => call('update', {
           ...(intl ? { races_per_weekend: per } : {}), race_miles: settings.race_miles, short_track_laps: settings.short_track_laps,
           full_time_range: [settings.ft_low, settings.ft_high],
+          ...(intl && !detail.builtin ? { countries: settings.countries } : {}),
         }, 'Settings saved.')}>SAVE SETTINGS</button>
       </div>
 
