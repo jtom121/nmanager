@@ -1185,3 +1185,9 @@ table.freeze-year td:first-child{
 }
 .modal-card table.freeze-year th:first-child,
 .modal-card table.freeze-year td:first-child{ background: var(--panel); }
+
+/* NASCAR History: equal series columns; long series names wrap. */
+table.equal-cols th{ white-space: normal; }
+
+/* Watch Races: the car that just made its qualifying run. */
+tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }

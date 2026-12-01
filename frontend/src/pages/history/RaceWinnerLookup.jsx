@@ -6,14 +6,13 @@ import { useNameCardModals } from '../../components/useNameCardModals';
 import RaceResultSummary from '../../components/RaceResultSummary';
 import NumberBadge from '../../components/NumberBadge';
 import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSort';
-import { useApiData } from '../../api/useApiData';
+import { useApiData, useSeriesInfo } from '../../api/useApiData';
 import { LowerSeriesResultView } from '../RaceWeekendPage';
 
 // "NNS martinsville" / "NTS 2027" search the National / Truck Series.
 // A team name finds that team's Cup wins.
 // Comma-separated terms narrow the results: "Corey Heim, Daytona",
 // "Denny Hamlin, 2026", "NTS Justin Haley, Daytona".
-const LOWER_PREFIXES = { nns: { key: 'national', label: 'National Series' }, nts: { key: 'truck', label: 'Truck Series' }, arca: { key: 'arca', label: 'ARCA Series' }, ev: { key: 'ev', label: 'EV Series' }, jr: { key: 'junior', label: 'Junior Series' }, junior: { key: 'junior', label: 'Junior Series' } };
 
 // One National/Truck/ARCA/EV/Junior race's results (this season's, or a
 // finished season's kept race), in a box with a Close button.
@@ -119,6 +118,7 @@ export default function RaceWinnerLookup() {
   const [openRaceYear, setOpenRaceYear] = useState(null);
   const [openLower, setOpenLower] = useState(null); // {series_key, year, race_index}
   const { openDriver, Modals } = useNameCardModals();
+  const seriesInfo = useSeriesInfo();
 
   const search = async () => {
     const q = query.trim();
@@ -132,28 +132,21 @@ export default function RaceWinnerLookup() {
     setOpenRaceYear(null);
     setOpenLower(null);
     try {
-      const prefix = q.match(/^(nns|nts|arca|ev|jr|junior)\b\s*(.*)$/i);
-      if (q.includes(',')) {
-        // Several terms, all of which must match ("Corey Heim, Daytona").
-        const result = await api.historyRaceWinnerMulti(q);
-        if (result.series === 'cup') {
-          setTrackRows(result.rows || []);
-        } else {
-          setLowerResult({ label: { national: 'National Series', truck: 'Truck Series', arca: 'ARCA Series', ev: 'EV Series', junior: 'Junior Series' }[result.series] || 'Truck Series', rows: result.rows || [] });
-        }
-      } else if (prefix) {
-        const series = LOWER_PREFIXES[prefix[1].toLowerCase()];
-        const rows = await api.historyRaceWinnerLower(series.key, prefix[2]);
-        setLowerResult({ label: series.label, rows: rows || [] });
-      } else if (/^\d+$/.test(q)) {
+      if (/^\d+$/.test(q)) {
         const year = parseInt(q, 10);
         const result = await api.historyRaceWinnerByYear(year);
         setYearRows(result);
         setSearchedYear(year);
       } else {
-        // Track, race name, driver, or team (races they won).
+        // Track, race name, driver, or team (races they won); comma-
+        // separated terms must all match; a leading series name or
+        // abbreviation ("NTS", "Canada", "W Series") searches that series.
         const result = await api.historyRaceWinnerMulti(q);
-        setTrackRows(result.rows || []);
+        if (result.series === 'cup') {
+          setTrackRows(result.rows || []);
+        } else {
+          setLowerResult({ label: seriesInfo.name(result.series), rows: result.rows || [] });
+        }
       }
     } catch (err) {
       setError(err);
@@ -173,7 +166,7 @@ export default function RaceWinnerLookup() {
       <div className="search-row">
         <input
           type="text"
-          placeholder="Year, track, race, driver, or team; separate terms with commas (NNS / NTS / ARCA / EV / JR for the other series)..."
+          placeholder="Year, track, race, driver, or team; separate terms with commas (start with NNS / NTS / ARCA / EV / JR, or any series' name, for the other series)..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && search()}

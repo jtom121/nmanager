@@ -519,8 +519,8 @@ function SeriesPanel() {
     <div className="box">
       <div className="box-title">SERIES</div>
       <p className="muted" style={{ marginTop: 0 }}>
-        Rename any series, and turn the others on or off. A series that's off doesn't sign drivers,
-        run races or show in NASCAR History (drivers' past stats in it stay on their pages).
+        Rename any series, and turn the others on or off. A series that's off doesn't sign drivers or
+        run races (its past seasons stay in NASCAR History and on drivers' pages).
         {info.applies_now ? ' Changes made now apply to this season.' : ' Turning one on or off now takes effect next season.'}
       </p>
       {groups.map(([title, rows]) => rows.length > 0 && (

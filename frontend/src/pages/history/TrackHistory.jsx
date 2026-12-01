@@ -33,7 +33,12 @@ function TrackDetail({ track, onBack, openDriver }) {
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data) return null;
-  const sections = ['cup', ...series.lower].map((key) => ({ key, label: series.name(key).toUpperCase() }));
+  // Cup (at a Cup track), the series running now, and any other series
+  // that has raced here.
+  const sections = [...(data.cup_track === false ? [] : ['cup']),
+    ...series.allLower.filter((key) => series.lower.includes(key) || (data[key] || []).length)]
+    .filter((key) => key === 'cup' || data.cup_track !== false || (data[key] || []).length || (data.series_here || []).includes(key))
+    .map((key) => ({ key, label: series.name(key).toUpperCase() }));
   return (
     <div className="box">
       <div className="box-title">{data.track.toUpperCase()}</div>
@@ -55,7 +60,7 @@ function TrackDetail({ track, onBack, openDriver }) {
       {sections.map(({ key, label }) => (
         <div key={key}>
           <div className="section-heading">{label}</div>
-          {data[key].length === 0
+          {(data[key] || []).length === 0
             ? <EmptyState>No {label.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())} races at {data.track} yet.</EmptyState>
             : key === 'cup'
               ? <CupWinnersTable rows={data.cup} openDriver={openDriver} onOpenRace={(n, year) => setOpenRace({ index: n - 1, year })} />

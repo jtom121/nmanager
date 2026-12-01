@@ -23147,6 +23147,43 @@ def apply_minor_race_setbacks(session, race_results):
     session["race_setbacks"].sort(key=lambda x: x["lap"])
 
 
+# % of qualifying sessions rained out (the field is then set by owner points).
+QUALIFYING_RAINOUT_CHANCE = 6
+
+
+def owner_points_by_car(races=None):
+    """{car number: owner points} from this season's races so far -- or, before
+    the season's first points race, last season's final totals."""
+    def total(race_list):
+        out = {}
+        for race in race_list or []:
+            if not race:
+                continue
+            stage_points = {}
+            for key, pts in (("stage_1_results", None), ("stage_2_results", None)):
+                for i, row in enumerate(race.get(key) or []):
+                    if i < len(STAGE_POINTS_SYSTEM):
+                        stage_points[row.get("driver")] = stage_points.get(row.get("driver"), 0) + STAGE_POINTS_SYSTEM[i]
+            for row in race.get("results") or []:
+                number = row.get("number")
+                if number in (None, ""):
+                    continue
+                if "owner_points" in row:
+                    pts = row.get("owner_points") or 0
+                else:
+                    position = row.get("position")
+                    pts = POINTS_SYSTEM[position - 1] if isinstance(position, int) and 1 <= position <= len(POINTS_SYSTEM) else 0
+                    pts += stage_points.get(row.get("driver"), 0)
+                out[str(number)] = out.get(str(number), 0) + pts
+        return out
+    if races is not None:
+        return total(races)
+    this_season = total(race_history)
+    if this_season:
+        return this_season
+    return total(race_winner_history.get(current_year - 1) or [])
+
+
 def run_qualifying(session):
     track = session["track"]
     track_type = track["type"]
@@ -23192,6 +23229,21 @@ def run_qualifying(session):
             "replacement_for": entry.get("replacement_for", ""),
             "injury_substitute": entry.get("injury_substitute", False),
         })
+
+    # Now and then rain washes qualifying out: the field lines up by this
+    # season's owner points instead (not at the Daytona 500, whose grid
+    # comes from the Duels, or on road courses, which qualify in the wet).
+    session["qualifying_rained_out"] = False
+    if not is_daytona_500_track(track) and track_type != "road_course" and not session.get("skip_rainout") \
+            and random.Random(f"qual-rain:{league_start_year}:{current_year}:{session.get('race_index')}").randint(1, 100) <= QUALIFYING_RAINOUT_CHANCE:
+        session["qualifying_rained_out"] = True
+        points = owner_points_by_car()
+        ranked = sorted(all_qualifying_results,
+                        key=lambda q: (-points.get(str(q.get("number")), -1), -(q.get("car_rating") or 0), q.get("driver") or ""))
+        for rank, q in enumerate(ranked):
+            # The qualifying order is the points order.
+            q["qualifying_speed"] = 1000 - rank
+        print("\nQualifying was rained out -- the field is set by owner points.")
 
     all_qualifying_results.sort(key=lambda x: x["qualifying_speed"], reverse=True)
     session["all_qualifying_results"] = all_qualifying_results
@@ -36023,6 +36075,8 @@ def ensure_extra_series_ready(key):
         for _ in range(max(0, wanted - len(pool), target - adults)):
             generate_extra_series_driver(key, rng)
         st["full_time"][current_year] = _pick_extra_full_timers(key, get_extra_series_pool(key))
+    if roster == "iroc":
+        return
     for name, source in sorted(get_extra_series_regulars(key).items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0])):
         get_own_car_number(key, name)
 
@@ -36129,8 +36183,13 @@ def build_extra_series_field(key):
     entries += sorted(part_timers.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
     entries += list(guests.items())
     field = []
+    iroc_numbers = iroc_field_numbers([n for n, _s in entries[:EXTRA_SERIES_MAX_FIELD_SIZE]]) if roster == "iroc" else {}
     for name, source in entries[:EXTRA_SERIES_MAX_FIELD_SIZE]:
-        number, colors = get_own_car_number(key, name)
+        if roster == "iroc":
+            # The number and colors they run in their own series.
+            number, colors = iroc_numbers[name]
+        else:
+            number, colors = get_own_car_number(key, name)
         field.append({
             "driver": name,
             "number": number,
@@ -36746,6 +36805,66 @@ def generate_iroc_outsider(rng, discipline=None):
         apply_nationality(driver, country, rng, known=known)
     iroc_outsiders().append(driver)
     return driver
+
+
+def iroc_entry_number(name):
+    """(number, colors) an IROC driver runs: their Cup car's, else the car
+    they race full-time in another series, else an IROC number of their
+    own (the invitees from other kinds of racing)."""
+    team_data, seat = find_team_and_seat(name)
+    if team_data and seat and not team_data.get("closed") and not is_inactive_seat(seat) and has_car_number(seat.get("number")):
+        return str(seat["number"]), seat.get("number_colors") or get_number_colors_for_driver(name)
+    try:
+        _series, number, colors = get_driver_current_lower_series_number(name)
+    except Exception:
+        number, colors = None, None
+    if has_car_number(number):
+        return str(number), colors or get_lower_series_fallback_colors(number, name)
+    for key in EXTRA_SERIES_KEYS:
+        if key == "iroc":
+            continue
+        own = (own_car_numbers_dict(key).get(current_year) or {}).get(name)
+        if own and has_car_number(own.get("number")):
+            return str(own["number"]), own.get("colors") or get_lower_series_fallback_colors(own["number"], name)
+    return get_own_car_number("iroc", name)
+
+
+def iroc_field_numbers(names):
+    """{name: (number, colors)} for an IROC field: everyone with a car of
+    their own elsewhere runs its number and colors (Cup drivers first if two
+    share a number); the rest get IROC numbers nobody else in the field
+    has."""
+    out, taken, later = {}, set(), []
+    with_home = []
+    for name in names:
+        team_data, seat = find_team_and_seat(name)
+        is_cup = bool(team_data and seat and not is_inactive_seat(seat))
+        number, colors = iroc_entry_number(name)
+        own_iroc = (own_car_numbers_dict("iroc").get(current_year) or {}).get(name)
+        if own_iroc and str(own_iroc.get("number")) == str(number) and not is_cup \
+                and not has_car_number(get_driver_current_lower_series_number(name)[1]):
+            later.append(name)  # no car elsewhere
+        else:
+            with_home.append((not is_cup, name, number, colors))
+    for _not_cup, name, number, colors in sorted(with_home, key=lambda t: (t[0], t[1])):
+        if str(number) in taken:
+            later.append(name)
+            continue
+        out[name] = (str(number), colors)
+        taken.add(str(number))
+    numbers = own_car_numbers_dict("iroc").setdefault(current_year, {})
+    for name in later:
+        entry = numbers.get(name)
+        if entry and str(entry.get("number")) not in taken:
+            number, colors = str(entry["number"]), entry.get("colors")
+        else:
+            rng = random.Random(f"iroc-number:{current_year}:{name}")
+            number = pick_own_car_number(name, taken, rng) or str(rng.randint(100, 199))
+            colors = get_lower_series_fallback_colors(number, f"iroc:{name}")
+            numbers[name] = {"number": number, "colors": colors}
+        out[name] = (str(number), colors)
+        taken.add(str(number))
+    return out
 
 
 def get_iroc_field():

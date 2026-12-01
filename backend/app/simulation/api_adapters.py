@@ -543,9 +543,12 @@ def api_view_drivers():
             make = (dev_team or {}).get("manufacturer") or source.get("manufacturer")
             if series_key in engine.OWN_CAR_SERIES:
                 # EV / Junior numbers are their own (no teams there).
-                own_numbers = engine.own_car_numbers_dict(series_key)
-                ev_entry = (own_numbers.get(engine.current_year) or {}).get(name) or {}
-                number, colors = ev_entry.get("number"), ev_entry.get("colors")
+                if series_key == "iroc":
+                    number, colors = engine.iroc_field_numbers(list(engine.get_iroc_field())).get(name, (None, None))
+                else:
+                    own_numbers = engine.own_car_numbers_dict(series_key)
+                    ev_entry = (own_numbers.get(engine.current_year) or {}).get(name) or {}
+                    number, colors = ev_entry.get("number"), ev_entry.get("colors")
                 make = source.get("manufacturer")
             if part_time_team:
                 # Runs the team's Development Series Car number.
@@ -919,6 +922,70 @@ def api_race_weekend_entry_list(pending_session: dict):
     return result, session
 
 
+# Watch Races: qualifying plays out car by car. A typical pole speed by
+# track type (mph); a car's lap is slower than the pole by
+# QUAL_GAP_PER_POINT_PER_MILE (times the track's length) for each point of
+# qualifying speed it gives up to the fastest car.
+QUAL_BASE_MPH = {"superspeedway": 188.0, "intermediate": 182.0, "road_course": 96.0, "dirt_track": 88.0}
+QUAL_GAP_PER_POINT_PER_MILE = 0.009
+QUAL_SUPERSPEEDWAY_GAP_FACTOR = 0.2
+# Pole speeds at tracks where a generic one would look wrong (mph).
+QUAL_TRACK_MPH = {
+    "Bristol": 127, "Martinsville": 97, "Richmond": 122, "Phoenix": 134, "New Hampshire": 130, "Iowa": 135,
+    "North Wilkesboro": 118, "Bowman Gray": 62, "LA Coliseum": 70, "Dover": 160, "Darlington": 170,
+    "Daytona": 182, "Talladega": 180, "Atlanta": 178, "Charlotte": 182, "Las Vegas": 182, "Kansas": 180,
+    "Texas": 185, "Homestead-Miami": 170, "Pocono": 172, "Michigan": 188, "Nashville": 162,
+    "Indianapolis": 180, "Gateway": 140, "Sonoma": 95, "Watkins Glen": 126, "CoTA": 93, "Chicago": 86,
+    "Charlotte ROVAL": 105, "Road America": 112, "Mexico City": 85, "Daytona RC": 113,
+}
+
+
+def _qualifying_run_order(session):
+    """Every qualifying car in the order it went out -- reverse order of
+    this season's owner points (fewest first; cars without points first of
+    all) -- with its final qualifying rank, lap time and speed."""
+    results = list(session.get("all_qualifying_results") or [])
+    if not results:
+        return []
+    track = session["track"]
+    length = float(track.get("track_length") or 1.5)
+    kind = track.get("type")
+    if track.get("name") in QUAL_TRACK_MPH:
+        base_mph = float(QUAL_TRACK_MPH[track["name"]])
+    elif kind == "short_track":
+        base_mph = max(80.0, min(140.0, 70.0 + 55.0 * length))
+    else:
+        base_mph = QUAL_BASE_MPH.get(kind, 175.0)
+    pole_time = length / base_mph * 3600.0
+    # Seconds a car gives up per point of qualifying speed: in proportion to
+    # the track's length, and far less in the draft at a superspeedway.
+    qual_gap_per_point = QUAL_GAP_PER_POINT_PER_MILE * length * (QUAL_SUPERSPEEDWAY_GAP_FACTOR if kind == "superspeedway" else 1.0)
+    best = max(r.get("qualifying_speed", 0) for r in results)
+    owner_points = {}
+    try:
+        for row in api_owner_standings().get("rows") or []:
+            owner_points[str(row.get("number"))] = row.get("points", 0) or 0
+    except Exception:
+        owner_points = {}
+    rows = []
+    for rank, r in enumerate(results, start=1):
+        lap = pole_time + qual_gap_per_point * (best - (r.get("qualifying_speed") or 0))
+        rows.append({
+            "rank": rank, "driver": r.get("driver"), "number": r.get("number"), "team": r.get("team"),
+            "lap_time": round(lap, 3), "mph": round(length / lap * 3600.0, 3),
+            "points": owner_points.get(str(r.get("number")), 0),
+        })
+    import random as _random
+    tiebreak = _random.Random(f"qual-order:{engine.current_year}:{session.get('race_index')}")
+    for row in rows:
+        row["_tie"] = tiebreak.random()
+    rows.sort(key=lambda row: (row["points"], row["_tie"]))
+    for row in rows:
+        row.pop("_tie", None)
+    _attach_current_number_colors(rows)
+    return rows
+
+
 def api_race_weekend_run_qualifying(pending_session: dict):
     """Step 2: Run Qualifying. Produces the starting lineup + DNQs."""
     session = api_get_or_create_pending_session(pending_session)
@@ -967,6 +1034,10 @@ def api_race_weekend_run_qualifying(pending_session: dict):
         "starting_lineup": starting_lineup,
         "dnq_results": dnq_rows,
         "max_field_size": engine.MAX_RACE_FIELD_SIZE,
+        # Watch Races: each car's run, in the order they went out (none
+        # when rain washed qualifying out).
+        "qualifying_run": [] if session.get("qualifying_rained_out") else _qualifying_run_order(session),
+        "rained_out": bool(session.get("qualifying_rained_out")),
     }
     return result, session
 
@@ -1511,6 +1582,7 @@ def api_speedweeks_run_qualifying(pending_session: dict):
         "track": _track_info(session),
         "qualifying_done": True,
         "qualifying_order": rows,
+        "qualifying_run": _qualifying_run_order(session),
     }
     return result, session
 
@@ -2540,6 +2612,8 @@ def api_season_standings_tabs(year: int):
         "arca": lower("arca"),
         "ev": lower("ev"),
         "junior": lower("junior"),
+        # The International, W, Senior, IROC and player-made series.
+        **{key: lower(key) for key in engine.EXTRA_SERIES_KEYS},
     }
 
 
@@ -4145,9 +4219,10 @@ def _driver_card_series_info(driver_name, bio, cup_colors):
     outsider = next((d for d in engine.iroc_outsiders() if d.get("name") == driver_name), None)
     if outsider:
         # A star from another kind of racing, invited to IROC.
-        own = (engine.own_car_numbers_dict("iroc").get(engine.current_year) or {}).get(driver_name) or {}
+        field = list(engine.get_iroc_field())
+        number, colors = engine.iroc_field_numbers(field).get(driver_name, (None, None)) if driver_name in field else (None, None)
         return {**empty, "series": f"{outsider.get('discipline', 'Racing')} · IROC invitee",
-                "car_number": own.get("number"), "car_colors": own.get("colors")}
+                "car_number": number, "car_colors": colors}
     if bio.get("is_retired"):
         # The number they used most in their career.
         number, colors = engine.get_driver_career_number(driver_name)
@@ -6652,6 +6727,12 @@ def api_all_time_records():
     most_wins_national = lower_series_most_wins("national")
     most_wins_truck = lower_series_most_wins("truck")
     most_wins_arca = lower_series_most_wins("arca")
+    # Every other series (EV, Junior, International, W, Senior, IROC...).
+    most_wins_other = [
+        {"key": key, "rows": lower_series_most_wins(key)}
+        for key in engine.ALL_LOWER_SERIES_KEYS if key not in ("national", "truck", "arca")
+    ]
+    most_wins_other = [entry for entry in most_wins_other if entry["rows"]]
 
     # Most championships — driver (sim, including retired)
     sim_champ_driver = {}
@@ -6762,6 +6843,7 @@ def api_all_time_records():
         "most_wins_national": most_wins_national,
         "most_wins_truck": most_wins_truck,
         "most_wins_arca": most_wins_arca,
+        "most_wins_other": most_wins_other,
         "most_starts": {key: get_most_starts(key) for key in ("cup", "national", "truck")},
         "most_champ_driver": most_champ_driver,
         "most_champ_team": most_champ_team,
@@ -9798,8 +9880,49 @@ def get_seed_track_wins(track_name):
     return SEED_TRACK_WINS.get(track_name) or {}
 
 
-LOWER_SERIES_SEARCH_PREFIXES = {"nns": "national", "nts": "truck", "arca": "arca", "ev": "ev", "jr": "junior", "junior": "junior"}
-LOWER_SERIES_SEARCH_PATTERN = r"^(nns|nts|arca|ev|jr|junior)\b\s*(.*)$"
+LOWER_SERIES_SEARCH_PREFIXES = {"nns": "national", "nts": "truck", "arca": "arca", "ev": "ev", "jr": "junior", "junior": "junior",
+                                "w": "wseries", "iroc": "iroc", "senior": "senior"}
+
+
+def lower_series_search_prefixes():
+    """{search prefix: series key}: the short ones above, plus every other
+    lower series by its key and by its name (with or without "Series",
+    accents optional) -- "Canada", "Euro Series", "Mexico", "W Series"."""
+    import unicodedata
+
+    def plain(text):
+        return "".join(c for c in unicodedata.normalize("NFKD", str(text)) if not unicodedata.combining(c)).lower().strip()
+
+    out = {k: v for k, v in LOWER_SERIES_SEARCH_PREFIXES.items() if v in engine.ALL_LOWER_SERIES_KEYS}
+    for key in engine.ALL_LOWER_SERIES_KEYS:
+        out.setdefault(plain(key), key)
+        for name in {engine.get_series_name(key), engine.SERIES_DEFAULT_NAMES.get(key, key)}:
+            name = plain(name)
+            out.setdefault(name, key)
+            if name.endswith(" series"):
+                out.setdefault(name[:-len(" series")], key)
+    return out
+
+
+def split_lower_series_prefix(query):
+    """(series key, rest of the query) when the search starts with a series
+    name or abbreviation, else (None, query). The longest match wins."""
+    import unicodedata
+    q = (query or "").strip()
+    folded = "".join(c for c in unicodedata.normalize("NFKD", q) if not unicodedata.combining(c)).lower()
+    def fold(text):
+        return "".join(c for c in unicodedata.normalize("NFKD", str(text)) if not unicodedata.combining(c)).lower()
+
+    # A Cup track whose name starts like a series ("Mexico City") is the track.
+    longer_tracks = [fold(n) for n in engine.all_cup_track_names() if n]
+    for prefix, key in sorted(lower_series_search_prefixes().items(), key=lambda kv: -len(kv[0])):
+        if any(len(t) > len(prefix) and t.startswith(prefix + " ") and folded.startswith(t) for t in longer_tracks):
+            continue
+        if folded == prefix or folded.startswith(prefix + " ") or folded.startswith(prefix + ","):
+            # Accents can change the length; cut the original by words.
+            rest = q[len(prefix):] if len(folded) == len(q) else " ".join(q.split()[len(prefix.split()):])
+            return key, rest.strip(" ,")
+    return None, q
 
 
 def _seed_track_wins(track_name):
@@ -9840,7 +9963,10 @@ def _lower_series_win_stream(series_key):
     rows = []
     for (year, race_index), info in sorted(found.items()):
         saved = lower_series_saved_race(series_key, year, race_index)
-        rows.append({"year": year, "week": race_index + 1, "race_index": race_index, "series": label,
+        # The Cup week it ran (International/player-made series number
+        # their own races).
+        week = ((saved or {}).get("week") + 1) if isinstance((saved or {}).get("week"), int) else race_index + 1
+        rows.append({"year": year, "week": week, "race_index": race_index, "series": label,
                      "series_key": series_key, **info,
                      "race_name": info.get("race_name") or (saved or {}).get("race_name"),
                      # Clickable when the race's results were kept.
@@ -9922,13 +10048,7 @@ def api_race_winner_multi_search(query: str):
     don't record a team). A leading
     NNS / NTS searches the National / Truck Series instead of the Cup
     Series ("NTS Justin Haley, Daytona")."""
-    import re
-    q = (query or "").strip()
-    series_key = None
-    m = re.match(LOWER_SERIES_SEARCH_PATTERN, q, re.I)
-    if m:
-        series_key = LOWER_SERIES_SEARCH_PREFIXES[m.group(1).lower()]
-        q = m.group(2)
+    series_key, q = split_lower_series_prefix(query)
     terms = [t.strip().lower() for t in q.split(",") if t.strip()]
     team_aliases = {t: _team_names_matching(t) for t in terms if not t.isdigit()}
     if series_key:
@@ -9973,6 +10093,13 @@ def _all_track_names():
         name = (item.get("race") or {}).get("track")
         if name:
             names.setdefault(name, (item.get("race") or {}).get("type"))
+    # Tracks only an International (or player-made) series races: the ones
+    # on a running series' schedule, and any it has raced at.
+    raced = {(w.get("series"), w.get("track")) for wins in (engine.lower_series_win_history or {}).values() for w in wins or []}
+    for key, d in (engine.extra_series_defs or {}).items():
+        for track_name in (d.get("tracks") or {}):
+            if track_name not in names and (engine.is_series_enabled(key) or (key, track_name) in raced):
+                names[track_name] = engine.extra_track_info(key, track_name)["type"]
     return names
 
 
@@ -10044,6 +10171,11 @@ def api_track_history_detail(track_name: str):
         "arca": lower["arca"],
         "ev": lower["ev"],
         "junior": lower["junior"],
+        **{key: lower[key] for key in engine.EXTRA_SERIES_KEYS},
+        # False for a track only an International/player-made series races.
+        "cup_track": track_name in engine.all_cup_track_names() or bool(cup),
+        # The International/player-made series that race here.
+        "series_here": [k for k, d in (engine.extra_series_defs or {}).items() if track_name in (d.get("tracks") or {})],
     }
 
 

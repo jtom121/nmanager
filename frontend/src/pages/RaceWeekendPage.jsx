@@ -138,10 +138,65 @@ const ordinal = (n) => {
   return `${n}${suffix}`;
 };
 
+const QUAL_CAR_MS = 450;
+
+/**
+ * Watch Races: qualifying, car by car. The cars go out in reverse order of
+ * owner points; each one drops into the order where its lap ranks so far
+ * (the first car out sits on the provisional pole until someone beats
+ * it). `run` is the response's qualifying_run.
+ */
+export function QualifyingWatch({ title, run, onDone, openDriver, doneLabel = 'STARTING LINEUP' }) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (shown >= run.length) return undefined;
+    const timer = setTimeout(() => setShown((n) => n + 1), shown === 0 ? 700 : QUAL_CAR_MS);
+    return () => clearTimeout(timer);
+  }, [shown, run.length]);
+  const finished = shown >= run.length;
+  const latest = shown > 0 ? run[shown - 1] : null;
+  const order = run.slice(0, shown).sort((a, b) => a.rank - b.rank);
+  const latestPos = latest ? order.findIndex((r) => r.driver === latest.driver) + 1 : null;
+  const best = order[0];
+  return (
+    <div className="box">
+      <div className="box-title">{title} — QUALIFYING</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {finished
+          ? `Qualifying complete -- ${run.length} cars.`
+          : latest
+            ? `${shown} of ${run.length}: #${latest.number} ${latest.driver} -- P${latestPos}${latestPos > 1 ? ` (+${(latest.lap_time - best.lap_time).toFixed(3)})` : ''}`
+            : `${run.length} cars will make a qualifying run.`}
+      </p>
+      <div className="cta-row" style={{ marginTop: 0 }}>
+        <button className="cta" onClick={onDone}>{finished ? doneLabel : `SKIP TO ${doneLabel}`}</button>
+      </div>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Interval</th></tr></thead>
+          <tbody>
+            {order.map((r, idx) => (
+              <tr key={r.driver} className={latest && r.driver === latest.driver && !finished ? 'qual-latest-row' : idx === 0 ? 'lead-row' : ''}>
+                <td className="pos-num">{idx + 1}</td>
+                <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
+                <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                <td className="muted">{idx === 0 ? '—' : `+${(r.lap_time - best.lap_time).toFixed(3)}`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function StartingLineupView({ data, openDriver, openTeam }) {
   return (
     <div className="box">
       <div className="box-title">{data.track.display_name.toUpperCase()} — STARTING LINEUP</div>
+      {data.rained_out && (
+        <p style={{ marginBottom: 0 }}>🌧️ Qualifying was rained out -- the field is set by owner points.</p>
+      )}
       <p className="muted">
         {data.starting_lineup.length} starters
         {data.dnq_results.length > 0 ? ` \u00b7 ${data.dnq_results.length} did not qualify` : ''}
@@ -435,6 +490,7 @@ export default function RaceWeekendPage() {
 
   const [entryListData, setEntryListData] = useState(null);
   const [qualifyingData, setQualifyingData] = useState(null);
+  const [watchingQualifying, setWatchingQualifying] = useState(false);
   const [raceResult, setRaceResult] = useState(null);
   const [fullResultsRaceIndex, setFullResultsRaceIndex] = useState(null);
 
@@ -471,9 +527,12 @@ export default function RaceWeekendPage() {
   const handleRunQualifying = async () => {
     setBusy(true);
     setActionError(null);
+    const wasRun = qualifyingDone;
     try {
       const res = await api.raceWeekendRunQualifying();
       setQualifyingData(res);
+      // Watch Races: a qualifying session just run plays out car by car.
+      setWatchingQualifying(!wasRun && !!getSettings().watchRaces && (res.qualifying_run || []).length > 0);
       setActivePanel('lineup');
     } catch (err) {
       setActionError(err);
@@ -605,7 +664,10 @@ export default function RaceWeekendPage() {
 
       <ChaseDriversContext.Provider value={cupChase}>
         {activePanel === 'entry' && entryListData && <EntryListView data={entryListData} openDriver={openDriver} openTeam={openTeam} />}
-        {activePanel === 'lineup' && qualifyingData && <StartingLineupView data={qualifyingData} openDriver={openDriver} openTeam={openTeam} />}
+        {activePanel === 'lineup' && qualifyingData && (watchingQualifying
+          ? <QualifyingWatch title={qualifyingData.track.display_name.toUpperCase()} run={qualifyingData.qualifying_run}
+              onDone={() => setWatchingQualifying(false)} openDriver={openDriver} />
+          : <StartingLineupView data={qualifyingData} openDriver={openDriver} openTeam={openTeam} />)}
       </ChaseDriversContext.Provider>
       <NewsBox />
       <MiniStandingsBox openDriver={openDriver} />

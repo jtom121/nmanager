@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../../api/client';
-import { useApiData } from '../../api/useApiData';
+import { useApiData, useSeriesInfo } from '../../api/useApiData';
 import { Loading, ErrorBox } from '../../components/Common';
 import { DriverNameLink } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
@@ -14,6 +14,7 @@ const SUB_TABS = [
 ];
 
 export default function AllTimeRecords() {
+  const seriesInfo = useSeriesInfo();
   const [subTab, setSubTab] = useState('Most Wins (Season)');
   const { data, error, loading, refetch } = useApiData(() => api.allTimeRecords(), []);
   const { openDriver, Modals } = useNameCardModals();
@@ -67,6 +68,9 @@ export default function AllTimeRecords() {
             { title: 'MOST NATIONAL SERIES WINS', rows: data.most_wins_national || [] },
             { title: 'MOST TRUCK SERIES WINS', rows: data.most_wins_truck || [] },
             { title: 'MOST ARCA SERIES WINS', rows: data.most_wins_arca || [] },
+            ...(data.most_wins_other || []).map((entry) => ({
+              title: `MOST ${seriesInfo.name(entry.key).toUpperCase()} WINS`, rows: entry.rows,
+            })),
           ].map(({ title, rows }) => (
             <div className="box" key={title}>
               <div className="box-title">{title}</div>

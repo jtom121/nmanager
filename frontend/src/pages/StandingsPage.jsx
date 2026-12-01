@@ -589,10 +589,9 @@ export function PastSeasonStandings({ year, onClose }) {
   const { openDriver, openTeam, openManufacturer, Modals } = useNameCardModals();
   const series = useSeriesInfo();
 
-  // A series that's turned off doesn't show here; one that never raced
-  // that season (ARCA / EV) neither.
-  const lowerTabs = series.lower
-    .filter((key) => key === 'national' || key === 'truck' || data?.[key]?.rows?.length)
+  // Every series that raced that season (whether or not it runs now).
+  const lowerTabs = series.allLower
+    .filter((key) => data?.[key]?.rows?.length)
     .map((key) => [key, series.name(key)]);
   const tabs = data
     ? [

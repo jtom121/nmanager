@@ -19,6 +19,10 @@ function NameLink({ name, linkable, onOpen, Link }) {
   return <Link name={name} onOpen={onOpen} />;
 }
 
+// Column widths (rem).
+const YEAR_COL_REM = 4.5;
+const SERIES_COL_REM = 11;
+
 // The champion fields for each lower series' column.
 const CHAMPION_FIELD = { national: 'oreilly_series_champion', truck: 'truck_series_champion', arca: 'arca_series_champion', ev: 'ev_series_champion', junior: 'junior_series_champion' };
 
@@ -36,6 +40,8 @@ function LowerChampionCell({ row, field, openDriver }) {
 export default function SeriesHistory() {
   const { data, error, loading, refetch } = useApiData(() => api.historySeries(), []);
   const series = useSeriesInfo();
+  // Every series running now, and any that ran in the past.
+  const historyCols = series.allLower.filter((key) => series.enabled(key) || series.row(key)?.has_history);
   const [openYear, setOpenYear] = useState(null);
   const { openDriver, openTeam, Modals } = useNameCardModals();
   const [dir, setDir] = useYearSort();
@@ -60,11 +66,16 @@ export default function SeriesHistory() {
         </p>
         <YearSortToggle dir={dir} onChange={setDir} />
         <div className="table-scroll">
-          <table className="freeze-year">
+          {/* Every series' column the same width (the Year column narrower). */}
+          <table className="freeze-year equal-cols" style={{ tableLayout: 'fixed', width: `${YEAR_COL_REM + (2 + historyCols.length) * SERIES_COL_REM}rem` }}>
+            <colgroup>
+              <col style={{ width: `${YEAR_COL_REM}rem` }} />
+              {Array.from({ length: 2 + historyCols.length }, (_x, i) => <col key={i} style={{ width: `${SERIES_COL_REM}rem` }} />)}
+            </colgroup>
             <thead>
               <tr>
                 <th>Year</th><th>{series.name('cup').replace(/ Series$/, '')} Champion</th><th>Owner</th>
-                {series.lower.map((key) => <th key={key}>{series.name(key)}</th>)}
+                {historyCols.map((key) => <th key={key}>{series.name(key)}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -91,9 +102,9 @@ export default function SeriesHistory() {
                       </>
                     ) : '—'}
                   </td>
-                  {series.lower.includes('national') && <LowerChampionCell row={row} field={CHAMPION_FIELD.national} openDriver={openDriver} />}
-                  {series.lower.includes('truck') && <LowerChampionCell row={row} field={CHAMPION_FIELD.truck} openDriver={openDriver} />}
-                  {series.lower.includes('arca') && (
+                  {historyCols.includes('national') && <LowerChampionCell row={row} field={CHAMPION_FIELD.national} openDriver={openDriver} />}
+                  {historyCols.includes('truck') && <LowerChampionCell row={row} field={CHAMPION_FIELD.truck} openDriver={openDriver} />}
+                  {historyCols.includes('arca') && (
                   <td onClick={(e) => e.stopPropagation()}>
                     {row.arca_series_champions?.length
                       ? row.arca_series_champions.map((c, ci) => (
@@ -114,7 +125,7 @@ export default function SeriesHistory() {
                       : '—'}
                   </td>
                   )}
-                  {series.lower.filter((key) => !['national', 'truck', 'arca'].includes(key)).map((key) => (
+                  {historyCols.filter((key) => !['national', 'truck', 'arca'].includes(key)).map((key) => (
                     <LowerChampionCell key={key} row={row} field={CHAMPION_FIELD[key] || `${key}_series_champion`} openDriver={openDriver} />
                   ))}
                 </tr>

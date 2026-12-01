@@ -7,7 +7,8 @@ import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
 import NumberBadge from '../components/NumberBadge';
 import RaceResultSummary, { RaceEventsModal } from '../components/RaceResultSummary';
-import { RaceResultsView, LowerSeriesResultView, EntryListView, DevelopmentSeriesBox } from './RaceWeekendPage';
+import { RaceResultsView, LowerSeriesResultView, EntryListView, DevelopmentSeriesBox, QualifyingWatch } from './RaceWeekendPage';
+import { getSettings } from '../settings';
 
 // type "view" -> repeatable, just displays a panel, never "runs" anything.
 // type "run"  -> fires the corresponding sim once; the backend is
@@ -69,6 +70,7 @@ export default function SpeedweeksPage({ onDone }) {
   const [statusLoaded, setStatusLoaded] = useState(false);
   // Race Events for The Clash or a Duel: {title, events, rows, laps}.
   const [eventsView, setEventsView] = useState(null);
+  const [watchingQualifying, setWatchingQualifying] = useState(false);
 
   const markRan = (keys) => setRan((prev) => new Set([...prev, ...keys]));
 
@@ -120,6 +122,8 @@ export default function SpeedweeksPage({ onDone }) {
           break;
         case 'qualifying':
           data = await api.speedweeksRunQualifying();
+          // Watch Races: a qualifying session just run plays out car by car.
+          setWatchingQualifying(!ran.has('qualifying') && !!getSettings().watchRaces && (data.qualifying_run || []).length > 0);
           markRan([...PREREQS.qualifying, 'qualifying']);
           break;
         case 'duels': {
@@ -283,7 +287,11 @@ export default function SpeedweeksPage({ onDone }) {
         <EntryListView data={panelData.entry_list} openDriver={openDriver} openTeam={openTeam} cupTitle="Daytona 500" />
       )}
 
-      {active === 'qualifying' && panelData.qualifying && (
+      {active === 'qualifying' && panelData.qualifying && watchingQualifying && (
+        <QualifyingWatch title="DAYTONA 500" run={panelData.qualifying.qualifying_run}
+          onDone={() => setWatchingQualifying(false)} openDriver={openDriver} doneLabel="FULL ORDER" />
+      )}
+      {active === 'qualifying' && panelData.qualifying && !watchingQualifying && (
         <div className="box">
           <div className="box-title">DAYTONA 500 QUALIFYING — FULL ORDER</div>
           <div className="table-scroll">
