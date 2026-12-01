@@ -7,10 +7,13 @@
  * functions a server would (backend/app/browser_runtime.py). It runs off
  * the page's main thread, so the screen never freezes while races sim.
  *
- * Storage: saves, settings and the league in progress live in a folder
- * (/nmdata) kept in the browser's permanent storage (IndexedDB). After
- * anything changes, the league in progress is written there a moment
- * later (and right away when the app is hidden or closed).
+ * Storage: settings, the save list and the league in progress live in a
+ * folder (/nmdata) kept in the browser's permanent storage (IndexedDB).
+ * After anything changes, the league in progress is written there a moment
+ * later (and right away when the app is hidden or closed). The save files
+ * themselves are kept in a separate IndexedDB store and only brought into
+ * the engine's memory (/nmsaves) while one is being loaded or exported --
+ * a phone can't spare memory for every save at once.
  *
  * Offline: every file this needs is read from the app's offline cache
  * first (see sw.js), so the engine starts with no connection.
@@ -20,6 +23,8 @@
 const PYODIDE_DIR = 'pyodide/';
 const DATA_DIR = '/nmdata';
 const GAME_DIR = '/nmgame';
+const SAVES_DIR = '/nmsaves';
+const OLD_SAVES_DIR = '/nmdata/saves';
 const PERSIST_DELAY_MS = 1200;
 
 let py = null;
@@ -29,6 +34,7 @@ const waiting = [];
 let persistTimer = null;
 let dirty = false;
 let syncing = false;
+let queue = Promise.resolve();
 
 const post = (msg) => self.postMessage(msg);
 const status = (stage, detail) => post({ type: 'status', stage, detail });
@@ -89,6 +95,8 @@ async function boot() {
     py.FS.mkdirTree(DATA_DIR);
     py.FS.mount(py.FS.filesystems.IDBFS, {}, DATA_DIR);
     await syncStorage(true);
+    py.FS.mkdirTree(SAVES_DIR);
+    await moveOldSaveFiles();
 
     py.runPython(`import sys\nsys.path.insert(0, ${JSON.stringify(GAME_DIR)})`);
     runtime = py.pyimport('app.browser_runtime');
@@ -98,16 +106,111 @@ async function boot() {
 
     ready = true;
     status('ready', { restored, version: bundle.version });
-    while (waiting.length) dispatch(waiting.shift());
+    while (waiting.length) enqueue(waiting.shift());
   } catch (err) {
     status('error', String((err && err.stack) || err));
   }
 }
 
-function dispatch(msg) {
-  if (msg.type === 'export') handleExport(msg);
-  else if (msg.type === 'import') handleImport(msg);
-  else handleRequest(msg);
+// --- Save files, kept in their own IndexedDB store --------------------------
+let savesDb = null;
+function openSavesDb() {
+  if (savesDb) return Promise.resolve(savesDb);
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('nmanager-save-files', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('files');
+    req.onsuccess = () => { savesDb = req.result; resolve(savesDb); };
+    req.onerror = () => reject(req.error);
+  });
+}
+async function savesTx(mode, fn) {
+  const db = await openSavesDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('files', mode);
+    const result = fn(tx.objectStore('files'));
+    tx.oncomplete = () => resolve(result && 'result' in result ? result.result : undefined);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+const putSaveFile = (name, bytes) => savesTx('readwrite', (store) => store.put(bytes, name));
+const getSaveFile = (name) => savesTx('readonly', (store) => store.get(name));
+const deleteSaveFile = (name) => savesTx('readwrite', (store) => store.delete(name));
+
+const isSaveFile = (name) => name.endsWith('.nms') || name.endsWith('.json.z');
+const slotHex = (slot) => Array.from(new TextEncoder().encode(String(slot || '').trim()))
+  .map((b) => b.toString(16).padStart(2, '0')).join('');
+
+function listDir(path) {
+  try {
+    return py.FS.readdir(path).filter((n) => n !== '.' && n !== '..');
+  } catch (err) {
+    return [];
+  }
+}
+
+// Saves made before this version sit in /nmdata/saves (so in memory):
+// move them to the save-file store once.
+async function moveOldSaveFiles() {
+  let moved = false;
+  for (const name of listDir(OLD_SAVES_DIR)) {
+    if (!isSaveFile(name)) continue;
+    const path = `${OLD_SAVES_DIR}/${name}`;
+    await putSaveFile(name, py.FS.readFile(path));
+    py.FS.unlink(path);
+    moved = true;
+  }
+  if (moved) await syncStorage(false);
+}
+
+// Bring a save's file(s) into the engine before it's read.
+async function fetchSaveFiles(slot) {
+  const hex = slotHex(slot);
+  for (const name of [`${hex}.nms`, `${hex}.json.z`]) {
+    const bytes = await getSaveFile(name);
+    if (bytes) py.FS.writeFile(`${SAVES_DIR}/${name}`, bytes);
+  }
+}
+
+// After a request: any save file the engine wrote goes to the store, and
+// none stay in memory.
+async function storeSaveFiles() {
+  for (const name of listDir(SAVES_DIR)) {
+    const path = `${SAVES_DIR}/${name}`;
+    if (isSaveFile(name)) await putSaveFile(name, py.FS.readFile(path));
+    py.FS.unlink(path);
+  }
+}
+
+// One request at a time, in order (some need a save file fetched first).
+function enqueue(msg) {
+  queue = queue.then(() => dispatch(msg)).catch((err) => console.warn(err));
+}
+
+async function dispatch(msg) {
+  try {
+    if (msg.type === 'export') {
+      await fetchSaveFiles(msg.slot);
+      handleExport(msg);
+    } else if (msg.type === 'import') {
+      handleImport(msg);
+    } else {
+      const path = String(msg.path || '').split('?')[0];
+      if (msg.method === 'POST' && path === '/api/load') {
+        let slot = null;
+        try { slot = JSON.parse(msg.body || '{}').slot_name; } catch (err) { slot = null; }
+        if (slot) await fetchSaveFiles(slot);
+      }
+      handleRequest(msg);
+      if (msg.method === 'DELETE' && path.startsWith('/api/saves/')) {
+        const hex = slotHex(decodeURIComponent(path.slice('/api/saves/'.length)));
+        await deleteSaveFile(`${hex}.nms`);
+        await deleteSaveFile(`${hex}.json.z`);
+      }
+    }
+  } finally {
+    await storeSaveFiles();
+  }
 }
 
 function handleRequest({ id, method, path, body }) {
@@ -181,7 +284,7 @@ async function persistNow() {
 self.onmessage = (event) => {
   const msg = event.data || {};
   if (msg.type === 'request' || msg.type === 'export' || msg.type === 'import') {
-    if (ready) dispatch(msg);
+    if (ready) enqueue(msg);
     else waiting.push(msg);
   } else if (msg.type === 'flush') {
     persistNow();

@@ -773,6 +773,20 @@ def migrate_track_pool(state: dict):
     state["track_pool_version"] = TRACK_POOL_VERSION
 
 
+def release_state():
+    """Drop the live league from the engine (its memory can be reused)
+    before another one is loaded."""
+    for name in STATE_VARS:
+        setattr(engine, name, None)
+    engine._CUP_WIN_NUMBERS_CACHE["key"] = None
+    engine._CUP_WIN_NUMBERS_CACHE["index"] = {}
+    try:
+        engine._senior_cache.update(key=None, pool={})
+        engine.lower_series_entry_lists = {}
+    except Exception:
+        pass
+
+
 def load_state(state: dict):
     """Push a state dict into engine.py's module globals, making it the
     'live' game that all of engine.py's functions will read/write.

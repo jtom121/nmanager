@@ -29,6 +29,9 @@ import zlib
 from urllib.parse import parse_qs, unquote, urlparse
 
 CURRENT_FILE = "current.nms"
+# Save files live here only while being read or written; the worker keeps
+# them in the browser's storage otherwise (engine-worker.js).
+SAVE_BLOB_DIR = "/nmsaves"
 LEGACY_CURRENT_FILE = "current.pkl.z"  # before NMAlpha-0.2.3.9.0
 _routes = []
 _main = None
@@ -196,6 +199,7 @@ def start(data_dir, quiet=True):
         sys.stdout = _Quiet()
     from app import db
     db.FILE_STORAGE_DIR = data_dir
+    db.SAVE_BLOB_DIR = SAVE_BLOB_DIR
     from app import main
     _main = main
     main.RESTORE_AFTER_FAILURE = _restore_after_failure

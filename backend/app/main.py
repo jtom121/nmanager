@@ -1790,7 +1790,27 @@ def list_saves():
 def load_game(req: SaveRequest):
     global CURRENT_STATE, CURRENT_SLOT_NAME
     slot_name = req.slot_name.strip()
-    loaded = db.load_game_state(slot_name)
+    if not db.save_exists(slot_name):
+        raise HTTPException(status_code=404, detail=f"No save found named '{slot_name}'.")
+    if RESTORE_AFTER_FAILURE is not None and CURRENT_STATE is not None:
+        # The browser version: let go of the league in progress before
+        # reading the save, so a phone never holds two long leagues at
+        # once (it's already kept in storage, and comes back if the save
+        # can't be read).
+        with game_lock:
+            CURRENT_STATE = None
+            state.release_state()
+        import gc
+        gc.collect()
+        try:
+            loaded = db.load_game_state(slot_name)
+        except BaseException:
+            loaded = None
+        if loaded is None:
+            RESTORE_AFTER_FAILURE()
+            raise HTTPException(status_code=400, detail=f"The save '{slot_name}' couldn't be read.")
+    else:
+        loaded = db.load_game_state(slot_name)
     if loaded is None:
         raise HTTPException(status_code=404, detail=f"No save found named '{slot_name}'.")
     with game_lock:

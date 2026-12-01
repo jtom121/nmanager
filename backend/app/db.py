@@ -43,8 +43,21 @@ def _saves_dir():
     return os.path.join(FILE_STORAGE_DIR, "saves")
 
 
+# (Browser version) Where save files are put while one is being read or
+# written. The browser keeps them in its own storage the rest of the time
+# (see engine-worker.js), so a phone isn't holding every save in memory.
+# None: alongside index.json.
+SAVE_BLOB_DIR: Optional[str] = None
+
+
+def _blob_dir():
+    path = SAVE_BLOB_DIR or _saves_dir()
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
 def _save_file(slot_name: str):
-    return os.path.join(_saves_dir(), slot_name.encode("utf-8").hex() + ".json.z")
+    return os.path.join(_blob_dir(), slot_name.encode("utf-8").hex() + ".json.z")
 
 
 def _read_json_file(path, default):
@@ -227,7 +240,7 @@ def read_state_file(path) -> dict:
 
 
 def _state_file(slot_name: str):
-    return os.path.join(_saves_dir(), slot_name.encode("utf-8").hex() + ".nms")
+    return os.path.join(_blob_dir(), slot_name.encode("utf-8").hex() + ".nms")
 
 
 def get_connection():
@@ -434,6 +447,12 @@ def save_game_state(slot_name: str, live_state: dict, current_year: int, current
     index[slot_name] = {"current_year": current_year, "current_race": current_race,
                         "updated_at": datetime.now(timezone.utc).isoformat()}
     _write_index(index)
+
+
+def save_exists(slot_name: str) -> bool:
+    if _files_on():
+        return os.path.exists(_state_file(slot_name)) or slot_name in _read_index()
+    return any(s.get("slot_name") == slot_name for s in list_saves())
 
 
 def load_game_state(slot_name: str) -> Optional[dict]:

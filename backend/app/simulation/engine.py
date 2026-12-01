@@ -35515,6 +35515,7 @@ def ensure_extra_series():
     for key in EXTRA_SERIES_KEYS:
         if is_series_enabled(key):
             fit_extra_series_results_history(key)
+    fit_existing_extra_series_drivers()
 
 
 def extra_series_of(source):
@@ -35916,10 +35917,10 @@ def generate_extra_series_driver(key, rng):
         skill = rng.randint(64, 70)
     roll = rng.random()
     age = rng.randint(18, 23) if roll < 0.45 else rng.randint(24, 32) if roll < 0.8 else rng.randint(33, 44)
-    road_bias = 6 if all(extra_track_info(key, t)["type"] == "road_course" for t in (extra_series_defs[key].get("tracks") or {})) else 0
-
-    def rating(spread_low, spread_high, bias=0):
-        return max(35, min(120, skill + bias + rng.randint(spread_low, spread_high)))
+    if women:
+        skill = min(74, skill + rng.randint(2, 8))
+    # Better at the kinds of track the series races most.
+    ratings = extra_series_track_ratings(key, skill, rng)
 
     makes = get_active_manufacturers() if "get_active_manufacturers" in globals() else ["Chevrolet", "Ford", "Toyota"]
     driver = {
@@ -35928,18 +35929,14 @@ def generate_extra_series_driver(key, rng):
         "skill": skill,
         "consistency": rng.randint(50, 85),
         "aggression": rng.randint(55, 92),
-        "intermediate": rating(-8, 8),
-        "short_track": rating(-6, 10),
-        "superspeedway": rating(-10, 4),
-        "road_course": max(35, min(150, skill + road_bias + rng.randint(-6, 14))),
+        **ratings,
+        "track_mix_fit": 1,
         "manufacturer": rng.choice(makes),
         "team": "None",
         "contract_years": 1,
         "gender": "female" if women or rng.randint(1, 1000) <= 30 else "male",
         "series_only": key,
     }
-    if women:
-        driver["skill"] = skill = min(74, skill + rng.randint(2, 8))
     if country == "USA":
         firsts = FEMALE_PROSPECT_FIRST_NAMES if driver["gender"] == "female" else PROSPECT_FIRST_NAMES
         taken = get_all_known_driver_names()
@@ -35955,6 +35952,50 @@ def generate_extra_series_driver(key, rng):
         apply_nationality(driver, country, rng, known=get_all_known_driver_names())
     prospects.append(driver)
     return driver
+
+
+TRACK_RATING_KEYS = ("intermediate", "short_track", "superspeedway", "road_course")
+# A series' drivers rate up to this much higher at a kind of track the
+# whole schedule is made of (in proportion to its share of the races)...
+EXTRA_SERIES_TRACK_FIT = 24
+# ...from this far below their overall rating at a kind it never races.
+EXTRA_SERIES_TRACK_BASE = -4
+
+
+def extra_series_track_mix(key):
+    """{track type: share of the series' races} (dirt counts as short
+    track)."""
+    d = extra_series_defs.get(key) or {}
+    if d.get("category") == "international":
+        types = [extra_track_info(key, t)["type"] for t in d.get("rounds") or [] if t in (d.get("tracks") or {})]
+    else:
+        types = [slot["type"] for slot in extra_series_plan(key)]
+    types = ["short_track" if t == "dirt_track" else t for t in types if t]
+    if not types:
+        return {t: 0.25 for t in TRACK_RATING_KEYS}
+    return {t: types.count(t) / len(types) for t in TRACK_RATING_KEYS}
+
+
+def extra_series_track_ratings(key, skill, rng):
+    mix = extra_series_track_mix(key)
+    out = {}
+    for track in TRACK_RATING_KEYS:
+        value = skill + EXTRA_SERIES_TRACK_BASE + round(mix.get(track, 0) * EXTRA_SERIES_TRACK_FIT) + rng.randint(-6, 8)
+        out[track] = max(35, min(150 if track == "road_course" else 120, value))
+    return out
+
+
+def fit_existing_extra_series_drivers():
+    """Drivers made before ratings followed the schedule's mix of tracks:
+    raise them where their series races most (once; nothing goes down)."""
+    for p in prospects:
+        key = extra_series_of(p)
+        if not key or p.get("track_mix_fit"):
+            continue
+        rng = random.Random(f"track-mix-fit:{p.get('name')}")
+        for track, value in extra_series_track_ratings(key, p.get("skill", 55), rng).items():
+            p[track] = max(p.get(track, 0) or 0, value)
+        p["track_mix_fit"] = 1
 
 
 def ensure_extra_series_ready(key):
