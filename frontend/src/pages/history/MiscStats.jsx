@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../../api/client';
-import { useApiData } from '../../api/useApiData';
+import { useApiData, useSeriesInfo } from '../../api/useApiData';
 import { Loading, ErrorBox, EmptyState } from '../../components/Common';
 import { DriverNameLink } from '../../components/DriverCardModal';
 import { TeamNameLink } from '../../components/TeamCardModal';
@@ -10,6 +10,7 @@ import NumberBadge from '../../components/NumberBadge';
 import { ordinal } from '../../format';
 import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSort';
 import RaceResultSummary, { RaceEventsModal } from '../../components/RaceResultSummary';
+import { LowerRaceResultBox } from './RaceWinnerLookup';
 
 const MISC_TABS = [
   // Win-related records
@@ -72,27 +73,56 @@ function DriverWithNumber({ driver, number, colors, alt, openDriver }) {
 // A Cup race's full results in a pop-up, for lists of things that happened
 // in a given race: clicking the row opens it (clicks on a driver or team
 // name inside the row still open that instead).
+// (series: another series' key for its race -- Show All Series.)
 function useRaceResults() {
   const [race, setRace] = useState(null);
-  const rowProps = (year, raceIndex) => (year != null && raceIndex != null && raceIndex >= 0
+  const rowProps = (year, raceIndex, series = null) => (year != null && raceIndex != null && raceIndex >= 0
     ? {
         className: 'clickable-row',
         title: 'View the full results',
-        onClick: (e) => { if (!e.target.closest('button, a')) setRace({ year, raceIndex }); },
+        onClick: (e) => {
+          if (!e.target.closest('button, a')) setRace({ year, raceIndex, series: series && series !== 'cup' ? series : null });
+        },
       }
     : {});
-  const RaceModal = () => (race ? (
+  const RaceModal = ({ openDriver }) => (race ? (
     <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setRace(null); }}>
       <div className="modal-card wide">
         <button className="modal-close" onClick={() => setRace(null)} aria-label="Close">X</button>
-        <RaceResultSummary raceIndex={race.raceIndex} year={race.year} defaultShowFull onClose={() => setRace(null)} />
-        <div className="cta-row">
-          <button className="cta secondary" onClick={() => setRace(null)}>CLOSE</button>
-        </div>
+        {race.series ? (
+          <LowerRaceResultBox series={race.series} year={race.year} raceIndex={race.raceIndex} openDriver={openDriver}
+            defaultShowFull onClose={() => setRace(null)} />
+        ) : (
+          <>
+            <RaceResultSummary raceIndex={race.raceIndex} year={race.year} defaultShowFull onClose={() => setRace(null)} />
+            <div className="cta-row">
+              <button className="cta secondary" onClick={() => setRace(null)}>CLOSE</button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   ) : null);
   return { rowProps, RaceModal };
+}
+
+// Show All Series: oldest to newest by the week each race ran (Cup weeks),
+// then in the series' order; else the Cup-only lists' usual year sort.
+function sortIncidentRows(rows, dir, allSeries) {
+  if (!allSeries || !Array.isArray(rows)) return sortByYear(rows, dir);
+  const week = (r) => r.week ?? r.race_index ?? ((r.race_number ?? 1) - 1);
+  const sorted = rows.map((row, index) => ({ row, index })).sort((a, b) =>
+    (Number(a.row.year) || 0) - (Number(b.row.year) || 0)
+    || (Number(week(a.row)) || 0) - (Number(week(b.row)) || 0)
+    || (a.row.series_rank ?? 0) - (b.row.series_rank ?? 0)
+    || a.index - b.index).map((x) => x.row);
+  return dir === 'asc' ? sorted : sorted.reverse();
+}
+
+// The Series column (Show All Series), in the player's names.
+function SeriesCell({ row }) {
+  const seriesInfo = useSeriesInfo();
+  return <td style={{ whiteSpace: 'nowrap' }}>{seriesInfo.name(row.series_key || 'cup') || row.series_label}</td>;
 }
 
 // Merges a row's own class name with the clickable-row props.
@@ -101,8 +131,8 @@ function withRowClass(props, className) {
   return { ...props, className: [className, props.className].filter(Boolean).join(' ') };
 }
 
-function Flips() {
-  const { data, error, loading, refetch } = useApiData(() => api.historyMiscFlips(), []);
+function Flips({ allSeries = false }) {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscFlips(allSeries), [allSeries]);
   const [dir, setDir] = useYearSort();
   const { rowProps, RaceModal } = useRaceResults();
   const { openDriver, Modals } = useNameCardModals();
@@ -114,11 +144,12 @@ function Flips() {
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
         <table className="freeze-year">
-          <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Rolls</th></tr></thead>
+          <thead><tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Rolls</th></tr></thead>
           <tbody>
-            {sortByYear(data, dir).map((f, idx) => (
-              <tr key={idx} {...rowProps(f.year, f.race_number - 1)}>
+            {sortIncidentRows(data, dir, allSeries).map((f, idx) => (
+              <tr key={idx} {...rowProps(f.year, f.race_number - 1, f.series_key)}>
                 <td>{f.year}</td>
+                {allSeries && <SeriesCell row={f} />}
                 <td>{f.race_number ?? '—'}</td>
                 <td>{f.race_name || f.track}</td>
                 <NumberCell number={f.number} colors={f.number_colors} alt={f.number_colors_alt} driver={f.driver} />
@@ -129,7 +160,7 @@ function Flips() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
@@ -176,14 +207,14 @@ function MostDominantRaces() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
 }
 
-function PhotoFinishes() {
-  const { data, error, loading, refetch } = useApiData(() => api.historyMiscPhotoFinishes(), []);
+function PhotoFinishes({ allSeries = false }) {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscPhotoFinishes(allSeries), [allSeries]);
   const { rowProps, RaceModal } = useRaceResults();
   const { openDriver, Modals } = useNameCardModals();
   const [dir, setDir] = useYearSort();
@@ -195,7 +226,7 @@ function PhotoFinishes() {
   // Closest = smallest margin between the winner and second place.
   const rows = sortMode === 'closest'
     ? [...data].sort((a, b) => (a.margin ?? 999) - (b.margin ?? 999))
-    : sortByYear(data, dir);
+    : sortIncidentRows(data, dir, allSeries);
   const anyThird = data.some((f) => f.three_wide && f.third);
   return (
     <div>
@@ -212,14 +243,15 @@ function PhotoFinishes() {
         <table className="freeze-year">
           <thead>
             <tr>
-              <th>Year</th><th>Race #</th><th>Race</th><th>Winner</th><th>2nd</th><th>Margin</th>
+              <th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>Winner</th><th>2nd</th><th>Margin</th>
               {anyThird && <><th>3rd</th><th>Margin</th></>}
             </tr>
           </thead>
           <tbody>
             {rows.map((f, idx) => (
-              <tr key={idx} {...rowProps(f.year, f.race_number - 1)}>
+              <tr key={idx} {...rowProps(f.year, f.race_number - 1, f.series_key)}>
                 <td>{f.year}</td>
+                {allSeries && <SeriesCell row={f} />}
                 <td>{f.race_number ?? '—'}</td>
                 <td>{f.race_name || f.track}</td>
                 <td><DriverWithNumber driver={f.winner} number={f.winner_number} colors={f.winner_number_colors} alt={f.winner_number_colors_alt} openDriver={openDriver} /></td>
@@ -236,14 +268,14 @@ function PhotoFinishes() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
 }
 
-function Injuries() {
-  const { data, error, loading, refetch } = useApiData(() => api.historyMiscInjuries(), []);
+function Injuries({ allSeries = false }) {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscInjuries(allSeries), [allSeries]);
   const [dir, setDir] = useYearSort();
   const { rowProps, RaceModal } = useRaceResults();
   const { openDriver, openTeam, Modals } = useNameCardModals();
@@ -255,11 +287,12 @@ function Injuries() {
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
         <table className="freeze-year">
-          <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Out For</th><th>Substitute</th></tr></thead>
+          <thead><tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Out For</th><th>Substitute</th></tr></thead>
           <tbody>
-            {sortByYear(data, dir).map((i, idx) => (
-              <tr key={idx} {...rowProps(i.year, i.race_index)}>
+            {sortIncidentRows(data, dir, allSeries).map((i, idx) => (
+              <tr key={idx} {...rowProps(i.year, i.race_index, i.series_key)}>
                 <td>{i.year}</td>
+                {allSeries && <SeriesCell row={i} />}
                 <td>{i.race_index != null ? i.race_index + 1 : '—'}</td>
                 <td>{i.race}</td>
                 <NumberCell number={i.number} colors={i.number_colors} driver={i.driver} />
@@ -272,14 +305,14 @@ function Injuries() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
 }
 
-function Suspensions() {
-  const { data, error, loading, refetch } = useApiData(() => api.historyMiscSuspensions(), []);
+function Suspensions({ allSeries = false }) {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscSuspensions(allSeries), [allSeries]);
   const [dir, setDir] = useYearSort();
   const { rowProps, RaceModal } = useRaceResults();
   const { openDriver, openTeam, Modals } = useNameCardModals();
@@ -291,11 +324,12 @@ function Suspensions() {
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
         <table className="freeze-year">
-          <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Length</th><th>Reason</th></tr></thead>
+          <thead><tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Length</th><th>Reason</th></tr></thead>
           <tbody>
-            {sortByYear(data, dir).map((s, idx) => (
-              <tr key={idx} {...rowProps(s.year, s.race_index)}>
+            {sortIncidentRows(data, dir, allSeries).map((s, idx) => (
+              <tr key={idx} {...rowProps(s.year, s.race_index, s.series_key)}>
                 <td>{s.year}</td>
+                {allSeries && <SeriesCell row={s} />}
                 <td>{s.race_index != null ? s.race_index + 1 : '—'}</td>
                 <td>{s.race}</td>
                 <NumberCell number={s.number} colors={s.number_colors} driver={s.driver} />
@@ -311,7 +345,7 @@ function Suspensions() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
@@ -556,7 +590,7 @@ function FirstTimeWinners() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
@@ -600,14 +634,14 @@ function WeekendSweeps() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
 }
 
-function Disqualifications() {
-  const { data, error, loading, refetch } = useApiData(() => api.historyMiscDisqualifications(), []);
+function Disqualifications({ allSeries = false }) {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscDisqualifications(allSeries), [allSeries]);
   const [dir, setDir] = useYearSort();
   const { rowProps, RaceModal } = useRaceResults();
   const { openDriver, openTeam, Modals } = useNameCardModals();
@@ -622,17 +656,18 @@ function Disqualifications() {
       <div className="table-scroll">
         <table className="freeze-year">
           <thead>
-            <tr><th>Year</th><th>Race #</th><th>Race</th><th>Car #</th><th>Driver</th><th>Team</th><th>Finished</th><th>Penalty</th></tr>
+            <tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>Car #</th><th>Driver</th><th>Team</th><th>Finished</th><th>Penalty</th></tr>
           </thead>
           <tbody>
-            {sortByYear(data, dir).map((d, i) => (
-              <tr key={`${d.year}-${d.race_number}-${d.driver}-${i}`} {...withRowClass(rowProps(d.year, d.race_number - 1), d.won_race ? 'lead-row' : '')}>
+            {sortIncidentRows(data, dir, allSeries).map((d, i) => (
+              <tr key={`${d.year}-${d.series_key || ''}-${d.race_number}-${d.driver}-${i}`} {...withRowClass(rowProps(d.year, d.race_number - 1, d.series_key), d.won_race ? 'lead-row' : '')}>
                 <td>{d.year}</td>
+                {allSeries && <SeriesCell row={d} />}
                 <td>{d.race_number}</td>
                 <td>{d.race}</td>
                 <td><NumberBadge number={d.number} colors={d.number_colors} driverName={d.driver} size="sm" /></td>
                 <td><DriverNameLink name={d.driver} onOpen={openDriver} /></td>
-                <td><TeamNameLink name={d.team} onOpen={openTeam} /></td>
+                <td>{d.team ? <TeamNameLink name={d.team} onOpen={openTeam} /> : '—'}</td>
                 <td>{d.finished ? ordinal(d.finished) : '—'}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{d.points_penalty ? `-${d.points_penalty} pts` : '—'}</td>
               </tr>
@@ -640,14 +675,14 @@ function Disqualifications() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
 }
 
-function PostRaceFights() {
-  const { data, error, loading, refetch } = useApiData(() => api.historyMiscPostRaceFights(), []);
+function PostRaceFights({ allSeries = false }) {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscPostRaceFights(allSeries), [allSeries]);
   const [dir, setDir] = useYearSort();
   const { rowProps, RaceModal } = useRaceResults();
   const { openDriver, Modals } = useNameCardModals();
@@ -662,12 +697,13 @@ function PostRaceFights() {
       <div className="table-scroll">
         <table className="freeze-year">
           <thead>
-            <tr><th>Year</th><th>Race #</th><th>Race</th><th>Drivers</th><th>What Happened</th></tr>
+            <tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>Drivers</th><th>What Happened</th></tr>
           </thead>
           <tbody>
-            {sortByYear(data, dir).map((f, i) => (
-              <tr key={`${f.year}-${f.race_number}-${i}`} {...rowProps(f.year, f.race_number - 1)}>
+            {sortIncidentRows(data, dir, allSeries).map((f, i) => (
+              <tr key={`${f.year}-${f.series_key || ''}-${f.race_number}-${i}`} {...rowProps(f.year, f.race_number - 1, f.series_key)}>
                 <td>{f.year}</td>
+                {allSeries && <SeriesCell row={f} />}
                 <td>{f.race_number}</td>
                 <td>{f.race}</td>
                 <td>
@@ -686,7 +722,7 @@ function PostRaceFights() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
@@ -749,7 +785,7 @@ function OneTwoFinishes() {
       <div className="box-title" style={{ marginTop: '1.5rem' }}>1-2 FINISHES</div>
       <FinishesTable rows={sortByYear(data?.one_two, dir)} openDriver={openDriver} openTeam={openTeam} rowProps={rowProps}
         emptyText="No team has finished 1-2 in a race yet." />
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
@@ -783,7 +819,7 @@ function GrandSlams() {
           </tbody>
         </table>
       </div>
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
@@ -856,7 +892,7 @@ function PoleAwards() {
           </div>
         </div>
       )}
-      <RaceModal />
+      <RaceModal openDriver={openDriver} />
       <Modals />
     </div>
   );
@@ -1446,13 +1482,26 @@ const MISC_COMPONENTS = {
   'Duel Winners': DuelWinners,
 };
 
+// The incident lists Show All Series covers (the rest are Cup Series lists).
+const ALL_SERIES_TABS = ['Photo Finishes', 'Flips', 'Injuries', 'Suspensions', 'Disqualifications', 'Post-Race Fights'];
+
 export default function MiscStats() {
   const [tab, setTab] = useState(MISC_TABS[0]);
+  const [allSeries, setAllSeries] = useState(false);
   const Component = MISC_COMPONENTS[tab];
+  const canShowAll = ALL_SERIES_TABS.includes(tab);
 
   return (
     <div className="box">
-      <div className="box-title">MISC. STATS</div>
+      <div className="box-title-row">
+        <div className="box-title">MISC. STATS</div>
+        {canShowAll && (
+          <button type="button" className={`nav-btn small-toggle${allSeries ? ' active' : ''}`} aria-pressed={allSeries}
+            onClick={() => setAllSeries((on) => !on)}>
+            {allSeries ? 'CUP SERIES ONLY' : 'SHOW ALL SERIES'}
+          </button>
+        )}
+      </div>
       <label style={{ display: 'block', marginBottom: '0.875rem' }}>
         <span className="muted" style={{ display: 'block', fontSize: '0.85rem', marginBottom: '0.25rem' }}>Category</span>
         <select value={tab} onChange={(e) => setTab(e.target.value)} style={{ width: '100%' }}>
@@ -1461,7 +1510,7 @@ export default function MiscStats() {
           ))}
         </select>
       </label>
-      <Component />
+      <Component allSeries={canShowAll && allSeries} />
     </div>
   );
 }

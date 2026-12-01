@@ -16,11 +16,14 @@ const WIN_SECTIONS = [
  */
 export default function LowerSeriesWinsSections({ driver }) {
   const seriesInfo = useSeriesInfo();
+  const rank = (key) => { const i = seriesInfo.allLower.indexOf(key); return i < 0 ? 999 : i; };
   return (
     <>
       {[...WIN_SECTIONS, ...seriesInfo.allLower
         .filter((k) => !WIN_SECTIONS.some((sec) => sec.series === k))
-        .map((k) => ({ key: `${k}_series_wins`, series: k }))].map(({ key, series }) => {
+        .map((k) => ({ key: `${k}_series_wins`, series: k }))]
+        .sort((a, b) => rank(a.series) - rank(b.series))
+        .map(({ key, series }) => {
         const heading = `${seriesInfo.name(series).toUpperCase()} WINS`;
         const wins = driver[key];
         if (!wins || wins.length === 0) return null;

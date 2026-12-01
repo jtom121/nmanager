@@ -4360,9 +4360,13 @@ def get_race_number_for_track(track):
 
 
 def record_flip_incidents_for_session(session):
-    race_number = get_race_number_for_track(session.get("track", {}))
-    race_name = get_race_display_name(session.get("track", {})) if 'get_race_display_name' in globals() else session.get("track", {}).get("race_name", session.get("track", {}).get("name", "Unknown"))
-    track_name = session.get("track", {}).get("name", "Unknown")
+    meta = session.get("history_meta")
+    if meta:
+        race_number, race_name, track_name = meta["race_number"], meta["race_name"], meta["track"]
+    else:
+        race_number = get_race_number_for_track(session.get("track", {}))
+        race_name = get_race_display_name(session.get("track", {})) if 'get_race_display_name' in globals() else session.get("track", {}).get("race_name", session.get("track", {}).get("name", "Unknown"))
+        track_name = session.get("track", {}).get("name", "Unknown")
 
     for incident in session.get("incidents", []):
         if incident.get("type") != "Flip" or incident.get("recorded"):
@@ -4376,6 +4380,8 @@ def record_flip_incidents_for_session(session):
             "rolls": incident.get("rolls", 0),
             "note": incident.get("text", "")
         })
+        if meta:
+            flip_database[-1].update(_history_meta_row(meta, session, incident.get("driver")))
         incident["recorded"] = True
 
 
@@ -4385,9 +4391,13 @@ def record_photo_finish_for_session(session, margin):
     if len(results) < 2:
         return
 
-    race_number = get_race_number_for_track(session.get("track", {}))
-    race_name = get_race_display_name(session.get("track", {})) if 'get_race_display_name' in globals() else session.get("track", {}).get("race_name", session.get("track", {}).get("name", "Unknown"))
-    track_name = session.get("track", {}).get("name", "Unknown")
+    meta = session.get("history_meta")
+    if meta:
+        race_number, race_name, track_name = meta["race_number"], meta["race_name"], meta["track"]
+    else:
+        race_number = get_race_number_for_track(session.get("track", {}))
+        race_name = get_race_display_name(session.get("track", {})) if 'get_race_display_name' in globals() else session.get("track", {}).get("race_name", session.get("track", {}).get("name", "Unknown"))
+        track_name = session.get("track", {}).get("name", "Unknown")
     winner = results[0]
     runner_up = results[1]
 
@@ -4406,6 +4416,15 @@ def record_photo_finish_for_session(session, margin):
         photo_finish_database[-1]["three_wide"] = True
         photo_finish_database[-1]["third"] = results[2].get("driver", "Unknown")
         photo_finish_database[-1]["third_margin"] = third_margin
+    if meta:
+        row = photo_finish_database[-1]
+        row["series"] = meta["series"]
+        row["week"] = meta.get("week")
+        for role in ("winner", "runner_up", "third"):
+            if row.get(role):
+                for key, value in _history_meta_row(meta, session, row[role]).items():
+                    if key not in ("series", "week"):
+                        row[f"{role}_{key}"] = value
 
 
 def get_top_stat_driver(stat_name):
@@ -7109,39 +7128,188 @@ def simulate_lower_series_dnfs(field_names, track_type, race_laps):
 LOWER_SERIES_LEAD_CHANGE_BASE = {"superspeedway": 16, "intermediate": 9, "road_course": 5}
 
 
-def start_lower_series_events(series, track, race_laps, scored, dnfs, variance):
+def _timeline_race(item, field):
+    """A history row's race for a driver's timeline: another series' race
+    says which series ("Phoenix 150 (Truck Series)")."""
+    race = item.get(field) or "Unknown race"
+    series = item.get("series")
+    return f"{race} ({LOWER_SERIES_LABELS.get(series, series)})" if series else race
+
+
+def lower_series_is_finale(series, slot):
+    """Whether race `slot` is the series' last race of the season."""
+    if series in EXTRA_SERIES_KEYS:
+        return slot == len(extra_series_plan(series)) - 1
+    weeks = [i for i in range(len(schedule)) if is_lower_series_week(series, i)]
+    return bool(weeks) and slot == weeks[-1]
+
+
+def lower_series_count_series(name, race_series):
+    """Whose races an injury or suspension from another series' race counts
+    down in: the Cup Series' (None) for a driver with a Cup ride, else the
+    series the driver races in (an International/W/Senior driver's own
+    series, the EV or Junior Series, their National/Truck/ARCA series), else
+    the series of the race it happened in. Either way it keeps them out of
+    every series until it's over."""
+    if name in get_cup_seat_holder_names():
+        return None
+    source = get_lower_series_source(name)
+    if isinstance(source, dict):
+        own = extra_series_of(source)
+        if own in EXTRA_SERIES_KEYS and is_series_enabled(own):
+            return own
+        if is_ev_specialist(source) and is_series_enabled("ev"):
+            return "ev"
+    if is_series_enabled("junior") and name in get_junior_series_regulars():
+        return "junior"
+    home = LOWER_SERIES_KEY_BY_LABEL.get(get_driver_lower_series(name) or "")
+    if home in LOWER_SERIES_KEYS and is_series_enabled(home):
+        return home
+    return race_series
+
+
+def _history_meta_row(meta, session, driver):
+    """series/number/colors/team of a car in another series' race, for a
+    Flip or Photo Finish history row."""
+    row = next((r for r in session.get("race_results") or [] if r.get("driver") == driver), {})
+    out = {"series": meta["series"], "week": meta.get("week"), "number": row.get("number"), "team": row.get("team")}
+    if row.get("number_colors"):
+        out["number_colors"] = row["number_colors"]
+    return out
+
+
+def _lower_series_champion_celebration(session):
+    """The finale of another series: its champion celebrates the title."""
+    series = session.get("lower_series")
+    champion = get_lower_series_champion(series)
+    if not champion or champion == "N/A":
+        return None
+    years = [y for y in lower_series_standings_dict(series) if isinstance(y, int) and y < current_year]
+    titles = 1 + sum(1 for y in years if get_lower_series_champion(series, year=y) == champion)
+    count = TITLE_COUNT_WORDS.get(titles, ordinal(titles))
+    label = LOWER_SERIES_LABELS.get(series, "series")
+    return f"{champion} celebrates winning the {label} championship for the {count} time in Victory Lane!", champion
+
+
+def decide_lower_series_disqualifications(scored, rows_by_name, is_finale):
+    """Post-race inspection for another series' race, at the Cup Series'
+    rates (never in the finale): now and then a single car (usually a top-3
+    finisher) or, rarely, a team's whole lineup fails. Returns the
+    disqualification records ({"driver", "number", "team", "finished",
+    "type", "points_penalty"})."""
+    order = [e["driver"] for e, _s in scored]
+    if is_finale or len(order) < 4:
+        return []
+    roll = random.random()
+    picked, dq_type = [], "Single car"
+    if roll < POST_RACE_TEAM_DQ_CHANCE:
+        by_team = {}
+        for name in order:
+            team_name = (rows_by_name.get(name) or {}).get("team")
+            if team_name:
+                by_team.setdefault(team_name, []).append(name)
+        multi = [cars for cars in by_team.values() if len(cars) >= 2]
+        if multi:
+            picked, dq_type = random.choice(multi), "Team"
+    if not picked and roll < POST_RACE_TEAM_DQ_CHANCE + POST_RACE_DQ_CHANCE:
+        mechanical = [n for n in order if (rows_by_name.get(n) or {}).get("status") in MECHANICAL_DNF_STATUSES]
+        picked = [random.choice(mechanical) if mechanical and random.random() < 0.2 else random.choice(order[:3])]
+    if not picked:
+        return []
+    if dq_type == "Team":
+        penalty = random.randrange(75, 151, 5)
+    else:
+        penalty = random.randrange(20, 76, 5) if random.random() < POST_RACE_DQ_POINTS_PENALTY_CHANCE else 0
+    entries = {e["driver"]: e for e, _s in scored}
+    records = []
+    for name in sorted(picked, key=order.index):
+        row = rows_by_name.get(name) or {}
+        records.append({
+            "driver": name, "number": entries[name].get("number"), "team": row.get("team"),
+            "finished": order.index(name) + 1, "previous_status": row.get("status", ""),
+            "type": dq_type,
+            "points_penalty": penalty if entries[name].get("scores_points", entries[name].get("full_time")) else 0,
+        })
+    return records
+
+
+def start_lower_series_events(series, track, race_laps, scored, dnfs, variance, conditions=None):
     """Phase 1, right after the DNFs are rolled: incidents and the
     yellow-flag clock. Updates each DNF's lap in `dnfs` to the settled one
-    (so the finishing order uses it). Returns the event session."""
+    (so the finishing order uses it). Returns the event session.
+    conditions (a points series' race; see _run_lower_series_race()):
+    {"scheduled_laps", "weather", "overtime_laps", "pole", "rained_out",
+    "points_order", "is_finale", "meta"} -- weather, overtime, a flip, cars
+    sent to the rear, a rain delay, like a Cup race. race_laps is then the
+    laps run before any overtime (fewer when rain shortens it)."""
     track_type = track.get("type", "intermediate")
+    full = conditions is not None
+    conditions = conditions or {}
+    scheduled_laps = int(conditions.get("scheduled_laps") or race_laps)
+    overtime_laps = int(conditions.get("overtime_laps") or 0)
+    weather = conditions.get("weather") or {}
     rows = []
     for entry, score in scored:
         name = entry["driver"]
         dnf = dnfs.get(name)
         rows.append({
-            "driver": name, "number": entry.get("number"),
+            "driver": name, "number": entry.get("number"), "number_colors": entry.get("number_colors"),
             "team": (get_driver_development_team(name, None) or {}).get("name"),
             "status": dnf["status"] if dnf else "Running",
             "dnf_lap": dnf["lap"] if dnf else None,
             "performance": score, "pace_performance": score, "laps_led": 0, "laps_down": 0,
         })
-    lineup = sorted(rows, key=lambda r: r["performance"] + random.uniform(-variance, variance), reverse=True)
-    for start, row in enumerate(lineup, start=1):
-        row["start"] = start
+    if conditions.get("rained_out"):
+        order = {name: i for i, name in enumerate(conditions.get("points_order") or [])}
+        lineup = sorted(rows, key=lambda r: order.get(r["driver"], len(order)))
+    else:
+        lineup = sorted(rows, key=lambda r: r["performance"] + random.uniform(-variance, variance), reverse=True)
+        pole = conditions.get("pole")
+        if pole:
+            lineup.sort(key=lambda r: r["driver"] != pole)
+    stage_ends = ([max(1, round(scheduled_laps * pct)) for pct in LOWER_SERIES_STAGE_END_PCT]
+                  if stages_enabled and series not in ("arca", "exhibition") + OWN_CAR_SERIES else [])  # ARCA, EV, Junior and exhibition races have no stages
     session = {
         "series": series,
-        "track": dict(track, laps=race_laps),
-        "race_laps": race_laps, "scheduled_laps": race_laps,
+        "track": dict(track, laps=scheduled_laps),
+        "race_laps": race_laps + overtime_laps, "scheduled_laps": scheduled_laps,
         "race_results": rows, "qualifying_results": lineup,
-        "weather_type": "clear", "overtime": False,
-        "stage_end_laps": ([max(1, round(race_laps * pct)) for pct in LOWER_SERIES_STAGE_END_PCT]
-                           if stages_enabled and series not in ("arca", "exhibition") + OWN_CAR_SERIES else []),  # ARCA, EV, Junior and exhibition races have no stages
+        "weather_type": weather.get("type", "clear"), "weather_note": weather.get("note", ""),
+        "overtime": bool(overtime_laps), "overtime_laps": overtime_laps,
+        "stage_end_laps": [end for end in stage_ends if end < race_laps],
     }
+    if full:
+        session.update({
+            "lower_series": series, "is_finale": bool(conditions.get("is_finale")),
+            "qualifying_rained_out": bool(conditions.get("rained_out")),
+            "history_meta": conditions.get("meta"),
+            "display_race_name": (conditions.get("meta") or {}).get("race_name"),
+        })
+        apply_start_from_rear_penalties(session)
+        lineup = session["qualifying_results"]
+    for start, row in enumerate(lineup, start=1):
+        row["start"] = start
     by_name = {r["driver"]: r for r in rows}
-    running = [r["driver"] for r in rows if r["driver"] not in dnfs]
     profile = get_incident_profile(track_type)
     distance = race_distance_factor(session)
     incidents = []
+
+    if full:
+        # Now and then a car flips -- most often on a superspeedway (as in
+        # the Cup Series). It's a car that crashed out, or one from the back
+        # half that goes out right there.
+        flip_chance = 30 if track_type == "superspeedway" else 4 if track_type == "road_course" else 1
+        if rows and random.uniform(0, 100) < flip_chance * distance:
+            crashed = [name for name, dnf in dnfs.items() if "Crash" in dnf["status"]]
+            name = random.choice(crashed) if crashed else random.choice(
+                [r["driver"] for r in rows[max(8, len(rows) // 3):]] or [r["driver"] for r in rows])
+            lap = dnfs[name]["lap"] if name in dnfs else max(1, min(race_laps, int(random.uniform(0.22, 0.97) * race_laps)))
+            dnfs[name] = {"status": "DNF - Flip", "lap": lap}
+            by_name[name].update({"status": "DNF - Flip", "dnf_lap": lap})
+            rolls = random.randint(1, 8 if track_type == "superspeedway" else 4)
+            incidents.append({"type": "Flip", "driver": name, "rolls": rolls, "lap": lap,
+                              "text": f"{name} flipped, and rolled {rolls} times on lap {lap}!"})
+    running = [r["driver"] for r in rows if r["driver"] not in dnfs]
 
     crash_laps = {}
     for name, dnf in dnfs.items():
@@ -7178,7 +7346,11 @@ def start_lower_series_events(series, track, race_laps, scored, dnfs, variance):
     incidents.sort(key=lambda i: i["lap"])
     session["incidents"] = incidents
     apply_minor_race_setbacks(session, rows)
+    if session["overtime"]:
+        enforce_overtime_caution_timing(session)
     space_race_around_cautions(session)
+    if full:
+        maybe_rain_delay(session)
     for name, dnf in dnfs.items():
         if by_name.get(name, {}).get("dnf_lap"):
             dnf["lap"] = by_name[name]["dnf_lap"]
@@ -7210,19 +7382,31 @@ def finish_lower_series_events(session, final_order, stage_winners, fastest_lap_
     session["lead_changes"] = max(1, stochastic_round(base * race_distance_factor(session) * random.uniform(0.6, 1.4)))
     for idx, name in enumerate(stage_winners[:2]):
         session[f"stage_{idx + 1}_results"] = [{"driver": name}]
+    full = bool(session.get("lower_series"))
     maybe_final_lap_caution(session)
     determine_last_lap_pass(session)
     determine_decisive_pass_for_lead(session)
+    if full:
+        maybe_generate_photo_finish(session)
     build_race_lead_timeline(session)
-    session["finish_order_on_track"] = list(final_order)
+    session.setdefault("finish_order_on_track", list(final_order))
     if fastest_lap_driver and fastest_lap_driver in by_name:
         row = by_name[fastest_lap_driver]
         last = (row["dnf_lap"] - 1) if _result_is_dnf(row) else race_laps
         session["fastest_lap"] = {"driver": fastest_lap_driver, "number": row.get("number"),
                                   "lap": random.randint(min(5, max(1, last)), max(1, last))}
         move_fastest_lap_off_cautions(session)
+    if full:
+        record_flip_incidents_for_session(session)
+        maybe_process_race_injuries(session)
+        maybe_process_race_suspensions(session)
     decide_red_flags(session)
     events = build_race_events(session)
+    if full:
+        if session.get("qualifying_rained_out"):
+            events.insert(0, {"phase": "pre", "lap": 0, "tag": "Qualifying",
+                              "text": "Qualifying was rained out -- the field is set by points.", "driver": None})
+        return compact_race_events(events + build_post_race_events(session))
     winner = session["lead_timeline"][-1]["driver"] if session.get("lead_timeline") else final_order[0]
     post = []
     celebration = _post_race_celebration(session, winner)
@@ -7312,12 +7496,26 @@ def _run_lower_series_race(series):
     # variance is left as-is -- pack-racing unpredictability there is
     # intentional and matches how Cup's own superspeedway formula works.
     variance = 70 if track.get("type") == "superspeedway" else 22
+    track_type = track.get("type", "intermediate")
+    is_finale = lower_series_is_finale(series, race_slot)
+    # Weather, as in the Cup Series: rain can shorten an oval race or make a
+    # road course race a wet one (track skill counts for more).
+    weather = determine_race_weather(track_type, is_finale=is_finale)
+    variance += weather.get("variance_bonus", 0)
+    track_weight = 0.75 * (weather.get("road_course_multiplier", 1.35) / 1.35 if track_type == "road_course" else 1.0)
     # Qualifying: who starts on the pole (counted in the standings' Poles
     # column). Same ingredients as the race -- driver, track rating,
     # equipment -- with a single-lap run's smaller spread of luck
     # (superspeedway qualifying is mostly the car, so luck counts more).
     qual_variance = 30 if track.get("type") == "superspeedway" else 14
-    pole_sitter = max(
+    # Now and then rain washes qualifying out and the field lines up by
+    # this season's points (not on road courses, which qualify in the wet).
+    year_points = lower_series_standings_dict(series).get(current_year) or {}
+    points_order = [e["driver"] for e in sorted(
+        field, key=lambda e: (-((year_points.get(e["driver"]) or {}).get("points", -1)), -e["skill"], e["driver"]))]
+    rained_out = track_type != "road_course" and random.Random(
+        f"lower-qual-rain:{league_start_year}:{current_year}:{series}:{race_slot}").randint(1, 100) <= QUALIFYING_RAINOUT_CHANCE
+    pole_sitter = points_order[0] if rained_out else max(
         field,
         key=lambda entry: entry["skill"] * 0.75 + entry["track_skill"] * 0.75
         + ((entry["team_rating"] - 80) * 0.35 if entry.get("team_rating") is not None else 0)
@@ -7335,7 +7533,7 @@ def _run_lower_series_race(series):
         # all. Damped to 0.35 (vs Cup's 0.55) since even an affiliated
         # lower-series program isn't as resourced as the Cup team itself.
         team_bonus = (entry["team_rating"] - 80) * 0.35 if entry.get("team_rating") is not None else 0
-        score = entry["skill"] * 0.75 + entry["track_skill"] * 0.75 + team_bonus + random.uniform(-variance, variance)
+        score = entry["skill"] * 0.75 + entry["track_skill"] * track_weight + team_bonus + random.uniform(-variance, variance)
         if series == "truck" and not entry["full_time"] and not entry.get("scores_points"):
             # One-off Truck entries usually run a lesser truck than the
             # full-time teams' regulars. (Truck part-timers in a team's
@@ -7348,13 +7546,34 @@ def _run_lower_series_race(series):
     # laps ahead of earlier ones, and can't score a stage that ended after
     # they went out.
     series_race = lower_series_race_info(track, series)
-    race_laps = max(1, int(series_race["laps"]))
-    dnfs = simulate_lower_series_dnfs([e["driver"] for e, _s in scored], track.get("type"), race_laps)
+    scheduled_laps = max(1, int(series_race["laps"]))
+    has_stages = stages_enabled and series not in ("arca",) + OWN_CAR_SERIES
+    stage_end_laps = [max(1, round(scheduled_laps * pct)) for pct in LOWER_SERIES_STAGE_END_PCT] if has_stages else []
+    race_laps, overtime_laps = scheduled_laps, 0
+    if weather.get("type") == "rain_shortened" and scheduled_laps >= 20:
+        # Called after halfway (and never before Stage 2 is over).
+        race_laps = max(1, int(scheduled_laps * random.uniform(0.52, 0.88)))
+        if stage_end_laps:
+            race_laps = max(race_laps, min(scheduled_laps - 1, stage_end_laps[1] + max(10, scheduled_laps // 25)))
+    else:
+        if weather.get("type") == "rain_shortened":
+            weather = {"type": "clear", "note": "", "variance_bonus": 0, "road_course_multiplier": 1.0}
+        ot_chance = 50 if track_type == "superspeedway" else 12 if track_type == "short_track" else 6 if track_type == "intermediate" else 4
+        if random.randint(1, 100) <= ot_chance:
+            overtime_laps = random.choice([2, 2, 3, 4, 5])
+    dnfs = simulate_lower_series_dnfs([e["driver"] for e, _s in scored], track_type, race_laps)
+    meta = {"series": series, "race_number": race_slot + 1, "race_name": series_race["race_name"],
+            "track": track.get("name", "Unknown"), "week": current_race}
     # Race Events: incidents and the yellow-flag clock settle the DNF laps.
     try:
-        event_session = start_lower_series_events(series, track, race_laps, scored, dnfs, variance)
+        event_session = start_lower_series_events(series, track, race_laps, scored, dnfs, variance, conditions={
+            "scheduled_laps": scheduled_laps, "weather": weather, "overtime_laps": overtime_laps,
+            "pole": pole_sitter, "rained_out": rained_out, "points_order": points_order,
+            "is_finale": is_finale, "meta": meta,
+        })
     except Exception:
         event_session = None
+    race_laps += overtime_laps
     running = [item for item in scored if item[0]["driver"] not in dnfs]
     dropped = sorted(
         (item for item in scored if item[0]["driver"] in dnfs),
@@ -7368,11 +7587,14 @@ def _run_lower_series_race(series):
     stage_points = {}
     stage_winners = []
     stage_top10s = []
-    # ARCA races don't have stages.
-    if stages_enabled and series not in ("arca",) + OWN_CAR_SERIES:
+    # ARCA races don't have stages (and a race called for rain may not
+    # reach the end of a stage).
+    if has_stages:
         for stage_index in range(2):
             # The same lap the race events put the stage end on.
-            stage_end_lap = max(1, round(race_laps * LOWER_SERIES_STAGE_END_PCT[stage_index]))
+            stage_end_lap = stage_end_laps[stage_index]
+            if stage_end_lap >= race_laps:
+                continue
             stage_field = [item for item in scored
                            if item[0]["driver"] not in dnfs or dnfs[item[0]["driver"]]["lap"] > stage_end_lap]
             stage_order = sorted(
@@ -7404,6 +7626,31 @@ def _run_lower_series_race(series):
         except Exception:
             pass
 
+    # Post-race inspection: a disqualified car drops to last and scores
+    # nothing (its stage wins pass to the next car).
+    on_track_order = [e["driver"] for e, _s in scored]
+    disqualifications = []
+    if event_session:
+        try:
+            disqualifications = decide_lower_series_disqualifications(
+                scored, {r["driver"]: r for r in event_session.get("race_results") or []}, is_finale)
+        except Exception:
+            disqualifications = []
+    dq_names = {d["driver"] for d in disqualifications}
+    if dq_names:
+        scored = [item for item in scored if item[0]["driver"] not in dq_names] \
+            + [item for item in scored if item[0]["driver"] in dq_names]
+        for driver_name in dq_names:
+            stage_points.pop(driver_name, None)
+        for idx, top10 in enumerate(stage_top10s):
+            top10[:] = [r for r in top10 if r["driver"] not in dq_names] + [r for r in top10 if r["driver"] in dq_names]
+            for position, r in enumerate(top10, start=1):
+                r["position"] = position
+            if stage_winners[idx] in dq_names and top10 and top10[0]["driver"] not in dq_names:
+                stage_winners[idx] = top10[0]["driver"]
+        event_session["finish_order_on_track"] = on_track_order
+        event_session["disqualifications"] = disqualifications
+
     standings_dict = lower_series_standings_dict(series)
     year_standings = standings_dict.setdefault(current_year, {})
 
@@ -7411,7 +7658,8 @@ def _run_lower_series_race(series):
     # weighted toward the front of the field, like the Cup Series.
     # Only cars still running at half distance can turn it.
     fl_candidates = [i for i, (e, _s) in enumerate(scored)
-                     if e["driver"] not in dnfs or dnfs[e["driver"]]["lap"] >= race_laps / 2] or [0]
+                     if (e["driver"] not in dnfs or dnfs[e["driver"]]["lap"] >= race_laps / 2)
+                     and e["driver"] not in dq_names] or [0]
     fastest_lap_index = random.choices(
         fl_candidates, weights=[max(1, 21 - (i + 1)) ** 1.5 for i in fl_candidates], k=1
     )[0]
@@ -7452,7 +7700,11 @@ def _run_lower_series_race(series):
         if name == pole_sitter:
             row["poles"] += 1
         points = 0
-        if scores_points:
+        if name in dq_names:
+            dq = next(d for d in disqualifications if d["driver"] == name)
+            if scores_points and dq.get("points_penalty"):
+                row["points"] -= dq["points_penalty"]
+        elif scores_points:
             # Part-time entries still get their race stats recorded above
             # (they did race, and could win or finish well), but never earn
             # points -- the same as part-time open cars in the Cup Series.
@@ -7475,6 +7727,9 @@ def _run_lower_series_race(series):
         if name in dnfs:
             results[-1]["status"] = dnfs[name]["status"]
             results[-1]["dnf_lap"] = dnfs[name]["lap"]
+        if name in dq_names:
+            results[-1]["status"] = "DQ"
+            results[-1]["disqualified"] = True
         # The season's race-by-race finishes ([race index, finish]), kept with
         # the standings row so a finished season's standings can show them.
         row["finish_log"] = [e for e in row.get("finish_log") or [] if e[0] != race_slot] \
@@ -7490,11 +7745,36 @@ def _run_lower_series_race(series):
                 series, event_session, year_standings, results, stage_top10s)
         except Exception:
             event_session["live_standings"] = None
+    global _lower_event_series
+    injuries_before, suspensions_before = len(injury_history), len(suspension_history)
+    _lower_event_series = series
     try:
         race_events = finish_lower_series_events(
-            event_session, [r["driver"] for r in results], stage_winners, results[fastest_lap_index]["driver"])
+            event_session, on_track_order if dq_names else [r["driver"] for r in results],
+            stage_winners, results[fastest_lap_index]["driver"])
     except Exception:
         race_events = []
+    finally:
+        _lower_event_series = None
+    session_info = event_session or {}
+    new_injuries = list(session_info.get("new_injuries") or [])
+    new_suspensions = list(session_info.get("new_suspensions") or [])
+    by_result = {r["driver"]: r for r in results}
+    for row in injury_history[injuries_before:] + suspension_history[suspensions_before:]:
+        result_row = by_result.get(row.get("driver")) or {}
+        row.update({"series": series, "race": series_race["race_name"], "race_index": race_slot, "week": current_race,
+                    "number": result_row.get("number", row.get("number")),
+                    "number_colors": result_row.get("number_colors") or row.get("number_colors")})
+        if "races_missed" in row and row.get("substitute") == "TBD" and row.get("driver") not in get_cup_seat_holder_names():
+            row["substitute"] = None
+    for name in new_injuries:
+        if name in driver_injuries:
+            driver_injuries[name]["count_series"] = lower_series_count_series(name, series)
+    for name in new_suspensions:
+        if name in driver_suspensions:
+            driver_suspensions[name]["count_series"] = lower_series_count_series(name, series)
+    advance_injury_recovery_after_race(new_injuries, series=series)
+    advance_suspensions_after_race(new_suspensions, series=series)
     result = {
         "series": series_label,
         "year": current_year,
@@ -7529,6 +7809,13 @@ def _run_lower_series_race(series):
         "type": track.get("type"),
         "playback_type": playback_track_type(track),
         "last_lap_pass": bool((event_session or {}).get("last_lap_pass")),
+        "scheduled_laps": scheduled_laps,
+        "weather_note": weather.get("note", ""),
+        "qualifying_rained_out": rained_out,
+        "disqualifications": disqualifications,
+        # For Misc. Stats (another series' race events aren't always kept).
+        "fights": [{"text": ev.get("text"), "drivers": ev.get("drivers") or ([ev["driver"]] if ev.get("driver") else [])}
+                   for ev in race_events if ev.get("tag") == "Fight"],
     }
     winner_name = results[0]["driver"]
     year_wins = lower_series_win_history.setdefault(current_year, [])
@@ -17125,7 +17412,7 @@ def build_additional_realistic_news(sorted_standings):
             ]
         ))
 
-    injured_out = [n for n, i in driver_injuries.items() if i.get("races_left", 0) > 0]
+    injured_out = [n for n, i in driver_injuries.items() if i.get("races_left", 0) > 0 and _cup_news_driver(n, i)]
     if injured_out:
         injured_name = random.choice(injured_out)
         info = driver_injuries[injured_name]
@@ -21343,6 +21630,21 @@ def is_driver_suspended(driver_name):
     suspension = driver_suspensions.get(driver_name)
     return bool(suspension and suspension.get("races_left", 0) > 0)
 
+# While another series' race hands out injuries/suspensions (set by
+# _run_lower_series_race()): its key.
+_lower_event_series = None
+
+
+def _cup_news_driver(name, info=None):
+    """The news covers Cup injuries and suspensions: any Cup driver's, and
+    ones from Cup races (info: a driver_injuries/driver_suspensions entry
+    or a history row -- another series' has count_series/series set)."""
+    if name and name in get_cup_seat_holder_names():
+        return True
+    info = info or {}
+    return not info.get("count_series") and not info.get("series") and not _lower_event_series
+
+
 def get_suspension_description(driver_name):
     suspension = driver_suspensions.get(driver_name, {})
     races_left = suspension.get("races_left", 0)
@@ -21450,7 +21752,8 @@ def record_suspension(driver_name, races, reason, race_name, number=None, team=N
     })
     victim_text = f" after contact with {format_driver_with_number(victim)}" if victim else ""
     note = f"{format_driver_with_number(driver_name)} was suspended {races} race{'s' if races != 1 else ''}{victim_text} following {race_name}."
-    queue_timely_news(suspension_news, note)
+    if _cup_news_driver(driver_name, driver_suspensions[driver_name]):
+        queue_timely_news(suspension_news, note)
 
     # Off-track incidents (behaviour off the racetrack) carry a real-world
     # risk of the team cutting the driver immediately rather than waiting
@@ -21476,7 +21779,7 @@ def record_suspension(driver_name, races, reason, race_name, number=None, team=N
 
 def maybe_process_race_suspensions(session):
     new_suspensions = []
-    race_name = get_race_display_name(session.get("track", {}))
+    race_name = session.get("display_race_name") or get_race_display_name(session.get("track", {}))
     results = session.get("race_results", [])
     # A wrecking suspension needs a victim who was knocked out of the race:
     # only cars that crashed (or flipped) and did not finish qualify. A car
@@ -21582,18 +21885,21 @@ def maybe_process_race_suspensions(session):
     session["new_suspensions"] = new_suspensions
     return new_suspensions
 
-def advance_suspensions_after_race(new_suspensions=None):
+def advance_suspensions_after_race(new_suspensions=None, series=None):
+    """Like advance_injury_recovery_after_race(): a suspension counts down
+    in its count_series' races (None = Cup) and applies to every series."""
     new_suspensions = set(new_suspensions or [])
     cleared = []
     for driver_name in list(driver_suspensions.keys()):
-        if driver_name in new_suspensions:
+        if driver_name in new_suspensions or driver_suspensions[driver_name].get("count_series") != series:
             continue
         driver_suspensions[driver_name]["races_left"] -= 1
         if driver_suspensions[driver_name].get("races_left", 0) <= 0:
             cleared.append(driver_name)
             driver_suspensions.pop(driver_name, None)
     for driver_name in cleared:
-        queue_timely_news(suspension_news, f"{format_driver_with_number(driver_name)} has completed {get_pronoun(driver_name, 'possessive')} suspension and is eligible to return.")
+        if series is None or driver_name in get_cup_seat_holder_names():
+            queue_timely_news(suspension_news, f"{format_driver_with_number(driver_name)} has completed {get_pronoun(driver_name, 'possessive')} suspension and is eligible to return.")
     return cleared
 
 def queue_timely_news(queue_list, text):
@@ -21638,7 +21944,7 @@ def get_recently_returned_from_suspension():
         if entry.get("year") != current_year:
             continue
         name = entry.get("driver")
-        if not name or name in driver_suspensions:
+        if not name or name in driver_suspensions or not _cup_news_driver(name, entry):
             continue
         end_race = entry.get("race_index", 0) + entry.get("races", 1)
         if 0 <= current_race - end_race <= 1:
@@ -21659,7 +21965,8 @@ def build_suspension_news():
             f"{name} was replaced by a substitute driver for the last {races} race{'s' if races != 1 else ''}.",
         ]
         return _news_story(headline, article)
-    active = [(name, info) for name, info in driver_suspensions.items() if info.get("races_left", 0) > 0]
+    active = [(name, info) for name, info in driver_suspensions.items()
+              if info.get("races_left", 0) > 0 and _cup_news_driver(name, info)]
     if active:
         name, info = random.choice(active)
         reason = info.get("reason", "an incident")
@@ -22143,7 +22450,7 @@ def record_dnq_stats(session):
 
 
 def apply_injury_rating_impact(driver_name, severe=False):
-    driver_data = get_driver_data(driver_name)
+    driver_data = get_driver_data(driver_name) or next((p for p in prospects if p.get("name") == driver_name), None)
     if not driver_data:
         return 0
     loss = random.randint(2, 5) if severe else random.randint(1, 3)
@@ -22230,6 +22537,16 @@ def find_permanent_replacement_for_retired_driver(team_data, seat):
 def retire_driver_due_to_career_ending_injury(driver_name):
     driver_data = get_driver_data(driver_name)
     if not driver_data:
+        # A driver without a Cup ride (hurt in another series' race).
+        prospect = next((p for p in prospects if p.get("name") == driver_name), None)
+        if prospect is None:
+            return
+        if not any(r.get("name") == driver_name for r in retired_drivers_history):
+            retired_drivers_history.append(build_retired_driver_record(prospect, "Career-ending injury"))
+        prospects.remove(prospect)
+        if driver_name in free_agents:
+            free_agents.remove(driver_name)
+        driver_injuries.pop(driver_name, None)
         return
     stats_snapshot = career_stats.get(driver_name, {}).copy()
     # Capture team/number before remove_driver_from_all_teams() wipes the
@@ -22326,10 +22643,13 @@ def maybe_process_race_injuries(session):
             continue
 
         career_ending = random.randint(1, 100) <= (3 if "Flip" in result.get("status", "") else 2)
+        if career_ending and not get_driver_data(driver_name) and not any(p.get("name") == driver_name for p in prospects):
+            career_ending = False  # e.g. a Senior Series driver -- already retired
+        race_name = session.get("display_race_name") or get_race_display_name(session["track"])
         if career_ending:
-            injury_text = f"{format_driver_with_number(driver_name)} suffered a career-ending injury after a crash at {get_race_display_name(session['track'])}."
+            injury_text = f"{format_driver_with_number(driver_name)} suffered a career-ending injury after a crash at {race_name}."
             session.setdefault("incidents", []).append({"type": "Injury", "driver": driver_name, "text": injury_text})
-            injury_history.append({"year": current_year, "race": get_race_display_name(session["track"]), "race_index": current_race, "driver": driver_name, "number": result.get("number"), "number_colors": get_number_colors_for_driver(driver_name), "team": result.get("team"), "races_missed": "Career", "career_ending": True, "substitute": "TBD"})
+            injury_history.append({"year": current_year, "race": race_name, "race_index": current_race, "driver": driver_name, "number": result.get("number"), "number_colors": get_number_colors_for_driver(driver_name), "team": result.get("team"), "races_missed": "Career", "career_ending": True, "substitute": "TBD"})
             retire_driver_due_to_career_ending_injury(driver_name)
             new_injuries.append(driver_name)
             continue
@@ -22340,11 +22660,11 @@ def maybe_process_race_injuries(session):
         rating_loss = apply_injury_rating_impact(driver_name, severe=severe)
         driver_injuries[driver_name] = {
             "races_left": races_missed,
-            "original_race": get_race_display_name(session["track"]),
+            "original_race": race_name,
             "year": current_year,
             "rating_loss": rating_loss,
         }
-        injury_history.append({"year": current_year, "race": get_race_display_name(session["track"]), "race_index": current_race, "driver": driver_name, "number": result.get("number"), "number_colors": get_number_colors_for_driver(driver_name), "team": result.get("team"), "races_missed": races_missed, "career_ending": False, "substitute": "TBD"})
+        injury_history.append({"year": current_year, "race": race_name, "race_index": current_race, "driver": driver_name, "number": result.get("number"), "number_colors": get_number_colors_for_driver(driver_name), "team": result.get("team"), "races_missed": races_missed, "career_ending": False, "substitute": "TBD"})
         injury_text = f"{driver_name} was injured in a crash and is expected to miss {races_missed} race{'s' if races_missed != 1 else ''}."
         session.setdefault("incidents", []).append({"type": "Injury", "driver": driver_name, "text": injury_text})
         new_injuries.append(driver_name)
@@ -22353,11 +22673,14 @@ def maybe_process_race_injuries(session):
     return new_injuries
 
 
-def advance_injury_recovery_after_race(new_injuries=None):
+def advance_injury_recovery_after_race(new_injuries=None, series=None):
+    """One race closer to coming back. An injury counts down in the races
+    of the driver's own series (count_series: None = the Cup Series; see
+    lower_series_count_series()), though it keeps them out of every series."""
     new_injuries = set(new_injuries or [])
     recovered = []
     for driver_name in list(driver_injuries.keys()):
-        if driver_name in new_injuries:
+        if driver_name in new_injuries or driver_injuries[driver_name].get("count_series") != series:
             continue
         driver_injuries[driver_name]["races_left"] -= 1
         if driver_injuries[driver_name].get("races_left", 0) <= 0:
@@ -22371,7 +22694,8 @@ def advance_injury_recovery_after_race(new_injuries=None):
                 if substitute_name:
                     queue_timely_news(recovery_news, f"{format_driver_with_number(substitute_name)} has completed relief duty in the #{assignment.get('number', '??')} car after {format_driver_with_number(driver_name)} was cleared to return.")
     for driver_name in recovered:
-        queue_timely_news(recovery_news, f"{format_driver_with_number(driver_name)} has been cleared to return after recovering from injury.")
+        if series is None or driver_name in get_cup_seat_holder_names():
+            queue_timely_news(recovery_news, f"{format_driver_with_number(driver_name)} has been cleared to return after recovering from injury.")
     return recovered
 
 
@@ -22385,7 +22709,7 @@ def get_recently_recovered_from_injury():
             continue
         name = item.get("driver")
         races_missed = item.get("races_missed", 1)
-        if not name or name in driver_injuries or not isinstance(races_missed, int):
+        if not name or name in driver_injuries or not isinstance(races_missed, int) or not _cup_news_driver(name, item):
             continue
         end_race = item.get("race_index", 0) + races_missed
         if 0 <= current_race - end_race <= 1:
@@ -22411,7 +22735,7 @@ def build_injury_recovery_news():
             f"You can watch {name}'s return this weekend on NASCAR Network.",
         ]
         return _news_story(headline, article)
-    active = [name for name, info in driver_injuries.items() if info.get("races_left", 0) > 0]
+    active = [name for name, info in driver_injuries.items() if info.get("races_left", 0) > 0 and _cup_news_driver(name, info)]
     if active:
         driver_name = random.choice(active)
         info = driver_injuries[driver_name]
@@ -22425,7 +22749,7 @@ def build_injury_recovery_news():
         return _news_story(headline, article)
     recent = [
         item for item in injury_history[-10:]
-        if not item.get("career_ending") and _is_timely(item, max_age=1)
+        if not item.get("career_ending") and _is_timely(item, max_age=1) and _cup_news_driver(item.get("driver"), item)
     ]
     if recent and random.randint(1, 100) <= 20:
         item = random.choice(recent)
@@ -27591,6 +27915,8 @@ TITLE_COUNT_WORDS = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth
 
 def _post_race_champion_celebration(session):
     """After the season finale: the new champion lifts the Bill France Cup."""
+    if session.get("lower_series"):
+        return _lower_series_champion_celebration(session) if session.get("is_finale") else None
     if not session.get("is_finale") or not standings:
         return None
     ranked = sort_standings_items(list(standings.items()))
@@ -27607,7 +27933,7 @@ def _post_race_fight(session, winner):
     """A small chance two drivers (never teammates) have it out on pit road,
     usually over a wreck they were both in: 2% of regular season races, 6%
     of Chase races -- where both drivers are in the Chase."""
-    chase_drivers = get_current_chase_drivers()
+    chase_drivers = [] if session.get("lower_series") else get_current_chase_drivers()
     chance = POST_RACE_FIGHT_CHANCE_CHASE if chase_drivers else POST_RACE_FIGHT_CHANCE
     if random.random() >= chance:
         return None
@@ -27618,7 +27944,8 @@ def _post_race_fight(session, winner):
     race_laps = max(1, int(session.get("race_laps") or 1))
 
     def teammates(a, b):
-        return (by_name.get(a) or {}).get("team") == (by_name.get(b) or {}).get("team")
+        team_a = (by_name.get(a) or {}).get("team")
+        return bool(team_a) and team_a == (by_name.get(b) or {}).get("team")
 
     incident_pairs = []
     for inc in session.get("incidents") or []:
@@ -28740,7 +29067,7 @@ def get_driver_history_events(driver_name):
         text = f"Suspended {races} race{'s' if races != 1 else ''} for {reason}"
         if victim:
             text += f" (contact with {victim})"
-        text += f" -- {item.get('race', 'Unknown race')}."
+        text += f" -- {_timeline_race(item, 'race')}."
         events.append({
             "year": item.get("year"),
             "race_number": (item.get("race_index", 0) + 1) if item.get("race_index") is not None else None,
@@ -28752,11 +29079,11 @@ def get_driver_history_events(driver_name):
         if item.get("driver") != driver_name:
             continue
         if item.get("career_ending"):
-            text = f"Suffered a career-ending injury at {item.get('race', 'Unknown race')}."
+            text = f"Suffered a career-ending injury at {_timeline_race(item, 'race')}."
         else:
             missed = item.get("races_missed", 1)
             missed_text = f"{missed} race{'s' if missed != 1 else ''}" if isinstance(missed, int) else str(missed)
-            text = f"Injured at {item.get('race', 'Unknown race')}, missed {missed_text}."
+            text = f"Injured at {_timeline_race(item, 'race')}, missed {missed_text}."
         events.append({
             "year": item.get("year"),
             "race_number": (item.get("race_index", 0) + 1) if item.get("race_index") is not None else None,
@@ -28772,7 +29099,7 @@ def get_driver_history_events(driver_name):
             "year": item.get("year"),
             "race_number": item.get("race_number"),
             "type": "flip",
-            "text": f"Flipped and rolled {rolls} time{'s' if rolls != 1 else ''} at {item.get('race_name', 'Unknown race')}.",
+            "text": f"Flipped and rolled {rolls} time{'s' if rolls != 1 else ''} at {_timeline_race(item, 'race_name')}.",
         })
 
     for item in photo_finish_database:
@@ -35487,9 +35814,24 @@ extra_series_state = {}
 _extra_active_slot = {}
 
 
+# The order the series are listed in everywhere (lists, buttons, columns):
+# Cup, National, Truck, ARCA, EV, W, Senior, Junior, IROC, the player's own
+# U.S. series, then the International Series (Canada, Mexico, Euro, Brasil)
+# and the player's own International ones.
+SERIES_DISPLAY_RANK = {"cup": 0, "national": 1, "truck": 2, "arca": 3, "ev": 4, "wseries": 5, "senior": 6,
+                       "junior": 7, "iroc": 8, "canada": 20, "mexico": 21, "euro": 22, "brasil": 23}
+
+
 def _extra_series_sort_key(key):
     d = extra_series_defs[key]
-    return (0 if d.get("category") == "developmental" else 1, 0 if d.get("builtin") else 1, d.get("order", 99), key)
+    intl = d.get("category") == "international"
+    rank = SERIES_DISPLAY_RANK.get(key, (30 if intl else 10) + 0.001 * d.get("order", 99))
+    return (rank, key)
+
+
+def series_display_order():
+    """Every series key in display order (see SERIES_DISPLAY_RANK)."""
+    return SERIES_KEYS
 
 
 def refresh_series_keys():
@@ -35501,7 +35843,9 @@ def refresh_series_keys():
     EXTRA_SERIES_KEYS = tuple(ordered)
     INTL_SERIES_KEYS = tuple(k for k in ordered if extra_series_defs[k].get("category") == "international")
     OWN_CAR_SERIES = ("ev", "junior") + EXTRA_SERIES_KEYS
-    ALL_LOWER_SERIES_KEYS = LOWER_SERIES_KEYS + OWN_CAR_SERIES
+    ALL_LOWER_SERIES_KEYS = tuple(sorted(LOWER_SERIES_KEYS + OWN_CAR_SERIES,
+                                         key=lambda k: (SERIES_DISPLAY_RANK[k], k) if k in SERIES_DISPLAY_RANK
+                                         else _extra_series_sort_key(k)))
     SERIES_KEYS = ("cup",) + ALL_LOWER_SERIES_KEYS
     labels = dict(BASE_LOWER_SERIES_LABELS)
     labels.update({k: extra_series_defs[k]["name"] for k in ordered})

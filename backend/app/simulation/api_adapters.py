@@ -5088,7 +5088,7 @@ def build_offseason_recap(year, events, recap):
     cup_rows = engine.standings_history.get(year) or []
     if recap and recap.get("champion") not in (None, "", "N/A", "No Champion"):
         row = cup_rows[0] if cup_rows and cup_rows[0].get("driver") == recap["champion"] else {}
-        champions.append({"series": engine.get_series_name("cup"), "driver": recap["champion"],
+        champions.append({"key": "cup", "series": engine.get_series_name("cup"), "driver": recap["champion"],
                           **_recap_badge(row.get("number"), row.get("number_colors"))})
     for key, field in (("national", "oreilly_series_champion"), ("truck", "truck_series_champion"),
                        ("arca", "arca_series_champion"), ("ev", "ev_series_champion"),
@@ -5097,13 +5097,14 @@ def build_offseason_recap(year, events, recap):
         if not name or name in ("N/A", "No Champion"):
             continue
         row = (engine.lower_series_standings_dict(key).get(year) or {}).get(name) or {}
-        champions.append({"series": engine.get_series_name(key), "driver": name,
+        champions.append({"key": key, "series": engine.get_series_name(key), "driver": name,
                           **_recap_badge(row.get("number"), row.get("number_colors"))})
     # The International and Commissioner-made series.
     for key, name in _extra_series_history_fields_champions(year, recap):
         row = (engine.lower_series_standings_dict(key).get(year) or {}).get(name) or {}
-        champions.append({"series": engine.get_series_name(key), "driver": name,
+        champions.append({"key": key, "series": engine.get_series_name(key), "driver": name,
                           **_recap_badge(row.get("number"), row.get("number_colors"))})
+    champions.sort(key=lambda c: _series_rank(c.pop("key")))
 
     # Retirements
     # Drivers who retired in this offseason (a record from that offseason,
@@ -5696,43 +5697,86 @@ def api_misc_pole_awards():
     return out
 
 
-def api_misc_flips():
+def _misc_series_rows(rows, all_series):
+    """Misc. Stats incident lists are Cup-only unless Show All Series is on;
+    then every row says its series (series_label, series_key)."""
+    out = []
+    for row in rows:
+        key = row.get("series")
+        if key and not all_series:
+            continue
+        if all_series:
+            row["series_key"] = key or "cup"
+            row["series_label"] = engine.LOWER_SERIES_LABELS.get(key, key) if key else "Cup Series"
+            row["series_rank"] = _series_rank(key)
+        out.append(row)
+    return out
+
+
+def _series_rank(key):
+    """Where a series sorts in lists (SERIES_DISPLAY_ORDER)."""
+    order = engine.series_display_order()
+    key = key or "cup"
+    return order.index(key) if key in order else len(order)
+
+
+def _lower_series_saved_races():
+    """(year, series, race_index, result) for every other-series race kept:
+    finished seasons' (the archive) and this season's."""
+    for year in sorted(engine.lower_series_race_archive or {}):
+        for key, races in (engine.lower_series_race_archive[year] or {}).items():
+            for idx, race in enumerate(races or []):
+                if race:
+                    yield year, key, idx, race
+    for key in engine.ALL_LOWER_SERIES_KEYS:
+        for idx, race in enumerate(engine.lower_series_results_history_list(key) or []):
+            if race:
+                yield engine.current_year, key, idx, race
+
+
+def api_misc_flips(all_series=False):
     races_by_key = _completed_races_by_year_and_number()
     rows = []
     for entry in engine.flip_database:
         row = dict(entry)
+        if row.get("series"):
+            rows.append(row)
+            continue
         rows.append(_with_number(row, "", _driver_number_in_race(
             races_by_key, row.get("year"), row.get("race_number"), row.get("driver"))))
-    return rows
+    return _misc_series_rows(rows, all_series)
 
 
-def api_misc_photo_finishes():
+def api_misc_photo_finishes(all_series=False):
     races_by_key = _completed_races_by_year_and_number()
     rows = []
     for entry in sorted(engine.photo_finish_database, key=lambda finish: finish.get("margin", 999)):
         row = dict(entry)
+        if row.get("series"):
+            rows.append(row)
+            continue
         for role in ("winner", "runner_up", "third"):
             if row.get(role):
                 _with_number(row, f"{role}_", _driver_number_in_race(
                     races_by_key, row.get("year"), row.get("race_number"), row[role]))
         rows.append(row)
-    return rows
+    return _misc_series_rows(rows, all_series)
 
 
-def api_misc_injury_history():
+def api_misc_injury_history(all_series=False):
     rows = [dict(entry) for entry in engine.injury_history]
     for row in rows:
         if not row.get("number_colors"):
             row["number_colors"] = engine.get_historical_number_colors(row.get("number"))
-    return rows
+    return _misc_series_rows(rows, all_series)
 
 
-def api_misc_suspension_history():
+def api_misc_suspension_history(all_series=False):
     rows = [dict(entry) for entry in engine.suspension_history]
     for row in rows:
         if not row.get("number_colors"):
             row["number_colors"] = engine.get_historical_number_colors(row.get("number"))
-    return rows
+    return _misc_series_rows(rows, all_series)
 
 
 def api_misc_win_streaks():
@@ -6346,9 +6390,10 @@ def api_misc_schedule_changes():
     return out
 
 
-def api_misc_disqualifications():
+def api_misc_disqualifications(all_series=False):
     """Every Cup Series car disqualified in post-race inspection, oldest
-    first. A team-wide DQ is one row per car with type "Team"."""
+    first. A team-wide DQ is one row per car with type "Team". all_series:
+    the other series' too (series_label on every row)."""
     rows = []
     for item in engine.get_completed_race_stream():
         race = item.get("race") or {}
@@ -6372,10 +6417,23 @@ def api_misc_disqualifications():
                 "points_penalty": dq.get("points_penalty", 0) or 0,
                 "won_race": dq.get("finished") == 1,
             })
-    return rows
+    if all_series:
+        for year, key, idx, race in _lower_series_saved_races():
+            by_driver = {r.get("driver"): r for r in race.get("full_results") or race.get("results") or []}
+            for dq in race.get("disqualifications") or []:
+                result_row = by_driver.get(dq.get("driver")) or {}
+                rows.append({
+                    "year": year, "race_number": idx + 1, "series": key, "week": race.get("week", idx),
+                    "race": race.get("race_name") or race.get("track"), "track": race.get("track"),
+                    "driver": dq.get("driver"), "number": dq.get("number"),
+                    "number_colors": result_row.get("number_colors") or engine.get_historical_number_colors(dq.get("number")),
+                    "team": dq.get("team"), "finished": dq.get("finished"), "type": dq.get("type", "Single car"),
+                    "points_penalty": dq.get("points_penalty", 0) or 0, "won_race": dq.get("finished") == 1,
+                })
+    return _misc_series_rows(rows, all_series)
 
 
-def api_misc_post_race_fights():
+def api_misc_post_race_fights(all_series=False):
     """Every post-race fight on pit road (the FIGHT line in a Cup race's
     Race Events), oldest first. Only races run since fights were added
     have them."""
@@ -6404,7 +6462,17 @@ def api_misc_post_race_fights():
                 "drivers": cars,
                 "text": ev.get("text", ""),
             })
-    return rows
+    if all_series:
+        for year, key, idx, race in _lower_series_saved_races():
+            by_driver = {r.get("driver"): r for r in race.get("full_results") or race.get("results") or []}
+            for fight in race.get("fights") or []:
+                cars = [{"driver": name, "number": (by_driver.get(name) or {}).get("number"),
+                         "number_colors": (by_driver.get(name) or {}).get("number_colors"), "team": None}
+                        for name in fight.get("drivers") or []]
+                rows.append({"year": year, "race_number": idx + 1, "series": key, "week": race.get("week", idx),
+                             "race": race.get("race_name") or race.get("track"), "drivers": cars,
+                             "text": fight.get("text", "")})
+    return _misc_series_rows(rows, all_series)
 
 
 def api_misc_one_two_finishes():

@@ -159,32 +159,44 @@ export function QualifyingWatch({ title, run, onDone, openDriver, doneLabel = 'S
   const latestPos = latest ? order.findIndex((r) => r.driver === latest.driver) + 1 : null;
   const best = order[0];
   return (
-    <div className="box">
-      <div className="box-title">{title} — QUALIFYING</div>
-      <p className="muted" style={{ marginTop: 0 }}>
-        {finished
-          ? `Qualifying complete -- ${run.length} cars.`
-          : latest
-            ? `${shown} of ${run.length}: #${latest.number} ${latest.driver} -- P${latestPos}${latestPos > 1 ? ` (+${(latest.lap_time - best.lap_time).toFixed(3)})` : ''}`
-            : `${run.length} cars will make a qualifying run.`}
-      </p>
-      <div className="cta-row" style={{ marginTop: 0 }}>
-        <button className="cta" onClick={onDone}>{finished ? doneLabel : `SKIP TO ${doneLabel}`}</button>
-      </div>
-      <div className="table-scroll">
-        <table>
-          <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Interval</th></tr></thead>
-          <tbody>
-            {order.map((r, idx) => (
-              <tr key={r.driver} className={latest && r.driver === latest.driver && !finished ? 'qual-latest-row' : idx === 0 ? 'lead-row' : ''}>
-                <td className="pos-num">{idx + 1}</td>
-                <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
-                <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
-                <td className="muted">{idx === 0 ? '—' : `+${(r.lap_time - best.lap_time).toFixed(3)}`}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    // A pop-up like Race Events; the starting lineup shows when it closes.
+    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onDone(); }}>
+      <div className="modal-card race-events-card">
+        <div className="race-events-top">
+          <button className="modal-close" onClick={onDone} aria-label="Close">X</button>
+          <div className="race-events-title-row">
+            <div className="race-events-title">{title} — QUALIFYING</div>
+          </div>
+          <div className="race-events-lapline">
+            <span className="race-events-lap" aria-live="polite">
+              {finished
+                ? `Qualifying complete -- ${run.length} cars.`
+                : latest
+                  ? `${shown} of ${run.length}: #${latest.number} ${latest.driver} -- P${latestPos}${latestPos > 1 ? ` (+${(latest.lap_time - best.lap_time).toFixed(3)})` : ''}`
+                  : `${run.length} cars will make a qualifying run.`}
+            </span>
+          </div>
+          <div className="cta-row" style={{ marginTop: '0.5rem' }}>
+            <button className="cta" onClick={onDone}>{finished ? doneLabel : `SKIP TO ${doneLabel}`}</button>
+          </div>
+        </div>
+        <div className="race-events-scroll">
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Interval</th></tr></thead>
+              <tbody>
+                {order.map((r, idx) => (
+                  <tr key={r.driver} className={latest && r.driver === latest.driver && !finished ? 'qual-latest-row' : idx === 0 ? 'lead-row' : ''}>
+                    <td className="pos-num">{idx + 1}</td>
+                    <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
+                    <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                    <td className="muted">{idx === 0 ? '—' : `+${(r.lap_time - best.lap_time).toFixed(3)}`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   );

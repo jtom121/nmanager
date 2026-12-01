@@ -18,7 +18,8 @@ function sectionsFor(seriesInfo) {
   const extra = seriesInfo.allLower
     .filter((key) => !SERIES_SECTIONS.some((sec) => sec.key === key))
     .map((key) => ({ key, series: seriesInfo.row(key)?.label || key }));
-  return [...SERIES_SECTIONS, ...extra];
+  const rank = (key) => { const i = seriesInfo.allLower.indexOf(key); return i < 0 ? 999 : i; };
+  return [...SERIES_SECTIONS, ...extra].sort((a, b) => rank(a.key) - rank(b.key));
 }
 
 /**

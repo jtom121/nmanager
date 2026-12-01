@@ -1565,35 +1565,35 @@ def history_misc_pole_awards():
 
 
 @app.get("/api/history/misc/flips")
-def history_misc_flips():
+def history_misc_flips(all_series: bool = False):
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return api.api_misc_flips()
+        return api.api_misc_flips(all_series=all_series)
 
 
 @app.get("/api/history/misc/photo-finishes")
-def history_misc_photo_finishes():
+def history_misc_photo_finishes(all_series: bool = False):
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return api.api_misc_photo_finishes()
+        return api.api_misc_photo_finishes(all_series=all_series)
 
 
 @app.get("/api/history/misc/injuries")
-def history_misc_injuries():
+def history_misc_injuries(all_series: bool = False):
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return api.api_misc_injury_history()
+        return api.api_misc_injury_history(all_series=all_series)
 
 
 @app.get("/api/history/misc/suspensions")
-def history_misc_suspensions():
+def history_misc_suspensions(all_series: bool = False):
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return api.api_misc_suspension_history()
+        return api.api_misc_suspension_history(all_series=all_series)
 
 
 @app.get("/api/history/misc/rookies-of-the-year")
@@ -1704,11 +1704,11 @@ def history_misc_schedule_changes():
 
 
 @app.get("/api/history/misc/disqualifications")
-def history_misc_disqualifications():
+def history_misc_disqualifications(all_series: bool = False):
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return api.api_misc_disqualifications()
+        return api.api_misc_disqualifications(all_series=all_series)
 
 
 @app.get("/api/history/misc/one-two-finishes")
@@ -1736,11 +1736,11 @@ def history_misc_families():
 
 
 @app.get("/api/history/misc/post-race-fights")
-def history_misc_post_race_fights():
+def history_misc_post_race_fights(all_series: bool = False):
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return api.api_misc_post_race_fights()
+        return api.api_misc_post_race_fights(all_series=all_series)
 
 
 @app.get("/api/history/misc/female-drivers")
