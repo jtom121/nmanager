@@ -961,8 +961,8 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
 
           <div className="section-heading">SCHEDULE</div>
           <p className="muted" style={{ marginTop: 0 }}>
-            Races in order{per > 1 ? `, paired into race weekends (${per} races each)` : ''}. Its race weekends are spread
-            evenly across the Cup season.
+            Races in order{per > 1 ? `, paired into race weekends (${per} races each)` : ''}. In its first season its race
+            weekends are spread evenly across the Cup season; after that some of them move a few weeks each year.
           </p>
           <div className="table-scroll">
             <table>

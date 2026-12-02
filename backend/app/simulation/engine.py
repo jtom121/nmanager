@@ -14360,48 +14360,105 @@ def build_driver_hof_biography(driver_name, retired_record=None):
     return bio
 
 
-def development_title_count(driver_name):
-    """National and Truck Series championships a driver won: the league's
-    (season_recap_history) plus real-life ones from before the league
-    (REAL_LIFE_CHAMPIONS), each season once. Counts toward Hall of Fame
-    eligibility (2+ needed)."""
-    titles = set()
+_series_champions_cache = {"key": None, "map": {}}
+
+
+def _lower_series_season_done(series, year):
+    """A finished season of another series: an earlier year, or this year
+    once its last race has run."""
+    if year < current_year:
+        return True
+    if year != current_year:
+        return False
+    slots = lower_series_season_slots(series)
+    return bool(slots) and _lower_series_slot_run(series, slots[-1])
+
+
+def series_champions_by_driver():
+    """{driver: {series key: [years]}} for every series but the Cup Series:
+    each finished season's champion (get_lower_series_champion()), the
+    league's recorded National/Truck/ARCA champions (season_recap_history),
+    and real-life champions from before the league (REAL_LIFE_CHAMPIONS,
+    ARCA's real titles). Cached until the season moves on."""
+    key = (league_start_year, current_year, current_race, len(season_recap_history),
+           tuple((k, len(lower_series_standings_dict(k) or {})) for k in ALL_LOWER_SERIES_KEYS),
+           tuple(bool(x) for k in ALL_LOWER_SERIES_KEYS for x in (lower_series_results_history_list(k) or [])[-1:]))
+    if _series_champions_cache["key"] == key:
+        return _series_champions_cache["map"]
+    found = {}
+
+    def add(name, series, year):
+        if name and name != "N/A":
+            found.setdefault(name, {}).setdefault(series, set()).add(int(year))
+
     for year, recap in season_recap_history.items():
-        if recap.get("oreilly_series_champion") == driver_name:
-            titles.add(("national", year))
-        if recap.get("truck_series_champion") == driver_name:
-            titles.add(("truck", year))
+        add(recap.get("oreilly_series_champion"), "national", year)
+        add(recap.get("truck_series_champion"), "truck", year)
+        add(recap.get("arca_series_champion"), "arca", year)
     for year, data in REAL_LIFE_CHAMPIONS.items():
         if not is_real_life_history_year(year):
             continue
         for series in ("national", "truck"):
             entry = data.get(series)
-            if entry and entry[1] == driver_name:
-                titles.add((series, year))
-    return len(titles)
+            if entry:
+                add(entry[1], series, year)
+    for series in ALL_LOWER_SERIES_KEYS:
+        for year in list(lower_series_standings_dict(series) or {}):
+            if not isinstance(year, int) or not _lower_series_season_done(series, year):
+                continue
+            if series in ("national", "truck", "arca") and (season_recap_history.get(year) or {}).get(
+                    {"national": "oreilly_series_champion", "truck": "truck_series_champion",
+                     "arca": "arca_series_champion"}[series]):
+                continue  # the recap's champion (already added) is the record
+            add(get_lower_series_champion(series, year=year), series, year)
+    out = {name: {k: sorted(v) for k, v in by.items()} for name, by in found.items()}
+    _series_champions_cache.update(key=key, map=out)
+    return out
 
 
-# A driver who qualifies for the Hall of Fame on lower-series titles alone
-# (2+ National/Truck championships) also needs more than this many National,
-# Truck and ARCA Series wins combined.
-HOF_DEV_TITLE_MIN_LOWER_SERIES_WINS = 25
+def development_title_count(driver_name):
+    """Championships a driver won in every series but the Cup Series
+    (series_champions_by_driver(), plus ARCA's real-life titles), each
+    season once. Counts toward Hall of Fame eligibility."""
+    by = dict(series_champions_by_driver().get(driver_name) or {})
+    arca = set(by.get("arca") or []) | set(real_life_arca_title_years(driver_name))
+    if arca:
+        by["arca"] = sorted(arca)
+    return sum(len(v) for v in by.values())
 
 
-def lower_series_total_wins(driver_name):
-    """National + Truck + ARCA Series wins: real-life totals from before the
-    league plus every win in this save (the same counts the All-Time Wins
-    pages use)."""
+# A driver who qualifies for the Hall of Fame without a Cup title or 20 Cup
+# wins needs HOF_OTHER_SERIES_MIN_TITLES championships in the other series
+# and HOF_MIN_TOTAL_WINS race wins in all series combined.
+HOF_OTHER_SERIES_MIN_TITLES = 3
+HOF_MIN_TOTAL_WINS = 40
+
+
+def lower_series_total_wins(driver_name, totals=None):
+    """Wins in every series but the Cup Series: real-life totals from before
+    the league plus every win in this save (the same counts the All-Time
+    Wins pages use). totals: {series: {driver: wins}} already worked out."""
+    if totals is None:
+        totals = all_lower_series_career_wins()
+    return sum((totals.get(key) or {}).get(driver_name, 0) for key in totals)
+
+
+def all_lower_series_career_wins():
     from . import api_adapters  # (it imports this module)
-    return sum(api_adapters.get_lower_series_career_wins(key).get(driver_name, 0)
-               for key in ("national", "truck", "arca"))
+    return {key: api_adapters.get_lower_series_career_wins(key) for key in ALL_LOWER_SERIES_KEYS}
 
 
-def meets_hof_criteria(driver_name, cup_wins, cup_titles, dev_titles):
-    """20+ Cup wins, a Cup title, or 2+ National/Truck titles together with
-    more than HOF_DEV_TITLE_MIN_LOWER_SERIES_WINS lower-series wins."""
+def meets_hof_criteria(driver_name, cup_wins, cup_titles, dev_titles, lower_wins=None):
+    """20+ Cup wins, a Cup title, or HOF_OTHER_SERIES_MIN_TITLES (3)+
+    championships in the other series together with HOF_MIN_TOTAL_WINS
+    (40)+ race wins in all series combined (Cup included)."""
     if cup_wins >= 20 or cup_titles >= 1:
         return True
-    return dev_titles >= 2 and lower_series_total_wins(driver_name) > HOF_DEV_TITLE_MIN_LOWER_SERIES_WINS
+    if dev_titles < HOF_OTHER_SERIES_MIN_TITLES:
+        return False
+    if lower_wins is None:
+        lower_wins = lower_series_total_wins(driver_name)
+    return cup_wins + lower_wins >= HOF_MIN_TOTAL_WINS
 
 
 def get_hof_ballot_candidates():
@@ -14411,6 +14468,7 @@ def get_hof_ballot_candidates():
     and haven't been inducted yet."""
     already_inducted = {e["driver"] for e in hall_of_fame_inductees}
     candidates = []
+    win_totals = all_lower_series_career_wins()
 
     # Seed candidates (pre-defined real-world candidates)
     for item in HOF_SEED_CANDIDATES:
@@ -14421,9 +14479,11 @@ def get_hof_ballot_candidates():
         wins = bio.get("wins", 0)
         titles = bio.get("titles", 0)
         # Count dev championships from accomplishments
-        dev_champs = sum(1 for a in bio.get("accomplishments", [])
-                         if "National Series Champion" in a or "Truck Series Champion" in a)
-        if meets_hof_criteria(name, wins, titles, dev_champs):
+        # (any series' title but the Cup Series', one per year listed)
+        dev_champs = max(development_title_count(name), sum(
+            len(re.findall(r"\b(?:19|20)\d\d\b", a)) for a in bio.get("accomplishments", [])
+            if "Champion" in a and "Cup Series Champion" not in a and "Rookie" not in a))
+        if meets_hof_criteria(name, wins, titles, dev_champs, lower_series_total_wins(name, win_totals)):
             candidates.append({"driver": name, "biography": bio,
                                 "score": titles * 60 + wins * 5 + dev_champs * 15})
 
@@ -14440,7 +14500,7 @@ def get_hof_ballot_candidates():
         # (Nothing stores a development-titles count on the retired record,
         # so they're counted from each season's champions.)
         dev_champs = max(stats.get("development_championships", 0), development_title_count(name))
-        if meets_hof_criteria(name, wins, titles, dev_champs):
+        if meets_hof_criteria(name, wins, titles, dev_champs, lower_series_total_wins(name, win_totals)):
             bio = build_driver_hof_biography(name, retired_record=retired)
             candidates.append({"driver": name, "biography": bio,
                                 "score": titles * 60 + wins * 5 + dev_champs * 15})
@@ -34671,12 +34731,19 @@ def get_driver_accomplishments(driver_name):
 
     if rookie_years:
         accomplishments.append(f"{format_year_list(rookie_years)} NASCAR Cup Series Rookie of the Year")
-    if national_years:
-        accomplishments.append(f"{format_year_list(national_years)} NASCAR National Series Champion")
-    if truck_years:
-        accomplishments.append(f"{format_year_list(truck_years)} NASCAR Truck Series Champion")
-    if arca_years:
-        accomplishments.append(f"{format_year_list(arca_years)} ARCA Series Champion")
+    # Every other series' championships, in the series' display order.
+    titles = dict(series_champions_by_driver().get(driver_name) or {})
+    titles["national"] = sorted(set(titles.get("national") or []) | set(national_years))
+    titles["truck"] = sorted(set(titles.get("truck") or []) | set(truck_years))
+    titles["arca"] = sorted(set(titles.get("arca") or []) | set(arca_years))
+    for key in ALL_LOWER_SERIES_KEYS:
+        years = titles.get(key)
+        if not years:
+            continue
+        label = get_series_name(key)
+        if key in ("national", "truck"):
+            label = f"NASCAR {label}"
+        accomplishments.append(f"{format_year_list(years)} {label} Champion")
 
     return accomplishments
 
@@ -36272,20 +36339,118 @@ def build_extra_series_plan(key):
     slots = []
     if d.get("category") == "international":
         weekends = extra_series_weekends(key)
-        weeks = spread_weeks(len(weekends), weeks_in_season)
+        weeks = extra_series_season_weeks(key, len(weekends))
         for week, group in zip(weeks, weekends):
             for j, track_name in enumerate(group):
                 slots.append(_make_extra_slot(key, extra_track_info(key, track_name), week, j + 1, len(group)))
     else:
         weeks = d.get("weeks") or []
         if not weeks and d.get("rule"):
-            weeks = extra_series_rule_weeks(key)
+            weeks = extra_series_season_weeks(key)
         for week in sorted({int(w) for w in weeks if 0 <= int(w) < weeks_in_season}):
             race = schedule[week]
             track = {"name": race.get("name", "Unknown"), "type": race.get("type") or "intermediate",
                      "track_length": float(race.get("track_length") or 1.0)}
             slots.append(_make_extra_slot(key, track, week, 1, 1))
     return _name_extra_slots(slots, key)
+
+
+# A series whose weeks the game lays out (the International Series' evenly
+# spread weekends, the W/Senior/IROC rules) starts from that layout in its
+# first season; after that each season starts from the last one's weeks
+# and some weekends move a few weeks (extra_series_season_weeks()).
+EXTRA_WEEK_SHIFT_CHANCE = 30   # % of race weekends that move each new season
+EXTRA_WEEK_MAX_SHIFT = 3       # by up to this many weeks
+
+
+def _extra_week_candidates(key):
+    """The Cup weeks this series could race this season: any week (an
+    International Series, the W Series), short-track weeks (Senior), or
+    intermediate/superspeedway weeks (IROC)."""
+    d = extra_series_defs[key]
+    rule = d.get("rule")
+    if d.get("category") != "international" and rule == "short_every_other":
+        return [i for i, r in enumerate(schedule) if r.get("type") == "short_track"]
+    if d.get("category") != "international" and rule == "iroc":
+        return [i for i, r in enumerate(schedule) if r.get("type") in ("intermediate", "superspeedway")]
+    return list(range(len(schedule)))
+
+
+def _fit_weeks_to_candidates(weeks, candidates, count):
+    """Each week moved to the nearest week it can race (not already
+    taken); the list sorted and filled up/cut to `count`."""
+    free = set(candidates)
+    out = []
+    for w in weeks:
+        if w in free:
+            out.append(w)
+            free.discard(w)
+            continue
+        if not free:
+            break
+        nearest = min(free, key=lambda c: (abs(c - w), c))
+        out.append(nearest)
+        free.discard(nearest)
+    while len(out) < count and free:
+        # Fill the widest gap first.
+        anchors = sorted(out) or [0]
+        best = max(free, key=lambda c: (min(abs(c - a) for a in anchors), -c))
+        out.append(best)
+        free.discard(best)
+    return sorted(out[:count])
+
+
+def extra_series_season_weeks(key, count=None):
+    """This season's Cup weeks for a series the game lays out. The first
+    season: the series' own layout (evenly spread, or its rule). Each later
+    season: last season's weeks, with about EXTRA_WEEK_SHIFT_CHANCE% of
+    them moved up to EXTRA_WEEK_MAX_SHIFT weeks (to a week it can race),
+    so the schedule drifts over the years. A change in the number of
+    race weekends lays it out fresh. Kept in the series' week_plan."""
+    d = extra_series_defs[key]
+    year = current_year
+    candidates = _extra_week_candidates(key)
+    intl = d.get("category") == "international"
+
+    def initial():
+        if intl:
+            return spread_weeks(count, len(schedule))
+        return list(extra_series_rule_weeks(key))
+
+    plan = d.get("week_plan") if isinstance(d.get("week_plan"), dict) else {}
+    weeks = [int(w) for w in plan.get("weeks") or []]
+    if count is None:
+        count = len(weeks) if weeks else len(initial())
+    if plan.get("year") == year and weeks and len(weeks) != count:
+        weeks = []  # this season's schedule was edited before it raced: lay it out fresh
+    if plan.get("year") == year and len(weeks) == count:
+        fitted = _fit_weeks_to_candidates(weeks, candidates, count)
+    elif weeks and isinstance(plan.get("year"), int) and plan["year"] < year:
+        rng = random.Random(f"extra-weeks:{league_start_year}:{year}:{key}")
+        weeks = sorted(set(weeks))
+        # A weekend added or dropped since last season: drop the week with
+        # the closest neighbours (a new one goes in the widest gap below).
+        while len(weeks) > count:
+            gaps = [min(weeks[i] - weeks[i - 1] if i else 99, weeks[i + 1] - weeks[i] if i + 1 < len(weeks) else 99)
+                    for i in range(len(weeks))]
+            weeks.pop(gaps.index(min(gaps)))
+        fitted = _fit_weeks_to_candidates(weeks, candidates, count)
+        taken = set(fitted)
+        moved = []
+        for w in fitted:
+            if rng.randint(1, 100) <= EXTRA_WEEK_SHIFT_CHANCE:
+                options = [c for c in candidates if c not in taken and 1 <= abs(c - w) <= EXTRA_WEEK_MAX_SHIFT]
+                if options:
+                    new = rng.choice(options)
+                    taken.discard(w)
+                    taken.add(new)
+                    w = new
+            moved.append(w)
+        fitted = _fit_weeks_to_candidates(sorted(moved), candidates, count)
+    else:
+        fitted = _fit_weeks_to_candidates(initial(), candidates, count)
+    d["week_plan"] = {"year": year, "weeks": fitted}
+    return list(fitted)
 
 
 def extra_series_rule_weeks(key, year=None):

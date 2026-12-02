@@ -41,7 +41,8 @@ export default function SeriesHistory() {
   const { data, error, loading, refetch } = useApiData(() => api.historySeries(), []);
   const series = useSeriesInfo();
   // Every series running now, and any that ran in the past.
-  const historyCols = series.allLower.filter((key) => series.enabled(key) || series.row(key)?.has_history);
+  // Only the series that are running (a series turned off gets no column).
+  const historyCols = series.allLower.filter((key) => series.enabled(key));
   const [openYear, setOpenYear] = useState(null);
   const { openDriver, openTeam, Modals } = useNameCardModals();
   const [dir, setDir] = useYearSort();
