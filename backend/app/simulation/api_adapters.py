@@ -3917,6 +3917,8 @@ def api_hall_of_fame():
         # counted the league's). A copy -- the saved plaque isn't changed.
         bio = dict(entry.get("biography") or {})
         bio["titles"] = max(bio.get("titles", 0) or 0, len(engine.cup_title_years(entry["driver"])))
+        # Every series' titles, including ones won after induction.
+        bio["accomplishments"] = engine.merge_title_lines(entry["driver"], bio.get("accomplishments"))
         name = entry["driver"]
         number, colors = engine.get_hof_number(name)
         titles = _series_title_counts(name)

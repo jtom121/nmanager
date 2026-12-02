@@ -14202,7 +14202,41 @@ def cup_title_years(driver_name):
     }
     # A season the league itself simulated goes by the league's result.
     real = {year for year in seed_cup_title_years(driver_name) if year not in standings_history}
+    # Real-life champions from before the league (REAL_LIFE_CHAMPIONS).
+    real |= {year for year, data in REAL_LIFE_CHAMPIONS.items()
+             if is_real_life_history_year(year) and len(data.get("cup") or ()) > 1 and data["cup"][1] == driver_name}
     return sorted(league | real)
+
+
+def merge_title_lines(driver_name, accomplishments):
+    """An accomplishments list with every title the driver has (Cup,
+    real-life ones included, and every other series') merged in: a line
+    for the same series gets the missing years; a new series' line goes
+    after the other championship lines. Leaves the list it's given alone."""
+    lines = list(accomplishments or [])
+    wanted = [(" NASCAR Cup Series Champion", cup_title_years(driver_name))]
+    titles = dict(series_champions_by_driver().get(driver_name) or {})
+    titles["arca"] = sorted(set(titles.get("arca") or []) | set(real_life_arca_title_years(driver_name)))
+    for key in ALL_LOWER_SERIES_KEYS:
+        label = get_series_name(key)
+        if key in ("national", "truck"):
+            label = f"NASCAR {label}"
+        wanted.append((f" {label} Champion", titles.get(key) or []))
+    for suffix, years in wanted:
+        if not years:
+            continue
+        at = next((i for i, a in enumerate(lines) if a.endswith(suffix)), None)
+        if at is not None:
+            have = {int(t) for t in re.findall(r"\b(?:19|20)\d\d\b", lines[at])}
+            lines[at] = f"{format_year_list(sorted(have | set(years)))}{suffix}"
+            continue
+        line = f"{format_year_list(sorted(years))}{suffix}"
+        if suffix == " NASCAR Cup Series Champion":
+            lines.insert(0, line)
+        else:
+            last = max((i for i, a in enumerate(lines) if "Champion" in a or "Rookie of the Year" in a), default=-1)
+            lines.insert(last + 1, line)
+    return lines
 
 
 def build_driver_hof_biography(driver_name, retired_record=None):
@@ -14240,7 +14274,7 @@ def build_driver_hof_biography(driver_name, retired_record=None):
     # Real-life titles count too (each year once), on one line.
     all_cup_years = cup_title_years(driver_name)
     bio["titles"] = len(all_cup_years)
-    if cup_years:
+    if all_cup_years:
         accoms.append(f"{format_year_list(all_cup_years)} NASCAR Cup Series Champion")
 
     # 2. Rookie of Year
@@ -14251,31 +14285,34 @@ def build_driver_hof_biography(driver_name, retired_record=None):
     if rookie_years:
         accoms.append(f"{format_year_list(rookie_years)} NASCAR Cup Series Rookie of the Year")
 
-    # 3. Lower series titles
-    national_years = sorted(
-        year for year, recap in season_recap_history.items()
-        if recap.get("oreilly_series_champion") == driver_name
-    )
-    truck_years = sorted(
-        year for year, recap in season_recap_history.items()
-        if recap.get("truck_series_champion") == driver_name
-    )
-    arca_years = sorted(set(
-        year for year, recap in season_recap_history.items()
-        if recap.get("arca_series_champion") == driver_name
-    ) | set(real_life_arca_title_years(driver_name)))
-    if national_years:
-        accoms.append(f"{format_year_list(national_years)} NASCAR National Series Champion")
-    if truck_years:
-        accoms.append(f"{format_year_list(truck_years)} NASCAR Truck Series Champion")
-    if arca_years:
-        accoms.append(f"{format_year_list(arca_years)} ARCA Series Champion")
+    # 3. Every other series' titles (series_champions_by_driver()), in the
+    # series' display order; a seed's line for the same series is merged in.
+    titles = dict(series_champions_by_driver().get(driver_name) or {})
+    titles["arca"] = sorted(set(titles.get("arca") or []) | set(real_life_arca_title_years(driver_name)))
+    seed_lines = list(seed.get("accomplishments", []))
+    series_lines = {}
+    for key in ALL_LOWER_SERIES_KEYS:
+        label = get_series_name(key)
+        if key in ("national", "truck"):
+            label = f"NASCAR {label}"
+        suffix = f" {label} Champion"
+        years = set(titles.get(key) or [])
+        for a in [a for a in seed_lines if a.endswith(suffix)]:
+            years |= {int(t) for t in re.findall(r"\b(?:19|20)\d\d\b", a)}
+            seed_lines.remove(a)
+        if years:
+            series_lines[key] = f"{format_year_list(sorted(years))}{suffix}"
+    accoms.extend(series_lines.values())
+    arca_years = titles.get("arca") or []
+    national_years = [y for y in titles.get("national") or [] if y >= league_start_year]
+    truck_years = [y for y in titles.get("truck") or [] if y >= league_start_year]
+    other_ingame_titles = any(y >= league_start_year for k, ys in titles.items()
+                              if k not in ("national", "truck", "arca") for y in ys)
 
-    # Gather seed accomplishments by category for merging
-    # ARCA titles (real-life and in-game) are already in arca_years; a
-    # seed's own ARCA line would repeat them.
-    seed_accoms = [a for a in seed.get("accomplishments", []) if not a.endswith(" ARCA Series Champion")
-                   and not (cup_years and a.endswith(" NASCAR Cup Series Champion"))]
+    # Gather seed accomplishments by category for merging (the other
+    # series' lines are already merged into series_lines above).
+    seed_accoms = [a for a in seed_lines
+                   if not (all_cup_years and a.endswith(" NASCAR Cup Series Champion"))]
     CHAMP_KEYWORDS = ("Champion", "Rookie of the Year")
     JEWEL_KEYWORDS = ("Daytona 500", "World 600", "Southern 500", "Brickyard 400", "All-Star Race")
 
@@ -14285,15 +14322,16 @@ def build_driver_hof_biography(driver_name, retired_record=None):
                    and not any(kw in a for kw in JEWEL_KEYWORDS)]
 
     ingame_arca = any(recap.get("arca_series_champion") == driver_name for recap in season_recap_history.values())
-    has_ingame_events = bool(cup_years or rookie_years or national_years or truck_years or ingame_arca)
+    has_ingame_events = bool(all_cup_years or rookie_years or national_years or truck_years or ingame_arca
+                             or other_ingame_titles)
 
     if not has_ingame_events:
         # No championship-level events — use seed accomplishments then add in-game jewels on top
         accoms = list(seed_accoms)
-        if arca_years:
-            # Real-life ARCA titles, after the seed's championships.
+        if series_lines:
+            # Other series' titles (real-life ones), after the seed's championships.
             at = sum(1 for a in accoms if any(kw in a for kw in CHAMP_KEYWORDS))
-            accoms.insert(at, f"{format_year_list(arca_years)} ARCA Series Champion")
+            accoms[at:at] = list(series_lines.values())
         ingame_jewels = get_driver_crown_jewel_wins(driver_name)
         for race_name in ["Daytona 500", "World 600", "Southern 500", "Brickyard 400", "All-Star Race"]:
             seed_years_for_race = []
@@ -14321,9 +14359,10 @@ def build_driver_hof_biography(driver_name, retired_record=None):
         for a in seed_champs:
             if not any(a in existing for existing in accoms):
                 accoms.append(a)
-        # ARCA (the lowest series) after every other championship.
-        arca_lines = [a for a in accoms if a.endswith(" ARCA Series Champion")]
-        accoms = [a for a in accoms if a not in arca_lines] + arca_lines
+        # The other series' titles after the Cup Series' (and the seed's),
+        # in the series' order.
+        other_lines = list(series_lines.values())
+        accoms = [a for a in accoms if a not in other_lines] + other_lines
 
         # Other seeded accomplishments (e.g. special titles like Modified Tour)
         accoms.extend(seed_other)
@@ -19572,8 +19611,8 @@ def build_special_scheme_week_news():
 def build_lower_series_spotlight_news():
     """The National or Truck Series points leader, from the real standings."""
     options = []
-    for series in LOWER_SERIES_KEYS:
-        series_name = LOWER_SERIES_LABELS[series]
+    for series in [k for k in ALL_LOWER_SERIES_KEYS if is_series_enabled(k) and k not in INTL_SERIES_KEYS]:
+        series_name = get_series_name(series)
         rows = [r for r in get_lower_series_standings_rows(series) if r.get("full_time") and r.get("starts", 0) > 0]
         if len(rows) >= 2 and rows[0].get("points", 0) > 0:
             options.append((series, series_name, rows))
@@ -20085,6 +20124,14 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
         ("RACE RESULTS", build_rear_start_recovery_news),
         ("STATS", build_fastest_lap_news),
         ("LOWER SERIES", build_lower_series_spotlight_news),
+        ("LOWER SERIES", build_other_series_wild_finish_news),
+        ("OFFICIATING", build_other_series_officiating_news),
+        ("INJURY", build_other_series_injury_news),
+        ("INTERNATIONAL", build_international_series_news),
+        ("SPECIAL EVENTS", build_special_series_preview_news),
+        ("CHAMPIONSHIP", build_playoff_format_news),
+        ("CAREER", build_multi_series_champion_news),
+        ("THROWBACK", build_throwback_news),
     ]
     # Rumors about AI roster moves only make sense when silly season runs,
     # and charter stories only when there's a charter system.
@@ -34707,10 +34754,8 @@ def get_driver_accomplishments(driver_name):
     """Build a readable accomplishments list for Driver Lookup pages."""
     accomplishments = []
 
-    cup_championship_years = []
-    for year, standings_list in standings_history.items():
-        if standings_list and standings_list[0].get("driver") == driver_name:
-            cup_championship_years.append(year)
+    # The league's titles plus real-life ones from before it.
+    cup_championship_years = cup_title_years(driver_name)
     if cup_championship_years:
         accomplishments.append(f"{format_year_list(cup_championship_years)} NASCAR Cup Series Champion")
 
@@ -38054,3 +38099,290 @@ def strict_title_order(names, points_for):
         if values[i] <= values[i + 1]:
             values[i] = values[i + 1] + 1
     return dict(zip(names, values))
+
+
+# =============================================================================
+# NASCAR News: stories about the other series, the Playoffs/Chase options,
+# International/W/Senior/IROC racing and more.
+# =============================================================================
+
+def _news_possessive(label):
+    """"the Truck Series' ..." / "IROC's ..."."""
+    return f"{label}'" if label.endswith("s") else f"{label}'s"
+
+
+def _news_series_label(key):
+    return "Cup Series" if key == "cup" else get_series_name(key)
+
+
+def _last_week_other_series_races():
+    """[(series, slot, result)] for every other-series race run on last
+    week's Cup weekend."""
+    week = current_race - 1
+    if week < 0:
+        return []
+    out = []
+    for key in ALL_LOWER_SERIES_KEYS:
+        if not is_series_enabled(key):
+            continue
+        for slot, race in enumerate(lower_series_results_history_list(key) or []):
+            if race and race.get("week", slot) == week:
+                out.append((key, slot, race))
+    return out
+
+
+def _last_week_history_rows(rows):
+    """This season's rows (flips, photo finishes, injuries, suspensions)
+    from another series' race on last week's Cup weekend."""
+    week = current_race - 1
+    return [r for r in rows or [] if r.get("series") and r.get("year") == current_year and r.get("week") == week]
+
+
+def build_other_series_wild_finish_news():
+    """Last week in another series: a photo finish, a flip, a fight, an
+    overtime finish or a last-lap pass for the win."""
+    options = []
+    for f in _last_week_history_rows(photo_finish_database):
+        label = _news_series_label(f["series"])
+        margin = f.get("margin")
+        if margin is not None:
+            options.append(_news_story(
+                f"{f.get('winner')} beat {f.get('runner_up')} to the line by {margin:.3f} seconds in the {label} race at {f.get('track', 'the track')}.",
+                [f"It doesn't get much closer than that. {f.get('winner')} edged {f.get('runner_up')} by {margin:.3f} seconds in the {f.get('race_name', label + ' race')}.",
+                 f"“I didn't know if we had it until they showed the replay,” {_ln(f.get('winner'))} said."]))
+    for f in _last_week_history_rows(flip_database):
+        label = _news_series_label(f["series"])
+        rolls = f.get("rolls", 0)
+        options.append(_news_story(
+            f"{f.get('driver')} walked away after {get_pronoun(f.get('driver'), 'possessive')} car flipped {news_plural(rolls, 'time')} in the {label} race at {f.get('track', 'the track')}.",
+            [f"There was a scary moment in the {f.get('race_name', label + ' race')} when {f.get('driver')}'s car got upside down and rolled {news_plural(rolls, 'time')}.",
+             f"“The safety equipment did its job,” {_ln(f.get('driver'))} said. “I'm sore, but I'm OK.”"]))
+    for key, _slot, race in _last_week_other_series_races():
+        label = _news_series_label(key)
+        winner = ((race.get("results") or [{}])[0]).get("driver")
+        for fight in race.get("fights") or []:
+            if fight.get("text"):
+                options.append(_news_story(f"Tempers flared after the {label} race at {race.get('track')}: {fight['text'][0].lower() + fight['text'][1:]}",
+                                           [fight["text"], "NASCAR officials say they are reviewing what happened after the checkered flag."]))
+        if winner and (race.get("race_laps") or 0) > (race.get("scheduled_laps") or 10 ** 6):
+            options.append(_news_story(
+                f"{winner} won the {label} race at {race.get('track')} in overtime, {race['race_laps'] - race['scheduled_laps']} laps past the scheduled distance.",
+                [f"A late caution sent the {race.get('race_name', label + ' race')} into overtime, and {winner} got it done on the restart."]))
+        elif winner and race.get("last_lap_pass"):
+            options.append(_news_story(
+                f"{winner} made a last-lap pass to win the {label} race at {race.get('track')}.",
+                [f"{winner} didn't lead until the final lap of the {race.get('race_name', label + ' race')}, which is the only one that counts."]))
+    return random.choice(options) if options else None
+
+
+def build_other_series_officiating_news():
+    """Last week's disqualifications or suspensions in the other series."""
+    options = []
+    for key, _slot, race in _last_week_other_series_races():
+        label = _news_series_label(key)
+        for dq in race.get("disqualifications") or []:
+            options.append(_news_story(
+                f"{dq['driver']} was disqualified from the {label} race at {race.get('track')} after post-race inspection.",
+                [f"{dq['driver']} crossed the line {ordinal(dq.get('finished', 0))}, but the car failed inspection and the result was taken away.",
+                 (f"{_ln(dq['driver'])} was also docked {news_plural(dq['points_penalty'], 'point')} in the {label} standings." if dq.get("points_penalty") else None)]))
+    for row in _last_week_history_rows(suspension_history):
+        label = _news_series_label(row["series"])
+        races = row.get("races", row.get("length", 1))
+        options.append(_news_story(
+            f"NASCAR suspended {row['driver']} following the {_news_possessive(label)} {row.get('race') or 'race last week'}.",
+            [f"{row['driver']} will sit out {news_plural(races, 'race') if isinstance(races, int) else races}. A suspension keeps a driver out of every NASCAR series until it's served.",
+             row.get("reason")]))
+    return random.choice(options) if options else None
+
+
+def build_other_series_injury_news():
+    """A driver hurt in another series' race last week."""
+    rows = _last_week_history_rows(injury_history)
+    if not rows:
+        return None
+    row = random.choice(rows)
+    name, label = row["driver"], _news_series_label(row["series"])
+    if row.get("career_ending"):
+        return _news_story(f"{name}'s career is over after the injuries {get_pronoun(name, 'subject')} suffered in the {_news_possessive(label)} {row.get('race') or 'race last week'}.",
+                           [f"Doctors have advised {name} not to race again.", f"The {label} garage is rallying around {_ln(name)} and {get_pronoun(name, 'possessive')} family."])
+    missed = row.get("races_missed", 1)
+    return _news_story(
+        f"{name} will miss time after being injured in a crash in the {_news_possessive(label)} {row.get('race') or 'race last week'}.",
+        [f"{name} is expected to be out for {news_plural(missed, 'race') if isinstance(missed, int) else missed}, and won't race in any series until cleared.",
+         f"“I'll be back as soon as the doctors let me,” {_ln(name)} said."])
+
+
+def build_international_series_news():
+    """An International Series' points leader (and where they're from), or
+    a foreign driver making noise in NASCAR."""
+    options = []
+    for key in INTL_SERIES_KEYS:
+        if not is_series_enabled(key):
+            continue
+        rows = [r for r in get_lower_series_standings_rows(key) if r.get("full_time") and r.get("starts", 0) > 0]
+        if len(rows) < 2 or rows[0].get("points", 0) <= 0:
+            continue
+        label = _news_series_label(key)
+        leader, second = rows[0], rows[1]
+        src = get_lower_series_source(leader["driver"]) or {}
+        home = src.get("home") or src.get("nationality")
+        gap = leader["points"] - second["points"]
+        options.append(_news_story(
+            f"{leader['driver']} leads the {label} standings by {news_plural(gap, 'point')} over {second['driver']}." if gap
+            else f"{leader['driver']} and {second['driver']} are tied atop the {label} standings.",
+            [f"{leader['driver']}" + (f", from {home}," if home else "") + f" has {news_plural(leader.get('wins', 0), 'win')} in the {label} this season.",
+             f"A strong year abroad can open doors in the U.S. -- {label} standouts have been known to get calls from NASCAR teams."]))
+    foreign = []
+    for d in drivers:
+        country = d.get("nationality")
+        if country and country != "USA" and d.get("name") in get_full_time_cup_seat_holder_names():
+            foreign.append((d["name"], country))
+    if foreign:
+        name, country = random.choice(foreign)
+        wins = (season_stats.get(name) or {}).get("wins", 0)
+        options.append(_news_story(
+            f"{name} is flying the flag for {country} in the Cup Series" + (f" with {news_plural(wins, 'win')} this season." if wins else "."),
+            [f"{name} is one of {news_plural(len(foreign), 'Cup Series regular')} from outside the United States.",
+             f"“There are a lot of people back home in {country} watching every week,” {_ln(name)} said."]))
+    return random.choice(options) if options else None
+
+
+def build_special_series_preview_news():
+    """This weekend's W Series, Senior Series or IROC race."""
+    options = []
+    for key in ("wseries", "senior", "iroc") + tuple(k for k in EXTRA_SERIES_KEYS if k.startswith("custom")):
+        if key not in EXTRA_SERIES_KEYS or not is_series_enabled(key) or key in INTL_SERIES_KEYS:
+            continue
+        slots = [s for s in extra_series_plan(key) if s.get("week") == current_race]
+        if not slots:
+            continue
+        slot = slots[0]
+        label = _news_series_label(key)
+        track = slot.get("track", {}).get("name") if isinstance(slot.get("track"), dict) else slot.get("track")
+        race_name = slot.get("race_name") or f"{label} race"
+        rows = [r for r in get_lower_series_standings_rows(key) if r.get("starts", 0) > 0]
+        if key == "iroc":
+            field = list((_extra_state("iroc").get("full_time") or {}).get(current_year) or [])
+            outsiders = {o.get("name"): o for o in iroc_outsiders()}
+            guests = [f"{n} ({outsiders[n].get('discipline')})" for n in field if n in outsiders and outsiders[n].get("discipline")]
+            article = [f"IROC's identically prepared cars are at {track or 'the track'} this weekend for {race_name}."]
+            if guests:
+                article.append("The invited stars from other kinds of racing: " + ", ".join(guests[:6]) + ".")
+            if rows:
+                article.append(f"{rows[0]['driver']} leads the IROC standings with {rows[0]['points']} points.")
+            options.append(_news_story(f"IROC brings its all-star field to {track or 'the track'} this weekend.", article))
+        elif key == "senior":
+            names = [r["driver"] for r in rows[:3]]
+            options.append(_news_story(
+                f"The Senior Series legends race under the lights at {track or 'the track'} this Saturday night.",
+                [f"Some familiar names are back behind the wheel for {race_name}.",
+                 (f"{', '.join(names)} lead the way in the Senior Series standings." if names else None),
+                 "“I've been retired long enough to forget how hard this is,” one veteran joked."]))
+        else:
+            leader = rows[0] if rows else None
+            options.append(_news_story(
+                f"The {label} is at {track or 'the track'} this weekend" + (f", with {leader['driver']} leading the standings." if leader else "."),
+                [f"{race_name} runs alongside the Cup Series this weekend."]))
+    return random.choice(options) if options else None
+
+
+def build_playoff_format_news():
+    """The Cup Playoffs/Chase options at work: win-and-in, playoff points,
+    the cut line in a Playoffs round, wild cards, a double-points finale."""
+    fmt = series_postseason("cup")[0]
+    options = []
+    if fmt == "playoffs" and not chase_active and current_race > 0:
+        winners = sorted({n for n, st in season_stats.items() if (st or {}).get("wins", 0) > 0
+                          and n in get_chase_eligible_driver_names()})
+        spots = playoff_structure("cup")["qualifiers"]
+        races_left = max(0, REGULAR_SEASON_RACES - current_race)
+        if win_and_in_qualifies("cup") and winners:
+            options.append(_news_story(
+                f"{news_plural(len(winners), 'driver')} {'has' if len(winners) == 1 else 'have'} won their way into the Playoffs with {news_plural(races_left, 'regular-season race')} left.",
+                [f"A win gets you in. {', '.join(winners[:12])}{' and more' if len(winners) > 12 else ''} have already punched their tickets.",
+                 f"That leaves {max(0, spots - len(winners))} of the {spots} spots for drivers going in on points." if len(winners) < spots
+                 else "There are already more winners than Playoff spots, so even a win might not be enough."]))
+        if get_series_setting("cup", "playoff_points") and cup_playoff_points:
+            top = sorted(cup_playoff_points.items(), key=lambda kv: -kv[1])[:5]
+            options.append(_news_story(
+                f"{top[0][0]} leads the way with {news_plural(top[0][1], 'playoff point')} banked for the Playoffs.",
+                ["Playoff points carry through every round but the championship round. The leaders so far:\n"
+                 + "\n".join(f"{n} — {p}" for n, p in top)]))
+    if fmt == "playoffs" and chase_active:
+        shape = playoff_structure("cup")
+        if playoff_round <= shape["rounds"] and len(playoff_field) > 2:
+            target = max(2, shape["qualifiers"] - playoff_round * shape["eliminations"])
+            alive = sorted(playoff_field, key=lambda d: -standings.get(d, 0))
+            if len(alive) > target:
+                last_in, first_out = alive[target - 1], alive[target]
+                gap = standings.get(last_in, 0) - standings.get(first_out, 0)
+                options.append(_news_story(
+                    (f"{first_out} and {last_in} are tied on the cut line in the Round of {len(playoff_field)}." if gap == 0
+                     else f"{first_out} is {news_plural(gap, 'point')} below the cut line in the Round of {len(playoff_field)}."),
+                    [f"{last_in} holds the last spot to advance. Only {target} of the {len(playoff_field)} drivers left move on" +
+                     (", and a win in the round locks a driver in." if win_and_in_advances("cup") else "."),
+                     "Below the line:\n" + "\n".join(f"{d} ({standings.get(d, 0)})" for d in alive[target:])]))
+        elif playoff_round > shape["rounds"] and playoff_field:
+            options.append(_news_story(
+                f"{', '.join(playoff_field[:-1])} and {playoff_field[-1]} will race for the championship." if len(playoff_field) > 1 else f"{playoff_field[0]} is racing for the championship.",
+                [("It's one race for the title: the best finisher of the four is champion." if shape["final_races"] == 1
+                  else f"The championship round runs {shape['final_races']} races, and the points leader at the end is champion.")]))
+    if fmt == "chase" and not chase_active and current_race > 0 and int(get_series_setting("cup", "wild_cards") or 0):
+        wc = int(get_series_setting("cup", "wild_cards"))
+        locked = max(0, CHASE_FIELD_SIZE - wc)
+        eligible = get_chase_eligible_driver_names()
+        order = [d for d, _p in sort_standings_items([(d, p) for d, p in standings.items() if d in eligible])]
+        hopefuls = sorted([d for d in order[locked:] if (season_stats.get(d) or {}).get("wins", 0) > 0],
+                          key=lambda d: -(season_stats.get(d) or {}).get("wins", 0))
+        if hopefuls:
+            options.append(_news_story(
+                f"{hopefuls[0]} holds a Chase wild card spot as a winner outside the top {locked}.",
+                [f"The last {news_plural(wc, 'Chase spot')} go to the drivers outside the top {locked} with the most wins.",
+                 "In the wild card hunt:\n" + "\n".join(f"{d} — {news_plural((season_stats.get(d) or {}).get('wins', 0), 'win')}" for d in hopefuls[:5])]))
+    if fmt in ("chase", "full_season") and get_series_setting("cup", "double_points_finale") and len(schedule) - 4 <= current_race < len(schedule):
+        last = schedule[-1]
+        options.append(_news_story(
+            f"Double points will be on the line in the season finale at {last.get('name', 'the final race')}.",
+            ["Every point scored in the last race of the season counts twice, so nobody's title hopes are safe until the checkered flag."]))
+    return random.choice(options) if options else None
+
+
+def build_multi_series_champion_news():
+    """An active driver with championships in several different series."""
+    active = {d.get("name") for d in drivers} | {p.get("name") for p in prospects}
+    picks = []
+    for name, by in series_champions_by_driver().items():
+        if name not in active:
+            continue
+        series = {k for k, ys in by.items() if ys}
+        if cup_title_years(name):
+            series.add("cup")
+        if len(series) >= 3:
+            picks.append((name, series))
+    if not picks:
+        return None
+    name, series = random.choice(picks)
+    labels = [_news_series_label(k) for k in ["cup"] + [k for k in ALL_LOWER_SERIES_KEYS if k in series] if k in series]
+    return _news_story(
+        f"{name} has won championships in {len(series)} different series.",
+        [f"{_ln(name)}'s titles have come in the {', '.join(labels[:-1])} and {labels[-1]}.",
+         "Championships in every series count toward the Hall of Fame, and {} is building quite a case.".format(_ln(name))])
+
+
+def build_throwback_news():
+    """A classic finish at this week's track from a past season (any
+    series): a photo finish."""
+    if current_race >= len(schedule):
+        return None
+    track = schedule[current_race].get("name")
+    rows = [f for f in photo_finish_database
+            if f.get("track") == track and f.get("year", current_year) < current_year - 1 and f.get("margin") is not None]
+    if not rows:
+        return None
+    f = min(rows, key=lambda r: r["margin"])
+    label = _news_series_label(f.get("series") or "cup")
+    return _news_story(
+        f"Throwback: {f.get('winner')} beat {f.get('runner_up')} by {f['margin']:.3f} seconds at {track} in {f.get('year')}.",
+        [f"With the Cup Series back at {track}, fans are remembering the {f.get('year')} {label} race, "
+         f"when {f.get('winner')} edged {f.get('runner_up')} in one of the closest finishes the track has seen.",
+         "You can watch it again in NASCAR Classics."])
