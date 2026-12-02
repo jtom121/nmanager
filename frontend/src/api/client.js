@@ -386,6 +386,10 @@ export const api = {
   historyMiscDominantRaces: () => get('/api/history/misc/dominant-races'),
   seriesInfo: () => get('/api/series'),
   updateSeries: (body) => post('/api/commissioner/series', body),
+  seriesSettings: () => get('/api/commissioner/series-settings'),
+  updateSeriesSettings: (key, data) => post(`/api/commissioner/series-settings/${key}`, { data }),
+  ownCarSchedule: (key) => get(`/api/commissioner/own-car-schedule/${key}`),
+  saveOwnCarSchedule: (key, weeks) => post(`/api/commissioner/own-car-schedule/${key}`, { weeks }),
   // International / player-made series: create, get, update, add_track,
   // update_track, remove_track, delete.
   extraSeries: (action, key, data) => post(`/api/commissioner/extra-series/${action}`, { key: key ?? null, data: data || {} }),

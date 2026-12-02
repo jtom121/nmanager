@@ -1,7 +1,10 @@
+import base64
 import copy
+import json
 import math
 import random
 import re
+import zlib
 
 #RACE SCHEDULE
 # The original 2026 schedule and reserve pools. Kept as they were: the
@@ -783,6 +786,9 @@ def junior_series_track(race):
 
 
 def own_car_series_track(series, race):
+    # A weekend the Commissioner took off this series' schedule.
+    if race and series in (race.get("series_off") or ()):
+        return None
     return ev_series_track(race) if series == "ev" else junior_series_track(race)
 
 
@@ -3154,6 +3160,9 @@ CHASE_SEED_POINTS = [2100, 2075, 2065, 2060, 2055, 2050, 2045, 2040, 2035, 2030,
 # payouts persist through save/load.
 POINTS_SYSTEM = [55, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1]
 STAGE_POINTS_SYSTEM = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+# The game's own tables ("Default" in Commissioner -> Series).
+DEFAULT_POINTS_SYSTEM = tuple(POINTS_SYSTEM)
+DEFAULT_STAGE_POINTS_SYSTEM = tuple(STAGE_POINTS_SYSTEM)
 # One bonus point for the race's fastest lap (Cup, National, and Truck).
 FASTEST_LAP_BONUS_POINTS = 1
 # Most points one Cup car can score in a race: win + both stages + fastest
@@ -5969,6 +5978,7 @@ def fill_arca_superspeedway_field(entries, points_part_timers, min_age, target):
             and name not in full_time_cup
             and not source.get("is_player")
             and source.get("age", 99) >= min_age
+            and series_driver_allowed("arca", source, min_age)
             and not is_driver_suspended(name)
             and not is_driver_injured(name)
             and season_released_drivers.get(name) != current_year
@@ -6025,6 +6035,7 @@ def fill_lower_series_field_with_part_timers(series, entries, guest_names, min_a
             and name not in entries
             and isinstance(source, dict)
             and source.get("age", 99) >= min_age
+            and series_driver_allowed(series, source, min_age)
             and not is_driver_suspended(name)
             and not is_driver_injured(name)
             and season_released_drivers.get(name) != current_year
@@ -6166,7 +6177,7 @@ def generate_ev_series_driver(rng=None):
     rating keeps them out of Cup. Added to the prospects pool, EV-only."""
     rng = rng or random
     known = set(get_all_known_driver_names()) if "get_all_known_driver_names" in globals() else set()
-    gender = "female" if rng.randint(1, 1000) <= 40 else "male"
+    gender = series_generated_gender("ev", rng, 40)
     first_names = FEMALE_PROSPECT_FIRST_NAMES if gender == "female" else PROSPECT_FIRST_NAMES
     name = None
     for _ in range(200):
@@ -6199,8 +6210,9 @@ def generate_ev_series_driver(rng=None):
     # Road racing draws from everywhere: EV specialists come from outside
     # the U.S. far more often than other series' drivers.
     nat_rng = random.Random(f"ev-nationality:{league_start_year}:{current_year}:{name}")
-    if nat_rng.random() * 100 < EV_FOREIGN_DRIVER_PERCENT:
-        apply_nationality(driver, pick_weighted(nat_rng, EV_FOREIGN_COUNTRY_WEIGHTS), nat_rng, known=known)
+    country = series_foreign_country("ev", nat_rng, EV_FOREIGN_DRIVER_PERCENT, EV_FOREIGN_COUNTRY_WEIGHTS)
+    if country:
+        apply_nationality(driver, country, nat_rng, known=known)
     prospects.append(driver)
     return driver
 
@@ -6536,14 +6548,14 @@ def build_junior_series_field():
                 and season_released_drivers.get(name) != current_year)
 
     regulars = get_junior_series_regulars()
-    entries = [(n, s) for n, s in regulars.items() if can_race(n)]
+    entries = [(n, s) for n, s in regulars.items() if can_race(n) and series_driver_allowed("junior", s)]
     entries.sort(key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
     part_timers = [(n, s) for n, s in sorted(get_junior_series_part_timers().items())
-                   if can_race(n) and junior_part_timer_can_start(n)
+                   if can_race(n) and series_driver_allowed("junior", s) and junior_part_timer_can_start(n)
                    and random.randint(1, 100) <= JUNIOR_PART_TIMER_ENTRY_CHANCE]
     entries += part_timers
     field = []
-    for name, source in entries[:JUNIOR_SERIES_MAX_FIELD_SIZE]:
+    for name, source in entries[:int(get_series_setting("junior", "max_field_size"))]:
         number, colors = get_own_car_number("junior", name)
         field.append({
             "driver": name,
@@ -6597,7 +6609,7 @@ def build_ev_series_field():
     track_type = track.get("type", "road_course")
 
     def can_race(name, source):
-        return (isinstance(source, dict) and source.get("age", 99) >= EV_SERIES_MIN_AGE
+        return (isinstance(source, dict) and series_driver_allowed("ev", source, EV_SERIES_MIN_AGE)
                 and not is_driver_suspended(name) and not is_driver_injured(name)
                 and season_released_drivers.get(name) != current_year)
 
@@ -6788,7 +6800,10 @@ def build_lower_series_field(series):
         min_age = arca_min_age(track)
     else:
         min_age = 18 if track_type in ("intermediate", "superspeedway") else 16
-    entries = {name: source for name, source in entries.items() if source.get("age", 99) >= min_age}
+    # The Commissioner's age/gender limits for the series (a min age of 0
+    # keeps the rules above).
+    entries = {name: source for name, source in entries.items() if series_driver_allowed(series, source, min_age)}
+    min_age = int(get_series_setting(series, "min_age") or 0) or min_age
     guest_names &= entries.keys()
     points_part_timers &= entries.keys()
 
@@ -6975,13 +6990,11 @@ def build_lower_series_field(series):
 
 
 def get_lower_series_chase_settings(series):
-    """(chase races, chase field size) for 'national' / 'truck' (ARCA has
-    no Chase: (0, 0))."""
-    if series == "national":
-        return NATIONAL_SERIES_CHASE_RACES, NATIONAL_SERIES_CHASE_FIELD_SIZE
-    if series in ("arca",) + OWN_CAR_SERIES:
-        return 0, 0
-    return TRUCK_SERIES_CHASE_RACES, TRUCK_SERIES_CHASE_FIELD_SIZE
+    """(postseason races, field size) for another series under its
+    championship format (Commissioner -> Series); (0, 0) for a full-season
+    championship."""
+    _fmt, qualifiers, races = series_postseason(series)
+    return races, qualifiers
 
 
 def get_lower_series_race_indices(series):
@@ -6990,10 +7003,12 @@ def get_lower_series_race_indices(series):
 
 
 def get_lower_series_chase_start_index(series):
-    """Schedule index of this series' first Chase race (its Nth-from-last
-    race), or None if the schedule is too short to have a regular season."""
+    """The race slot (results index: the Cup week, or an International/
+    W/Senior/IROC/player-made series' race number - 1) of this series'
+    first Chase/Playoffs race, or None without one (or a season too short
+    for a regular season)."""
     chase_races, _ = get_lower_series_chase_settings(series)
-    races = get_lower_series_race_indices(series)
+    races = lower_series_season_slots(series)
     if chase_races <= 0 or len(races) <= chase_races:
         return None
     return races[-chase_races]
@@ -7009,12 +7024,17 @@ def is_lower_series_chase_active(series):
     return get_lower_series_chase_info(series) is not None
 
 
+def _lower_series_slot_run(series, slot):
+    history = _lower_series_results_history(series)
+    return 0 <= slot < len(history) and bool(history[slot])
+
+
 def get_lower_series_regular_season_races_left(series):
     """Races left before this series' Chase starts (0 once it has)."""
     start = get_lower_series_chase_start_index(series)
     if start is None or is_lower_series_chase_active(series):
         return 0
-    return sum(1 for i in get_lower_series_race_indices(series) if current_race <= i < start)
+    return sum(1 for i in lower_series_season_slots(series) if i < start and not _lower_series_slot_run(series, i))
 
 
 def is_lower_series_regular_season_complete(series):
@@ -7023,47 +7043,133 @@ def is_lower_series_regular_season_complete(series):
     start = get_lower_series_chase_start_index(series)
     if start is None:
         return False
-    if current_race >= start:
+    if series not in EXTRA_SERIES_KEYS and current_race >= start:
         return True
-    history = _lower_series_results_history(series)
-    regular = [i for i in get_lower_series_race_indices(series) if i < start]
-    return bool(regular) and all(i < len(history) and history[i] for i in regular)
+    regular = [i for i in lower_series_season_slots(series) if i < start]
+    return bool(regular) and all(_lower_series_slot_run(series, i) for i in regular)
 
 
 def maybe_start_lower_series_chase(series):
-    """Set this series' Chase field as soon as its regular season is over
-    (right after its last regular-season race, the way the Cup standings
-    reset after race 26): the top full-time drivers in points are reseeded
-    with the Cup Chase's seed points; everyone else keeps their points (and
-    so ranks below them). Does nothing if the Chase is turned off for the
-    league. Idempotent."""
-    if not chase_enabled or is_lower_series_chase_active(series):
+    """Set this series' Chase/Playoffs field as soon as its regular season
+    is over (right after its last regular-season race, the way the Cup
+    standings reset after race 26). Chase: the top full-time drivers in
+    points (plus any wild cards) are reseeded with the seed points.
+    Playoffs: winners first when wins get you in, playoff points added to
+    the first round's reset. Everyone else keeps their points (and so ranks
+    below them). Idempotent."""
+    fmt, _q, _r = series_postseason(series)
+    if fmt == "full_season" or is_lower_series_chase_active(series):
         return None
     start = get_lower_series_chase_start_index(series)
     if start is None or not is_lower_series_regular_season_complete(series):
         return None
     _, field_size = get_lower_series_chase_settings(series)
     rows = [r for r in get_lower_series_standings_rows(series) if r["full_time"]]
-    field = [r["driver"] for r in rows[:field_size]]
-    if not field:
-        return None
+    order = [r["driver"] for r in rows]
+    wins = {r["driver"]: r.get("wins", 0) for r in rows}
     standings_dict = lower_series_standings_dict(series)
     year_standings = standings_dict.setdefault(current_year, {})
-    seed_points = build_seed_points_table(len(field))
     regular_points = {}
-    for seed, name in enumerate(field, start=1):
-        row = year_standings[name]
-        regular_points[name] = row.get("points", 0)
-        row["regular_season_points"] = row.get("points", 0)
-        row["points"] = seed_points[seed - 1]
-        row["chase_seed"] = seed
+    if fmt == "playoffs":
+        field = choose_postseason_field(order, wins, field_size, win_and_in=win_and_in_qualifies(series))
+        if not field:
+            return None
+        if get_series_setting(series, "playoff_points"):
+            for i, name in enumerate(order[:len(PLAYOFF_REGULAR_SEASON_BONUS)]):
+                year_standings[name]["playoff_points"] = year_standings[name].get("playoff_points", 0) + PLAYOFF_REGULAR_SEASON_BONUS[i]
+        base = playoff_round_bases(series)[0]
+        use_pp = bool(get_series_setting(series, "playoff_points"))
+        rank = {n: i for i, n in enumerate(order)}
+        for name in field:
+            row = year_standings[name]
+            regular_points[name] = row.get("points", 0)
+            row["regular_season_points"] = row.get("points", 0)
+            row["points"] = base + (row.get("playoff_points", 0) if use_pp else 0)
+        field.sort(key=lambda n: (-year_standings[n]["points"], rank[n]))
+        for seed, name in enumerate(field, start=1):
+            year_standings[name]["chase_seed"] = seed
+    else:
+        field = choose_postseason_field(order, wins, field_size,
+                                        wild_cards=int(get_series_setting(series, "wild_cards") or 0))
+        if not field:
+            return None
+        custom = get_series_setting(series, "chase_start_points")
+        seed_points = ([int(v) for v in custom] + build_seed_points_table(len(field))[len(custom):])[:len(field)] \
+            if isinstance(custom, list) and custom else build_seed_points_table(len(field))
+        for seed, name in enumerate(field, start=1):
+            row = year_standings[name]
+            regular_points[name] = row.get("points", 0)
+            row["regular_season_points"] = row.get("points", 0)
+            row["points"] = seed_points[seed - 1]
+            row["chase_seed"] = seed
     chase_dict = lower_series_chase_dict(series)
     chase_dict[current_year] = {
         "field": field,
         "start_race_index": start,
         "regular_season_points": regular_points,
+        "format": fmt,
+        "round": 1,
+        "alive": list(field),
+        "eliminated": [],
     }
     return field
+
+
+def advance_lower_series_playoffs(series, slot, results):
+    """After a Playoffs race of another series: at the end of a round the
+    field is cut (round winners advance first when wins get you through;
+    the rest on points) and the survivors reset to the next round's points
+    plus their playoff points; the final round's last race crowns the best
+    finisher of the final drivers (a one-race final) or the points leader."""
+    info = get_lower_series_chase_info(series)
+    if not info or info.get("format") != "playoffs":
+        return
+    shape = playoff_structure(series)
+    slots = lower_series_season_slots(series)
+    start = info.get("start_race_index")
+    if slot not in slots or start not in slots:
+        return
+    rel = slots.index(slot) - slots.index(start)
+    year_standings = lower_series_standings_dict(series).setdefault(current_year, {})
+    use_pp = bool(get_series_setting(series, "playoff_points"))
+    alive = list(info.get("alive") or info.get("field") or [])
+    rnd = int(info.get("round") or 1)
+    bases = playoff_round_bases(series)
+    if rnd <= shape["rounds"] and rel == rnd * shape["round_length"] - 1:
+        target = max(2, shape["qualifiers"] - rnd * shape["eliminations"])
+        round_slots = slots[slots.index(start) + (rnd - 1) * shape["round_length"]: slots.index(slot) + 1]
+        history = _lower_series_results_history(series)
+        winners = []
+        if win_and_in_advances(series):
+            for s in round_slots:
+                race = history[s] if 0 <= s < len(history) else None
+                if race and race.get("results"):
+                    w = race["results"][0].get("driver")
+                    if w in alive and w not in winners:
+                        winners.append(w)
+        by_points = sorted(alive, key=lambda n: -(year_standings.get(n) or {}).get("points", 0))
+        advancing = winners[:target] + [n for n in by_points if n not in winners][:max(0, target - len(winners[:target]))]
+        cut = [n for n in alive if n not in advancing]
+        info["eliminated"] = list(info.get("eliminated") or []) + cut
+        rnd += 1
+        final_round = rnd > shape["rounds"]
+        base = bases[min(rnd - 1, len(bases) - 1)]
+        for name in advancing:
+            row = year_standings[name]
+            row["points"] = base + (row.get("playoff_points", 0) if use_pp and not final_round else 0)
+        info["alive"] = sorted(advancing, key=lambda n: -year_standings[n]["points"])
+        info["round"] = rnd
+        return
+    if rnd > shape["rounds"] and slot == slots[-1] and shape["final_races"] == 1:
+        finish = [r["driver"] for r in results if r["driver"] in alive]
+        finish += [n for n in alive if n not in finish]
+        table = series_points_table(series)
+        position = {r["driver"]: r["position"] for r in results}
+        values = strict_title_order(finish, lambda n: bases[-1] + (
+            table[position[n] - 1] if n in position and position[n] <= len(table) else 0))
+        for name, pts in values.items():
+            year_standings[name]["points"] = pts
+        info["champion"] = finish[0]
 
 
 # Lower-series race length as a share of the Cup race's laps at the same
@@ -7136,6 +7242,38 @@ def _timeline_race(item, field):
     return f"{race} ({LOWER_SERIES_LABELS.get(series, series)})" if series else race
 
 
+def count_caution_events(events):
+    return sum(1 for ev in events or [] if ev.get("tag") == "Caution")
+
+
+def pack_archived_race_events(result):
+    """A finished season's International/W/Senior/IROC/player-made race for
+    the archive: its race_events as compressed JSON text (race_events_z,
+    about a fifth of the size), plus the caution count NASCAR Classics
+    reads without unpacking them. unpack_race_events() undoes it."""
+    events = result.get("race_events")
+    out = {k: v for k, v in result.items() if k != "race_events"}
+    if events:
+        out["caution_count"] = count_caution_events(events)
+        out["race_events_z"] = base64.b64encode(
+            zlib.compress(json.dumps(events, separators=(",", ":"), default=str).encode("utf-8"), 6)).decode("ascii")
+    return out
+
+
+def unpack_race_events(result):
+    """A race result with its race_events unpacked (a copy) when they were
+    archived compressed; the result itself otherwise."""
+    if not result or result.get("race_events") or not result.get("race_events_z"):
+        return result
+    try:
+        events = json.loads(zlib.decompress(base64.b64decode(result["race_events_z"])).decode("utf-8"))
+    except Exception:
+        events = []
+    out = {k: v for k, v in result.items() if k != "race_events_z"}
+    out["race_events"] = events if isinstance(events, list) else []
+    return out
+
+
 def lower_series_is_finale(series, slot):
     """Whether race `slot` is the series' last race of the season."""
     if series in EXTRA_SERIES_KEYS:
@@ -7187,8 +7325,7 @@ def _lower_series_champion_celebration(session):
     years = [y for y in lower_series_standings_dict(series) if isinstance(y, int) and y < current_year]
     titles = 1 + sum(1 for y in years if get_lower_series_champion(series, year=y) == champion)
     count = TITLE_COUNT_WORDS.get(titles, ordinal(titles))
-    label = LOWER_SERIES_LABELS.get(series, "series")
-    return f"{champion} celebrates winning the {label} championship for the {count} time in Victory Lane!", champion
+    return f"{champion} lifts the {series_trophy_name(series)} for the {count} time in Victory Lane!", champion
 
 
 def decide_lower_series_disqualifications(scored, rows_by_name, is_finale):
@@ -7267,8 +7404,11 @@ def start_lower_series_events(series, track, race_laps, scored, dnfs, variance, 
         pole = conditions.get("pole")
         if pole:
             lineup.sort(key=lambda r: r["driver"] != pole)
-    stage_ends = ([max(1, round(scheduled_laps * pct)) for pct in LOWER_SERIES_STAGE_END_PCT]
-                  if stages_enabled and series not in ("arca", "exhibition") + OWN_CAR_SERIES else [])  # ARCA, EV, Junior and exhibition races have no stages
+    if "stage_end_laps" in conditions:
+        stage_ends = list(conditions["stage_end_laps"] or [])  # the series' stage settings
+    else:
+        stage_ends = ([max(1, round(scheduled_laps * pct)) for pct in LOWER_SERIES_STAGE_END_PCT]
+                      if stages_enabled and series not in ("arca", "exhibition") + OWN_CAR_SERIES else [])  # ARCA, EV, Junior and exhibition races have no stages
     session = {
         "series": series,
         "track": dict(track, laps=scheduled_laps),
@@ -7277,6 +7417,7 @@ def start_lower_series_events(series, track, race_laps, scored, dnfs, variance, 
         "weather_type": weather.get("type", "clear"), "weather_note": weather.get("note", ""),
         "overtime": bool(overtime_laps), "overtime_laps": overtime_laps,
         "stage_end_laps": [end for end in stage_ends if end < race_laps],
+        "stage_cautions": conditions.get("stage_cautions", stage_cautions_enabled),
     }
     if full:
         session.update({
@@ -7547,8 +7688,15 @@ def _run_lower_series_race(series):
     # they went out.
     series_race = lower_series_race_info(track, series)
     scheduled_laps = max(1, int(series_race["laps"]))
-    has_stages = stages_enabled and series not in ("arca",) + OWN_CAR_SERIES
-    stage_end_laps = [max(1, round(scheduled_laps * pct)) for pct in LOWER_SERIES_STAGE_END_PCT] if has_stages else []
+    # Stages, their lengths and the points table: the series' settings
+    # (Commissioner -> Series).
+    has_stages = series_has_stages(series)
+    stage_end_laps = [max(1, round(scheduled_laps * pct)) for pct in series_stage_end_pcts(series)] if has_stages else []
+    points_table = series_points_table(series)
+    stage_points_table = series_stage_points_table(series)
+    postseason_format = series_postseason(series)[0]
+    double_points = (is_finale and postseason_format in ("chase", "full_season")
+                     and bool(get_series_setting(series, "double_points_finale")))
     race_laps, overtime_laps = scheduled_laps, 0
     if weather.get("type") == "rain_shortened" and scheduled_laps >= 20:
         # Called after halfway (and never before Stage 2 is over).
@@ -7569,10 +7717,13 @@ def _run_lower_series_race(series):
         event_session = start_lower_series_events(series, track, race_laps, scored, dnfs, variance, conditions={
             "scheduled_laps": scheduled_laps, "weather": weather, "overtime_laps": overtime_laps,
             "pole": pole_sitter, "rained_out": rained_out, "points_order": points_order,
-            "is_finale": is_finale, "meta": meta,
+            "is_finale": is_finale, "meta": meta, "stage_end_laps": stage_end_laps,
+            "stage_cautions": bool(get_series_setting(series, "stage_cautions")),
         })
     except Exception:
         event_session = None
+    if event_session is not None:
+        event_session["double_points"] = double_points
     race_laps += overtime_laps
     running = [item for item in scored if item[0]["driver"] not in dnfs]
     dropped = sorted(
@@ -7610,8 +7761,8 @@ def _run_lower_series_race(series):
                 }
                 for stage_position, (stage_entry, _s) in enumerate(stage_order[:10], start=1)
             ])
-            for stage_position, (stage_entry, _s) in enumerate(stage_order[:len(STAGE_POINTS_SYSTEM)]):
-                stage_points[stage_entry["driver"]] = stage_points.get(stage_entry["driver"], 0) + STAGE_POINTS_SYSTEM[stage_position]
+            for stage_position, (stage_entry, _s) in enumerate(stage_order[:len(stage_points_table)]):
+                stage_points[stage_entry["driver"]] = stage_points.get(stage_entry["driver"], 0) + stage_points_table[stage_position]
 
     # A last-lap crash is decided now, before points are paid: the cars in
     # it are scored behind the cars that made it back to the line.
@@ -7653,6 +7804,8 @@ def _run_lower_series_race(series):
 
     standings_dict = lower_series_standings_dict(series)
     year_standings = standings_dict.setdefault(current_year, {})
+    start_positions = {r["driver"]: r.get("start") for r in (event_session or {}).get("race_results") or []
+                       if isinstance(r.get("start"), int)}
 
     # Fastest lap (worth FASTEST_LAP_BONUS_POINTS to a full-time driver):
     # weighted toward the front of the field, like the Cup Series.
@@ -7710,11 +7863,17 @@ def _run_lower_series_race(series):
             # points -- the same as part-time open cars in the Cup Series.
             # Their finishing positions aren't handed to anyone else: a
             # full-timer finishing 2nd behind a guest winner scores 2nd.
-            finish_points = POINTS_SYSTEM[position - 1] if position <= len(POINTS_SYSTEM) else 0
+            finish_points = points_table[position - 1] if position <= len(points_table) else 0
             points = finish_points + stage_points.get(name, 0)
             if i == fastest_lap_index:
-                points += FASTEST_LAP_BONUS_POINTS
+                points += int(get_series_setting(series, "fastest_lap_bonus") or 0)
+            if double_points:
+                points *= 2
             row["points"] += points
+            if postseason_format == "playoffs" and get_series_setting(series, "playoff_points"):
+                row["playoff_points"] = row.get("playoff_points", 0) \
+                    + (int(get_series_setting(series, "po_per_win") or 0) if position == 1 else 0) \
+                    + int(get_series_setting(series, "po_per_stage") or 0) * stage_winners.count(name)
         results.append({
             "position": position,
             "driver": name,
@@ -7730,6 +7889,8 @@ def _run_lower_series_race(series):
         if name in dq_names:
             results[-1]["status"] = "DQ"
             results[-1]["disqualified"] = True
+        if name in start_positions:
+            results[-1]["start"] = start_positions[name]
         # The season's race-by-race finishes ([race index, finish]), kept with
         # the standings row so a finished season's standings can show them.
         row["finish_log"] = [e for e in row.get("finish_log") or [] if e[0] != race_slot] \
@@ -7756,6 +7917,19 @@ def _run_lower_series_race(series):
         race_events = []
     finally:
         _lower_event_series = None
+    # Bonus points for leading a lap / the most laps / the pole (settled
+    # once the race events have handed out the laps led).
+    laps_led = {r["driver"]: r.get("laps_led", 0) for r in (event_session or {}).get("race_results") or []}
+    most_laps_name = max(laps_led, key=lambda n: laps_led[n]) if laps_led and max(laps_led.values()) > 0 else None
+    for res in results:
+        if not res.get("scores_points") or res.get("disqualified"):
+            continue
+        bonus = series_bonus_points(series, {"driver": res["driver"], "laps_led": laps_led.get(res["driver"], 0)},
+                                    pole_sitter, most_laps_name)
+        if bonus:
+            bonus *= 2 if double_points else 1
+            res["points"] += bonus
+            year_standings[res["driver"]]["points"] += bonus
     session_info = event_session or {}
     new_injuries = list(session_info.get("new_injuries") or [])
     new_suspensions = list(session_info.get("new_suspensions") or [])
@@ -7829,8 +8003,11 @@ def _run_lower_series_race(series):
     series_history = lower_series_results_history_list(series)
     if 0 <= race_slot < len(series_history):
         series_history[race_slot] = result
-    # If that was the last regular-season race, reset the standings for the
-    # Chase now rather than waiting for the first Chase race.
+    # A Playoffs round may end here (cuts, then the next round's reset; the
+    # final round crowns the champion)...
+    advance_lower_series_playoffs(series, race_slot, results)
+    # ...and if that was the last regular-season race, reset the standings
+    # for the Chase/Playoffs now rather than waiting for its first race.
     maybe_start_lower_series_chase(series)
     return result
 
@@ -8988,9 +9165,9 @@ def save_completed_season_history():
 		for series_key in ALL_LOWER_SERIES_KEYS:
 			series_races = [dict(r) if r else None for r in lower_series_results_history_list(series_key)]
 			if series_key in EXTRA_SERIES_KEYS:
-				# Their lap-by-lap race events aren't archived (saves stay
-				# small enough for phones); results and standings are.
-				series_races = [{k: v for k, v in r.items() if k != "race_events"} if r else None for r in series_races]
+				# Their lap-by-lap race events are archived compressed
+				# (race_events_z; saves stay small enough for phones).
+				series_races = [pack_archived_race_events(r) if r else None for r in series_races]
 			if any(series_races):
 				archived[series_key] = series_races
 		if archived:
@@ -9016,11 +9193,14 @@ def reset_race_history():
 		
 
 def reset_chase_state():
-    global chase_active, chase_field, regular_season_standings, chase_eliminated_drivers
+    global chase_active, chase_field, regular_season_standings, chase_eliminated_drivers, cup_playoff_points
     chase_active = False
     chase_field = []
     regular_season_standings = []
     chase_eliminated_drivers = set()
+    cup_playoff_points = {}
+    # Chase/Playoffs size changes made while it ran apply from here.
+    sync_cup_postseason_globals()
 
 
 def get_chase_eligible_driver_names():
@@ -9035,6 +9215,10 @@ def get_chase_eligible_driver_names():
 
 
 def apply_chase_reset():
+    """The Cup Chase field is set: the top drivers in regular-season points
+    (the last spots going to wild cards -- the drivers outside them with
+    the most wins -- when the Commissioner set any), reseeded with the
+    Chase starting points."""
     global chase_active, chase_field, regular_season_standings
     if chase_active:
         return
@@ -9054,18 +9238,20 @@ def apply_chase_reset():
             "number": get_driver_number(driver)
         })
 
-    chase_field = [driver for driver, points in sorted_regular[:CHASE_FIELD_SIZE]]
+    order = [driver for driver, _points in sorted_regular]
+    wins = {d: (season_stats.get(d) or {}).get("wins", 0) for d in order}
+    chase_field = choose_postseason_field(order, wins, CHASE_FIELD_SIZE,
+                                          wild_cards=int(get_series_setting("cup", "wild_cards") or 0))
+    seeds = build_seed_points_table(len(chase_field))
     for seed, driver in enumerate(chase_field, start=1):
-        standings[driver] = CHASE_SEED_POINTS[seed - 1]
+        standings[driver] = seeds[seed - 1]
 
     chase_active = True
     owner_chase_settings_history[current_year] = get_current_owner_chase_settings()
 
     print("\n=== THE CHASE FIELD IS SET ===")
-    print("The top 16 drivers in regular-season points have qualified for the 10-race Chase.\n")
     for seed, driver in enumerate(chase_field, start=1):
-        regular_entry = regular_season_standings[seed - 1]
-        print(f"{seed}. #{regular_entry['number']} {driver} - {CHASE_SEED_POINTS[seed - 1]} pts")
+        print(f"{seed}. #{get_driver_number(driver)} {driver} - {seeds[seed - 1]} pts")
 
 
 def get_current_owner_chase_settings():
@@ -9073,12 +9259,18 @@ def get_current_owner_chase_settings():
     owner_chase_settings_history. None when the Chase is turned off."""
     if not chase_enabled:
         return None
-    return {
+    out = {
         "format": "playoffs" if championship_format == "playoffs" else "chase",
         "field_size": CHASE_FIELD_SIZE,
         "regular_season_races": REGULAR_SEASON_RACES,
         "chase_races": CHASE_RACES,
     }
+    if out["format"] == "playoffs":
+        shape = playoff_structure("cup")
+        out.update({"round_length": shape["round_length"], "eliminations": shape["eliminations"],
+                    "rounds": shape["rounds"], "final_races": shape["final_races"],
+                    "round_bases": playoff_round_bases("cup")})
+    return out
 
 
 def build_seed_points_table(n):
@@ -9115,119 +9307,137 @@ def default_seed_points_table(n):
 
 
 def apply_playoffs_reset():
-    """Sets up the real 2017-2025 NASCAR Playoffs format: same 16-driver
-    qualifying as the Chase, but reuses chase_field/chase_active/
-    chase_eliminated_drivers so every existing Chase-aware display (Chase
-    Stats, the chase-seed badge, elimination text, etc.) keeps working
-    unmodified -- playoff_field/playoff_round track which of those 16 are
-    still alive for the NEXT round cutoff (see maybe_advance_playoff_round())."""
+    """The real 2017-2025 NASCAR Playoffs (with the Commissioner's options):
+    regular-season winners get in first when wins get you in, the rest on
+    points; the regular season's top 10 earn 15-10-8-...-1 playoff points;
+    the field resets to the first round's points plus playoff points.
+    Reuses chase_field/chase_active/chase_eliminated_drivers so every
+    Chase-aware display keeps working; playoff_field/playoff_round track
+    who's still alive for the next cut (maybe_advance_playoff_round())."""
     global chase_active, chase_field, regular_season_standings, playoff_field, playoff_round, playoff_eliminated_drivers
     if chase_active:
         return
-    apply_chase_reset()
+    eligible_names = get_chase_eligible_driver_names()
+    sorted_regular = sort_standings_items(
+        [(driver, points) for driver, points in standings.items() if driver in eligible_names])
+    regular_season_standings = [
+        {"position": i, "driver": d, "points": p, "team": get_driver_team_name(d), "number": get_driver_number(d)}
+        for i, (d, p) in enumerate(sorted_regular, start=1)]
+    order = [d for d, _p in sorted_regular]
+    wins = {d: (season_stats.get(d) or {}).get("wins", 0) for d in order}
+    shape = playoff_structure("cup")
+    field = choose_postseason_field(order, wins, shape["qualifiers"], win_and_in=win_and_in_qualifies("cup"))
+    use_pp = bool(get_series_setting("cup", "playoff_points"))
+    if use_pp:
+        for i, d in enumerate(order[:len(PLAYOFF_REGULAR_SEASON_BONUS)]):
+            cup_playoff_points[d] = cup_playoff_points.get(d, 0) + PLAYOFF_REGULAR_SEASON_BONUS[i]
+    base = playoff_round_bases("cup")[0]
+    rank = {d: i for i, d in enumerate(order)}
+    for d in field:
+        standings[d] = base + (cup_playoff_points.get(d, 0) if use_pp else 0)
+    chase_field = sorted(field, key=lambda d: (-standings[d], rank[d]))
+    chase_active = True
+    owner_chase_settings_history[current_year] = get_current_owner_chase_settings()
     playoff_field = list(chase_field)
     playoff_round = 1
     playoff_eliminated_drivers = set()
 
 
+def add_cup_playoff_points(session):
+    """Playoffs format: the race winner and each stage winner earn playoff
+    points (kept all season; they carry into each round's reset)."""
+    if series_postseason("cup")[0] != "playoffs" or not get_series_setting("cup", "playoff_points"):
+        return
+    rows = session.get("race_results") or []
+    if rows and not rows[0].get("disqualified"):
+        winner = rows[0]["driver"]
+        cup_playoff_points[winner] = cup_playoff_points.get(winner, 0) + int(get_series_setting("cup", "po_per_win") or 0)
+    per_stage = int(get_series_setting("cup", "po_per_stage") or 0)
+    for key in STAGE_RESULT_KEYS:
+        stage = session.get(key) or []
+        if stage and per_stage:
+            d = stage[0].get("driver")
+            cup_playoff_points[d] = cup_playoff_points.get(d, 0) + per_stage
+
+
 def get_playoff_round_boundaries():
-    """Chase-relative race indices (0-based within the Chase/Playoffs
-    portion of the season) where each of the first three rounds ends and
-    survivors get cut -- proportional to CHASE_RACES so a custom/shortened
-    schedule still gets a sensible 3-round-cut-then-finale structure even
-    if it isn't exactly the real 10-race Playoffs length. The very last
-    scheduled race is always the winner-take-all Championship finale."""
-    total = max(4, CHASE_RACES)
-    r1 = max(0, round(total * 0.3) - 1)
-    r2 = max(r1 + 1, round(total * 0.6) - 1)
-    r3 = max(r2 + 1, round(total * 0.9) - 1)
-    return r1, r2, r3, total - 1
+    """Chase-relative race indices (0-based within the Playoffs) where each
+    elimination round ends, then the last race. See playoff_structure()."""
+    shape = playoff_structure("cup")
+    ends = [r * shape["round_length"] - 1 for r in range(1, shape["rounds"] + 1)]
+    return tuple(ends) + (shape["races"] - 1,)
 
 
 def maybe_advance_playoff_round(race_index):
-    """Call after every Chase/Playoffs-portion race when
-    championship_format == 'playoffs'. If the just-completed race was the
-    last one of the current round, cuts the bottom quarter of the
-    surviving field (by round-only points, i.e. current standings -- those
-    already reflect the fresh reseed from the last cutoff), marks them
-    eliminated the same way chase_eliminated_drivers already works, and
-    reseeds the survivors' points for the next round. The final round
-    (Championship 4) doesn't get a mid-round cutoff or reseed -- it's
-    decided entirely by finishing order in that one race, handled
-    separately once the season actually ends (see
-    maybe_finalize_playoffs_championship())."""
+    """After every Playoffs race: if it ended a round, the round's winners
+    (still alive) advance when wins get you through, the rest of the spots
+    go on points; the others are eliminated and the survivors reset to the
+    next round's points plus their playoff points (the final round: its
+    points alone)."""
     global playoff_field, playoff_round, playoff_eliminated_drivers, standings
-    if championship_format != "playoffs" or not chase_active or playoff_round >= 4:
+    if championship_format != "playoffs" or not chase_active:
         return
-
-    chase_relative_index = race_index - REGULAR_SEASON_RACES
-    r1, r2, r3, _final = get_playoff_round_boundaries()
-    boundaries = {1: r1, 2: r2, 3: r3}
-    if chase_relative_index != boundaries.get(playoff_round):
+    shape = playoff_structure("cup")
+    if playoff_round > shape["rounds"]:
         return
-
-    ratio_after_round = {1: 0.75, 2: 0.5, 3: 0.25}[playoff_round]
-    target_size = max(4, round(CHASE_FIELD_SIZE * ratio_after_round))
-
-    survivors_sorted = sort_standings_items(
-        [(driver, standings.get(driver, 0)) for driver in playoff_field]
-    )
-    survivors = [driver for driver, _points in survivors_sorted]
-    advancing = survivors[:target_size]
-    cut = survivors[target_size:]
-
-    for driver in cut:
-        chase_eliminated_drivers.add(driver)
-        playoff_eliminated_drivers.add(driver)
-
-    playoff_field = advancing
+    rel = race_index - REGULAR_SEASON_RACES
+    if rel != playoff_round * shape["round_length"] - 1:
+        return
+    target = max(2, shape["qualifiers"] - playoff_round * shape["eliminations"])
+    winners = []
+    if win_and_in_advances("cup"):
+        first = REGULAR_SEASON_RACES + (playoff_round - 1) * shape["round_length"]
+        for idx in range(first, race_index + 1):
+            race = race_history[idx] if idx < len(race_history) else None
+            w = (race or {}).get("winner")
+            if w in playoff_field and w not in winners:
+                winners.append(w)
+    by_points = [d for d, _p in sort_standings_items([(d, standings.get(d, 0)) for d in playoff_field])]
+    advancing = winners[:target] + [d for d in by_points if d not in winners][:max(0, target - len(winners[:target]))]
+    for driver in playoff_field:
+        if driver not in advancing:
+            chase_eliminated_drivers.add(driver)
+            playoff_eliminated_drivers.add(driver)
     playoff_round += 1
-
-    if playoff_round < 4:
-        reseed = build_seed_points_table(len(advancing))
-        for seed, driver in enumerate(advancing):
-            standings[driver] = reseed[seed]
+    final_round = playoff_round > shape["rounds"]
+    bases = playoff_round_bases("cup")
+    base = bases[min(playoff_round - 1, len(bases) - 1)]
+    use_pp = bool(get_series_setting("cup", "playoff_points"))
+    for driver in advancing:
+        standings[driver] = base + (cup_playoff_points.get(driver, 0) if use_pp and not final_round else 0)
+    playoff_field = sorted(advancing, key=lambda d: -standings[d])
 
 
 def maybe_finalize_playoffs_championship(race_index, race_results=None):
-    """Once the season's very last race finishes, if this is Playoffs mode
-    the champion is whoever of the final-4 finished BEST in that race --
-    not whoever has the most points. Rather than touching every downstream
-    system that already correctly derives "the champion" from
-    sorted_standings[0] (season recap, career championships, standings
-    history, Hall of Fame eligibility, ...), this gives that one driver a
-    single decisive points boost so the existing points-sort naturally
-    lands on the right person -- everything downstream just keeps working.
-
-    Must run BEFORE generate_race_article() builds the race recap's
-    "X wins the title" line (see run_race(), which calls this using the
-    session's own live race_results -- not yet saved to race_history at
-    that point) -- otherwise the recap text and the actual standings-
-    derived champion would disagree with each other. The race_index-only
-    call from the skip-ahead/quiet-race paths (no race_results passed)
-    covers those flows, which don't generate a narrative article to keep
-    in sync, so reading back from race_history there is fine.
-
-    Safe to call even outside Playoffs mode or before the field is down to
-    the final 4 -- it's a no-op in that case.
-    """
+    """The season's last race in Playoffs mode with a one-race final round:
+    the best finisher of the final drivers is champion. Their points become
+    the final round's points plus that race's finishing points only (no
+    stage or bonus points), always in finishing order, so everything that
+    reads "the champion" off the standings keeps working. Must run before
+    generate_race_article() (see run_race()). A longer final round is a
+    points race (stage points count), so nothing changes then."""
     global standings
-    if championship_format != "playoffs" or playoff_round != 4:
+    if championship_format != "playoffs":
+        return
+    shape = playoff_structure("cup")
+    if playoff_round <= shape["rounds"] or shape["final_races"] != 1:
         return
     if race_index != len(schedule) - 1:
         return
     if race_results is None:
         saved = race_history[race_index] if race_index < len(race_history) else None
         race_results = saved.get("results", []) if saved else []
-    finish_order = [r.get("driver") for r in race_results if r.get("driver") in playoff_field]
-    if not finish_order:
+    finish = [r.get("driver") for r in race_results if r.get("driver") in playoff_field]
+    finish += [d for d in playoff_field if d not in finish]
+    if not finish:
         return
-    winner = finish_order[0]
-    # Push the actual on-track winner comfortably above every other driver
-    # in the standings, guaranteeing they sort as season champion no matter
-    # what points anyone else is sitting on.
-    highest_other = max((v for k, v in standings.items() if k != winner), default=0)
-    standings[winner] = highest_other + 1000
+    position = {r.get("driver"): i for i, r in enumerate(race_results, start=1)}
+    base = playoff_round_bases("cup")[-1]
+    table = series_points_table("cup")
+    values = strict_title_order(finish, lambda d: base + (
+        table[position[d] - 1] if d in position and position[d] <= len(table) else 0))
+    for d, pts in values.items():
+        standings[d] = pts
 
 
 def get_chase_label(driver):
@@ -17852,7 +18062,7 @@ def build_championship_window_news():
         article = [
             f"In the NASCAR Cup Series this season, there isn't a more determined driver than {team_name}'s {name}.",
             (
-                f"That's because after {career_starts} starts in the sport's premier series, {_ln(name)} still hasn't lifted the Bill France Cup. "
+                f"That's because after {career_starts} starts in the sport's premier series, {_ln(name)} still hasn't lifted the {series_trophy_name('cup')}. "
                 f"As {get_pronoun(name, 'subject')} sits {standings_pos}{get_ordinal_suffix(standings_pos) if standings_pos else ''} in the standings, with {news_plural(wins_this_season, 'win')} this season, this could be {get_pronoun(name, 'possessive')} last chance at a title."
             ),
             f"\u201cI try not to think about it too much, really,\u201d {_ln(name)} told the media this week, \u201cbut when you're a competitor, it's always in the back of your mind. There's no escaping it until you finish the job.\u201d",
@@ -18561,7 +18771,7 @@ def build_season_recap_news_stories(year):
     )
     if is_close and is_first_title:
         champion_article = [
-            f"The {year} NASCAR Cup Series championship came down to the wire, but after {completed} races, {champion} lifted the Bill France Cup for the first time.",
+            f"The {year} NASCAR Cup Series championship came down to the wire, but after {completed} races, {champion} lifted the {series_trophy_name('cup')} for the first time.",
             f"\u201cThis is just surreal,\u201d {_ln(champion)} told NASCAR Network in victory lane moments after taking the final checkered flag of the season, \u201cthe guys on this team battled all season long, they did an incredible job. Now we get to celebrate.\u201d {_ln(champion)} was joined by {get_pronoun(champion, 'possessive')} teammates, friends and family on stage as {get_pronoun(champion, 'subject')} was presented with NASCAR's greatest prize.",
             f"\u201c{champion.split(' ')[0]} and {champion_team} exemplified greatness this season, and we're honored to welcome them to the exclusive list of Cup Series Champions,\u201d NASCAR's president said before handing the Cup to {_ln(champion)}.",
             (
@@ -18578,7 +18788,7 @@ def build_season_recap_news_stories(year):
         champion_article = [
             f"The {year} NASCAR Cup Series championship came down to the final race, and it was {champion} who took the title for the {champ_career_titles}{get_ordinal_suffix(champ_career_titles)} time.",
             f"\u201cI'm so proud of these guys,\u201d {_ln(champion)} told NASCAR Network in victory lane moments after taking the final checkered flag of the season, \u201cevery part of our team contributed to this, it's going to be a heck of a celebration.\u201d {_ln(champion)} was joined by {get_pronoun(champion, 'possessive')} teammates, friends and family on stage as {get_pronoun(champion, 'subject')} was presented with NASCAR's greatest prize.",
-            f"\u201c{champion.split(' ')[0]} and {champion_team} exemplified greatness this season, and we're honored to present them with their {champ_career_titles}{get_ordinal_suffix(champ_career_titles)} Bill France Cup,\u201d NASCAR's president said before handing the Cup to {_ln(champion)}.",
+            f"\u201c{champion.split(' ')[0]} and {champion_team} exemplified greatness this season, and we're honored to present them with their {champ_career_titles}{get_ordinal_suffix(champ_career_titles)} {series_trophy_name('cup')},\u201d NASCAR's president said before handing the Cup to {_ln(champion)}.",
         ]
         if runner_up:
             champion_article.append(f"On pit road post-race, {runner_up['driver']} wondered what could have been.")
@@ -18589,7 +18799,7 @@ def build_season_recap_news_stories(year):
     elif not is_close and is_first_title:
         champion_article = [
             f"Another NASCAR Cup Series season is in the books, and this year's champion is {champion_team}'s {champion}.",
-            f"\u201cWhat a season,\u201d {_ln(champion)} told reporters in victory lane, \u201cour team was on their A-game " + ("the entire " + news_postseason_label() if news_chase_enabled() else "all year long") + f". The cars were fast, the pit crew hardly made any mistakes, and my crew chief brought a great strategy every week.\u201d {champion} was presented with the Bill France Cup alongside {get_pronoun(champion, 'possessive')} team, family and friends by NASCAR's president.",
+            f"\u201cWhat a season,\u201d {_ln(champion)} told reporters in victory lane, \u201cour team was on their A-game " + ("the entire " + news_postseason_label() if news_chase_enabled() else "all year long") + f". The cars were fast, the pit crew hardly made any mistakes, and my crew chief brought a great strategy every week.\u201d {champion} was presented with the {series_trophy_name('cup')} alongside {get_pronoun(champion, 'possessive')} team, family and friends by NASCAR's president.",
             f"\u201c{champion.split(' ')[0]} and {champion_team} dominated this season, and left no doubt that they are the best of the best,\u201d NASCAR's president said on stage before handing the Cup to {_ln(champion)}.",
             f"\u201c{champion.split(' ')[0]} has worked so hard to get to this point,\u201d {_ln(champion)}'s crew chief told NASCAR News, \u201c{get_pronoun(champion, 'subject')}'s in the shop every moment {get_pronoun(champion, 'subject')} can, running the sim, working on strategy, or even just talking with the engineers. I'm glad all of that is paying off.\u201d",
             (
@@ -18600,7 +18810,7 @@ def build_season_recap_news_stories(year):
     else:
         champion_article = [
             f"Another NASCAR Cup Series season is in the books, and this year's champion is once again {champion_team}'s {champion}.",
-            f"\u201cAll the credit goes to my team,\u201d {_ln(champion)} told reporters in victory lane, \u201cthey were on the top of their game " + ("during the " + news_postseason_label() if news_chase_enabled() else "all year long") + f". The cars were fast, the pit crew hit their marks, and my crew chief brought a great strategy every week.\u201d {champion} was presented with the Bill France Cup alongside {get_pronoun(champion, 'possessive')} team, family and friends by NASCAR's president.",
+            f"\u201cAll the credit goes to my team,\u201d {_ln(champion)} told reporters in victory lane, \u201cthey were on the top of their game " + ("during the " + news_postseason_label() if news_chase_enabled() else "all year long") + f". The cars were fast, the pit crew hit their marks, and my crew chief brought a great strategy every week.\u201d {champion} was presented with the {series_trophy_name('cup')} alongside {get_pronoun(champion, 'possessive')} team, family and friends by NASCAR's president.",
             f"\u201c{champion.split(' ')[0]} and {champion_team} were dominant this season, and left no doubt that they are the best of the best,\u201d NASCAR's president said on stage before handing the Cup to {_ln(champion)} for the {champ_career_titles}{get_ordinal_suffix(champ_career_titles)} time.",
             f"\u201c{champion.split(' ')[0]} is one of the greats, if you ask me,\u201d {_ln(champion)}'s crew chief told NASCAR News, \u201c{get_pronoun(champion, 'subject')}'s become an incredible leader for this team. {get_pronoun(champion, 'subject').capitalize()} sets the example, and we all are better for it.\u201d",
             (
@@ -21041,7 +21251,8 @@ def generate_prospects(target_series=None): #FUNCTION TO GENERATE NEW PROSPECTS 
     # prospect; only gendered display text (pronouns, family relation
     # labels -- see get_pronoun()/get_family_relation_label()) branches on
     # this field.
-    gender = "female" if random.randint(1, 1000) <= 25 else "male"
+    gen_series = target_series if target_series in ("national", "truck", "arca") else "cup"
+    gender = series_generated_gender(gen_series, random, 25)
     first_names = FEMALE_PROSPECT_FIRST_NAMES if gender == "female" else PROSPECT_FIRST_NAMES
     last_names = PROSPECT_LAST_NAMES
     active_manufacturers = get_active_manufacturers() if 'get_active_manufacturers' in globals() else ["Chevrolet", "Ford", "Toyota"]
@@ -21095,8 +21306,8 @@ def generate_prospects(target_series=None): #FUNCTION TO GENERATE NEW PROSPECTS 
     # A few prospects come from outside the U.S. (more once the
     # International Series run): their name and home from that country.
     nat_rng = random.Random(f"nationality:{league_start_year}:{current_year}:{current_race}:{len(prospects)}:{prospect['name']}")
-    if nat_rng.random() * 100 < foreign_prospect_percent():
-        country = pick_weighted(nat_rng, FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
+    country = series_foreign_country(gen_series, nat_rng, foreign_prospect_percent(), FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
+    if country:
         apply_nationality(prospect, country, nat_rng)
     assign_generated_prospect_team(prospect)
     maybe_give_signature_celebration(prospect.get("name"), prospect.get("gender"))
@@ -22319,7 +22530,10 @@ def build_race_entry_list(session):
 
         entry_driver = original_driver
         replacement_for = ""
-        if is_driver_injured(original_driver) or is_driver_suspended(original_driver):
+        # Outside the Commissioner's Cup age/gender limits: the team runs a
+        # substitute, the same as for an injured driver.
+        cup_blocked = not series_driver_allowed("cup", get_driver_data(original_driver) or {"age": 30})
+        if is_driver_injured(original_driver) or is_driver_suspended(original_driver) or cup_blocked:
             if is_driver_suspended(original_driver) and not is_driver_injured(original_driver):
                 entry_driver, note = find_replacement_driver_for_injured_seat(team_data, seat, already_used_drivers)
                 note = note.replace("injured", "suspended")
@@ -24556,7 +24770,7 @@ def get_cup_stage_end_laps(scheduled_laps, race_name=None):
     if scheduled_laps < 6:
         return []
     ends = []
-    for pct in CUP_RACE_STAGE_END_PCT.get(race_name, CUP_STAGE_END_PCT):
+    for pct in CUP_RACE_STAGE_END_PCT.get(race_name) or series_stage_end_pcts("cup"):
         lap = max(ends[-1] + 1 if ends else 1, round(scheduled_laps * pct))
         ends.append(min(lap, scheduled_laps - 1))
     return ends
@@ -25692,7 +25906,7 @@ def space_race_around_cautions(session):
     def interior(lap):
         return next((w for w in windows if w[0] < lap < w[1]), None)
 
-    if stage_cautions_enabled:
+    if session.get("stage_cautions", stage_cautions_enabled):
         for end_lap in stage_ends:
             add_window(end_lap)
     trigger_incident = None
@@ -27155,7 +27369,7 @@ def build_race_events(session):
         add("race", setback.get("lap"), 2, tag, f"{setback['driver']} {wording}.", setback.get("driver"))
 
     for idx, stage in enumerate(session.get("stage_winners_on_track") or []):
-        if stage_cautions_enabled:
+        if session.get("stage_cautions", stage_cautions_enabled):
             add("race", stage["lap"], 4, f"Stage {idx + 1}",
                 f"{stage['driver']} wins Stage {idx + 1}. The caution comes out for the stage break.", stage["driver"])
         elif _race_yellow_window(session, stage["lap"]):
@@ -27276,16 +27490,20 @@ def build_lower_series_live_standings(series, session, year_standings, results, 
             name = row["driver"]
             before[name] = row.get("points", 0) - (raced[name].get("points", 0) if name in raced else 0)
     ordered = sorted(before, key=lambda d: -before[d])
-    stage_points = [{e["driver"]: STAGE_POINTS_SYSTEM[k] for k, e in enumerate(stage[:len(STAGE_POINTS_SYSTEM)])}
+    stage_table = series_stage_points_table(series)
+    stage_points = [{e["driver"]: stage_table[k] for k, e in enumerate(stage[:len(stage_table)])}
                     for stage in stage_top10s]
     final = {r["driver"]: r.get("points", 0) for r in results}
     mode, drivers = "standings", ordered
-    races = get_lower_series_race_indices(series)
-    if races and current_race == races[-1]:
+    if session.get("is_finale") or (series not in EXTRA_SERIES_KEYS and get_lower_series_race_indices(series)
+                                     and current_race == get_lower_series_race_indices(series)[-1]):
         chase = get_lower_series_chase_info(series)
-        pool = [d for d in (chase or {}).get("field") or [] if d in before] or ordered
+        pool = [d for d in (chase or {}).get("alive") or (chase or {}).get("field") or [] if d in before] or ordered
         stages = len([lap for lap in session.get("stage_end_laps") or [] if lap < (session.get("race_laps") or 0)])
-        most = POINTS_SYSTEM[0] + stages * STAGE_POINTS_SYSTEM[0] + FASTEST_LAP_BONUS_POINTS
+        table = series_points_table(series)
+        most = table[0] + stages * (stage_table[0] if stage_table else 0) + int(get_series_setting(series, "fastest_lap_bonus") or 0)
+        if session.get("double_points"):
+            most *= 2
         mode = "points"
         drivers = _title_contenders({d: before[d] for d in pool}, set(raced), most)
         drivers.sort(key=lambda d: -before[d])
@@ -27926,7 +28144,7 @@ def _post_race_champion_celebration(session):
     # career_stats is credited in the offseason, so this title isn't in it yet.
     titles = (career_stats.get(champion) or {}).get("championships", 0) + 1
     count = TITLE_COUNT_WORDS.get(titles, ordinal(titles))
-    return f"{champion} lifts the Bill France Cup for the {count} time in Victory Lane!", champion
+    return f"{champion} lifts the {series_trophy_name('cup')} for the {count} time in Victory Lane!", champion
 
 
 def _post_race_fight(session, winner):
@@ -28287,6 +28505,14 @@ def run_race(session):
     # The standings order going into the race (for the post-race standings'
     # +/- column).
     session["standings_before"] = [name for name, _p in cup_standings_order()]
+    # The Commissioner's bonus points (lap leader, most laps led, pole) and
+    # a double-points Chase finale.
+    pole_name = (get_pole_result(session) or {}).get("driver")
+    most_led = max(race_results, key=lambda r: r.get("laps_led", 0) or 0, default=None)
+    most_laps_name = most_led["driver"] if most_led and (most_led.get("laps_led") or 0) > 0 else None
+    double_points = (current_race == len(schedule) - 1 and series_postseason("cup")[0] in ("chase", "full_season")
+                     and bool(get_series_setting("cup", "double_points_finale")))
+    session["double_points"] = double_points
     for position, result in enumerate(race_results, start=1):
         ensure_driver_records(result["driver"])
         finish_points = 0
@@ -28294,7 +28520,11 @@ def run_race(session):
         		finish_points = points_system[position - 1]
         stage_bonus = session["stage_points"].get(result["driver"], 0)
         if result.get("fastest_lap"):
-            stage_bonus += FASTEST_LAP_BONUS_POINTS
+            stage_bonus += int(get_series_setting("cup", "fastest_lap_bonus") or 0)
+        stage_bonus += series_bonus_points("cup", result, pole_name, most_laps_name)
+        if double_points:
+            finish_points *= 2
+            stage_bonus *= 2
         if is_result_part_time_open(result) or result.get("injury_substitute", False) or result.get("disqualified"):
             finish_points = 0
             stage_bonus = 0
@@ -28345,6 +28575,7 @@ def run_race(session):
         session["race_events"] = build_race_events(session)
     new_suspensions = maybe_process_race_suspensions(session)
     session["rookie_of_race"] = get_rookie_of_race(session)
+    add_cup_playoff_points(session)
     if championship_format == "playoffs":
         maybe_advance_playoff_round(current_race)
         maybe_finalize_playoffs_championship(current_race, race_results=session.get("race_results", []))
@@ -30138,6 +30369,8 @@ def is_driver_eligible_for_cup_relief(driver_data):
     bypass the normal silly-season age restrictions.
     """
     if not driver_data:
+        return False
+    if not series_driver_allowed("cup", driver_data):
         return False
     age = driver_data.get("age", 99)
     if age < MIN_CUP_DRIVER_AGE:
@@ -36304,6 +36537,12 @@ def generate_extra_series_driver(key, rng):
     country = extra_series_country_pick(key, rng)
     if women and rng.random() < 0.35:
         country = pick_weighted(rng, EV_FOREIGN_COUNTRY_WEIGHTS)
+    own = series_settings.get(key) or {}
+    if (extra_series_defs.get(key) or {}).get("category") != "international" and (
+            own.get("nationalities") or own.get("foreign_share") is not None):
+        # The Commissioner's nationalities for this (U.S.) series.
+        country = series_foreign_country(key, rng, 3, FOREIGN_PROSPECT_COUNTRY_WEIGHTS) or "USA"
+    genders = get_series_setting(key, "genders")
     roll = rng.random()
     if roll < 0.55:
         skill = rng.randint(46, 58)
@@ -36330,7 +36569,7 @@ def generate_extra_series_driver(key, rng):
         "manufacturer": rng.choice(makes),
         "team": "None",
         "contract_years": 1,
-        "gender": "female" if women or rng.randint(1, 1000) <= 30 else "male",
+        "gender": genders if genders in ("male", "female") else ("female" if women or rng.randint(1, 1000) <= 30 else "male"),
         "series_only": key,
     }
     if country == "USA":
@@ -36494,7 +36733,7 @@ def build_extra_series_field(key):
     track_type = track.get("type", "road_course")
 
     def can_race(name, source):
-        return isinstance(source, dict) and source.get("age", 99) >= EXTRA_SERIES_MIN_AGE and _driver_free_to_race(name)
+        return isinstance(source, dict) and series_driver_allowed(key, source, EXTRA_SERIES_MIN_AGE) and _driver_free_to_race(name)
 
     roster = extra_series_roster(key)
     regulars = {n: s for n, s in get_extra_series_regulars(key).items() if can_race(n, s)}
@@ -36527,8 +36766,9 @@ def build_extra_series_field(key):
     entries += sorted(part_timers.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
     entries += list(guests.items())
     field = []
-    iroc_numbers = iroc_field_numbers([n for n, _s in entries[:EXTRA_SERIES_MAX_FIELD_SIZE]]) if roster == "iroc" else {}
-    for name, source in entries[:EXTRA_SERIES_MAX_FIELD_SIZE]:
+    max_field = int(get_series_setting(key, "max_field_size") or EXTRA_SERIES_MAX_FIELD_SIZE)
+    iroc_numbers = iroc_field_numbers([n for n, _s in entries[:max_field]]) if roster == "iroc" else {}
+    for name, source in entries[:max_field]:
         if roster == "iroc":
             # The number and colors they run in their own series.
             number, colors = iroc_numbers[name]
@@ -37280,3 +37520,372 @@ def age_iroc_outsiders(rng):
             add_retired_driver_record(d, reason="Stepped away from racing")
 
 refresh_series_keys()
+
+
+# =============================================================================
+# PER-SERIES SETTINGS (Commissioner -> Series tab)
+# =============================================================================
+# series_settings[key][setting] holds what the player changed; everything
+# else falls back to series_setting_defaults(). A few settings already had
+# their own module globals before this existed (the Cup Series' points,
+# stages, field size; the National/Truck Series' Chase sizes; field caps) --
+# those stay the source of truth (SERIES_SETTING_GLOBALS), so the rest of the
+# engine keeps reading them as before.
+series_settings = {}
+# This season's Cup Series playoff points ({driver: points}; Playoffs format).
+cup_playoff_points = {}
+
+CUP_DEFAULT_TROPHY = "Bill France Cup"
+DEFAULT_STAGE_LENGTHS = [30, 30]
+# The real 2017-2025 Playoffs: 5 playoff points per win, 1 per stage win,
+# and the regular season's top 10 get 15-10-8-7-6-5-4-3-2-1 more.
+PLAYOFF_REGULAR_SEASON_BONUS = (15, 10, 8, 7, 6, 5, 4, 3, 2, 1)
+WIN_AND_IN_MODES = ("qualify", "advance", "both", "off")
+CHAMPIONSHIP_FORMATS = ("chase", "playoffs", "full_season")
+GENDER_OPTIONS = ("male", "female", "all")
+
+SERIES_SETTING_GLOBALS = {
+    "cup": {"stages": "stages_enabled", "stage_cautions": "stage_cautions_enabled",
+            "max_field_size": "MAX_RACE_FIELD_SIZE", "points": "POINTS_SYSTEM",
+            "stage_points": "STAGE_POINTS_SYSTEM", "chase_start_points": "CHASE_SEED_POINTS"},
+    "national": {"max_field_size": "NATIONAL_SERIES_MAX_FIELD_SIZE"},
+    "truck": {"max_field_size": "TRUCK_SERIES_MAX_FIELD_SIZE"},
+    "arca": {"max_field_size": "ARCA_SERIES_MAX_FIELD_SIZE"},
+    "ev": {"max_field_size": "EV_SERIES_MAX_FIELD_SIZE"},
+    "junior": {"max_field_size": "JUNIOR_SERIES_MAX_FIELD_SIZE"},
+}
+# The Chase settings the Cup/National/Truck Series kept in globals (they're
+# also written back there whenever they change; see set_series_setting()).
+LEGACY_CHASE_GLOBALS = {
+    "national": ("NATIONAL_SERIES_CHASE_FIELD_SIZE", "NATIONAL_SERIES_CHASE_RACES"),
+    "truck": ("TRUCK_SERIES_CHASE_FIELD_SIZE", "TRUCK_SERIES_CHASE_RACES"),
+}
+# The real formats' Playoffs (qualifiers, races, round length, cut per
+# round): Cup 16 -> 12 -> 8 -> 4 over 10, Xfinity 12 -> 8 -> 4 over 7,
+# Trucks 10 over 7 (10 -> 7 -> 4 with an even cut).
+PLAYOFF_FORMAT_DEFAULTS = {
+    "cup": (16, 10, 3, 4),
+    "national": (12, 7, 3, 4),
+    "truck": (10, 7, 3, 3),
+}
+
+
+def series_season_race_count(key):
+    """How many points races the series runs this season."""
+    if key == "cup":
+        return len(schedule)
+    return len(lower_series_season_slots(key))
+
+
+def lower_series_season_slots(series):
+    """This season's race slots of another series, in order: the Cup weeks
+    it races (its results are kept by week), or for an International /
+    W / Senior / IROC / player-made series its plan's race numbers."""
+    if series in EXTRA_SERIES_KEYS:
+        return list(range(len(extra_series_plan(series))))
+    return [i for i in range(len(schedule)) if is_lower_series_week(series, i)]
+
+
+def series_setting_defaults(key):
+    races = max(1, series_season_race_count(key)) if key != "cup" else len(schedule)
+    chase_races = max(2, min(races - 1, round(races * 0.28))) if races > 2 else 1
+    po = PLAYOFF_FORMAT_DEFAULTS.get(key, (8, max(1, min(4, races - 1)), 3, 4))
+    if key == "cup":
+        fmt = "full_season"
+    elif key in ("national", "truck"):
+        fmt = "chase" if chase_enabled else "full_season"
+    else:
+        fmt = "full_season"
+    return {
+        "stages": bool(stages_enabled) if key in ("cup", "national", "truck") else False,
+        "stage_cautions": bool(stage_cautions_enabled),
+        "stage_lengths": list(DEFAULT_STAGE_LENGTHS),
+        "min_age": 0,
+        "max_age": 0,
+        "max_field_size": EXTRA_SERIES_MAX_FIELD_SIZE,
+        "points": None,
+        "stage_points": None,
+        "fastest_lap_bonus": FASTEST_LAP_BONUS_POINTS,
+        "lap_leader_bonus": 0,
+        "most_laps_led_bonus": 0,
+        "pole_bonus": 0,
+        "trophy": "",
+        "format": fmt,
+        "chase_qualifiers": 10,
+        "chase_races": chase_races,
+        "wild_cards": 0,
+        "double_points_finale": False,
+        "chase_start_points": None,
+        "playoff_qualifiers": po[0],
+        "playoff_races": po[1],
+        "round_length": po[2],
+        "eliminations": po[3],
+        "win_and_in": "both",
+        "playoff_start_points": None,
+        "playoff_points": True,
+        "po_per_win": 5,
+        "po_per_stage": 1,
+        "genders": "female" if (extra_series_defs.get(key) or {}).get("roster") == "women" else "all",
+        "nationalities": None,
+        "foreign_share": None,
+    }
+
+
+def get_series_setting(key, name):
+    """A series' setting: its global (SERIES_SETTING_GLOBALS), else what
+    the player set, else the default."""
+    glob = (SERIES_SETTING_GLOBALS.get(key) or {}).get(name)
+    if glob:
+        return globals()[glob]
+    if key == "cup" and name == "format":
+        return championship_format if chase_enabled else "full_season"
+    own = series_settings.get(key) or {}
+    if name in own:
+        return own[name]
+    if name in ("chase_qualifiers", "chase_races") and key in LEGACY_CHASE_GLOBALS:
+        return globals()[LEGACY_CHASE_GLOBALS[key][0 if name == "chase_qualifiers" else 1]]
+    if key == "cup" and name in ("chase_qualifiers", "playoff_qualifiers"):
+        return CHASE_FIELD_SIZE
+    if key == "cup" and name in ("chase_races", "playoff_races"):
+        return CHASE_RACES
+    return series_setting_defaults(key).get(name)
+
+
+def set_series_setting(key, name, value):
+    """Stores a setting (and its global, where it has one)."""
+    global championship_format, chase_enabled
+    glob = (SERIES_SETTING_GLOBALS.get(key) or {}).get(name)
+    if glob:
+        globals()[glob] = value
+        return
+    if key == "cup" and name == "format":
+        championship_format = value
+        chase_enabled = value in ("chase", "playoffs")
+        sync_cup_postseason_globals()
+        return
+    series_settings.setdefault(key, {})[name] = value
+    if key in LEGACY_CHASE_GLOBALS and name in ("chase_qualifiers", "chase_races"):
+        globals()[LEGACY_CHASE_GLOBALS[key][0 if name == "chase_qualifiers" else 1]] = value
+    if key == "cup" and name in ("chase_qualifiers", "chase_races", "playoff_qualifiers", "playoff_races"):
+        sync_cup_postseason_globals()
+
+
+def ensure_series_settings():
+    """On load: the Cup/National/Truck Series' Chase and Playoffs sizes are
+    stored separately from here on (one per format), starting from the
+    values in use; drops settings of series that no longer exist."""
+    global series_settings
+    if not isinstance(series_settings, dict):
+        series_settings = {}
+    for key in list(series_settings):
+        if key not in SERIES_KEYS:
+            series_settings.pop(key)
+    cup = series_settings.setdefault("cup", {})
+    playoffs_now = championship_format == "playoffs"
+    cup.setdefault("chase_qualifiers", 16 if playoffs_now else CHASE_FIELD_SIZE)
+    cup.setdefault("chase_races", CHASE_RACES)
+    cup.setdefault("playoff_qualifiers", CHASE_FIELD_SIZE if playoffs_now else 16)
+    cup.setdefault("playoff_races", CHASE_RACES)
+    if not isinstance(cup_playoff_points, dict):
+        globals()["cup_playoff_points"] = {}
+
+
+def series_postseason(key):
+    """(format, qualifiers, races) in effect for the series ("full_season",
+    0, 0 without a Chase/Playoffs)."""
+    fmt = get_series_setting(key, "format")
+    if fmt == "chase":
+        return fmt, int(get_series_setting(key, "chase_qualifiers")), int(get_series_setting(key, "chase_races"))
+    if fmt == "playoffs":
+        return fmt, int(get_series_setting(key, "playoff_qualifiers")), int(get_series_setting(key, "playoff_races"))
+    return "full_season", 0, 0
+
+
+def sync_cup_postseason_globals():
+    """CHASE_FIELD_SIZE / CHASE_RACES / REGULAR_SEASON_RACES (read all over
+    the engine) follow the Cup Series' format in effect."""
+    global CHASE_FIELD_SIZE, CHASE_RACES, REGULAR_SEASON_RACES, CHASE_SEED_POINTS
+    fmt, qualifiers, races = series_postseason("cup")
+    if fmt == "full_season" or chase_active:
+        return
+    if qualifiers and qualifiers != CHASE_FIELD_SIZE:
+        CHASE_FIELD_SIZE = qualifiers
+        CHASE_SEED_POINTS = build_seed_points_table(qualifiers)
+    if races and len(schedule) > races:
+        CHASE_RACES = races
+        REGULAR_SEASON_RACES = len(schedule) - races
+
+
+def playoff_structure(key):
+    """The Playoffs' shape for a series: {"qualifiers", "races",
+    "round_length", "eliminations", "rounds" (elimination rounds),
+    "final_races", "final_field"}."""
+    _fmt, qualifiers, races = ("playoffs", int(get_series_setting(key, "playoff_qualifiers")),
+                               int(get_series_setting(key, "playoff_races")))
+    length = max(1, int(get_series_setting(key, "round_length")))
+    elim = max(1, int(get_series_setting(key, "eliminations")))
+    rounds = max(0, (races - 1) // length)
+    while rounds and qualifiers - rounds * elim < 2:
+        rounds -= 1
+    return {"qualifiers": qualifiers, "races": races, "round_length": length, "eliminations": elim,
+            "rounds": rounds, "final_races": races - rounds * length,
+            "final_field": qualifiers - rounds * elim}
+
+
+def playoff_round_bases(key):
+    """Each Playoffs round's reset points (the last is the final round's):
+    the player's, else 2000, 3000, 4000... like the real format."""
+    shape = playoff_structure(key)
+    count = shape["rounds"] + 1
+    custom = get_series_setting(key, "playoff_start_points")
+    if isinstance(custom, list) and len(custom) >= count:
+        return [int(v) for v in custom[:count]]
+    base = [2000 + 1000 * i for i in range(count)]
+    if isinstance(custom, list):
+        base[:len(custom)] = [int(v) for v in custom]
+    return base
+
+
+def series_points_table(key):
+    """Finishing-position points for the series (a series without its own
+    table uses the Cup Series')."""
+    if key == "cup":
+        return POINTS_SYSTEM
+    own = get_series_setting(key, "points")
+    return own if isinstance(own, list) and own else POINTS_SYSTEM
+
+
+def series_stage_points_table(key):
+    if key == "cup":
+        return STAGE_POINTS_SYSTEM
+    own = get_series_setting(key, "stage_points")
+    return own if isinstance(own, list) and own else STAGE_POINTS_SYSTEM
+
+
+def series_stage_end_pcts(key):
+    """Where Stage 1 and Stage 2 end, as fractions of the race (the player
+    sets each stage's length; Stage 3 is the rest)."""
+    lengths = get_series_setting(key, "stage_lengths") or DEFAULT_STAGE_LENGTHS
+    try:
+        first, second = int(lengths[0]), int(lengths[1])
+    except (TypeError, ValueError, IndexError):
+        first, second = DEFAULT_STAGE_LENGTHS
+    first = max(5, min(80, first))
+    second = max(5, min(90 - first, second))
+    return (first / 100, (first + second) / 100)
+
+
+def series_has_stages(key):
+    if key == "cup":
+        return bool(stages_enabled)
+    return bool(get_series_setting(key, "stages"))
+
+
+def series_trophy_name(key):
+    name = (get_series_setting(key, "trophy") or "").strip()
+    if name:
+        return name
+    if key == "cup":
+        return CUP_DEFAULT_TROPHY
+    return f"{get_series_name(key)} Championship Trophy"
+
+
+def series_driver_allowed(key, source, default_min_age=0):
+    """Whether this driver may race in the series under its age and
+    gender limits (min age 0 = the series' usual age rules, passed in as
+    default_min_age; max age 0 = none)."""
+    if not isinstance(source, dict):
+        return False
+    age = source.get("age", 99)
+    min_age = int(get_series_setting(key, "min_age") or 0) or int(default_min_age or 0)
+    max_age = int(get_series_setting(key, "max_age") or 0)
+    if min_age and age < min_age:
+        return False
+    if max_age and age > max_age:
+        return False
+    genders = get_series_setting(key, "genders") or "all"
+    if genders != "all" and (source.get("gender") or "male") != genders:
+        return False
+    return True
+
+
+def series_generated_gender(key, rng, female_per_thousand):
+    """The gender of a driver generated for this series: its gender
+    rule, else the usual odds."""
+    genders = get_series_setting(key, "genders") or "all"
+    if genders in ("male", "female"):
+        return genders
+    return "female" if rng.randint(1, 1000) <= female_per_thousand else "male"
+
+
+def series_foreign_country(key, rng, default_percent, default_weights):
+    """A driver generated for this series: the country they're from, or
+    None (American). The player's nationalities (countries + share) for
+    the series, else the game's."""
+    share = get_series_setting(key, "foreign_share")
+    share = default_percent if share is None else float(share)
+    if rng.random() * 100 >= share:
+        return None
+    countries = get_series_setting(key, "nationalities")
+    if isinstance(countries, list) and countries:
+        weights = {c: default_weights.get(c, 1) or 1 for c in countries}
+        return pick_weighted(rng, weights)
+    return pick_weighted(rng, default_weights)
+
+
+def series_bonus_points(key, row, pole_name, most_laps_name):
+    """Bonus points beyond finish/stage/fastest lap: leading a lap, leading
+    the most laps, winning the pole."""
+    bonus = 0
+    if (row.get("laps_led") or 0) > 0:
+        bonus += int(get_series_setting(key, "lap_leader_bonus") or 0)
+    if most_laps_name and row.get("driver") == most_laps_name:
+        bonus += int(get_series_setting(key, "most_laps_led_bonus") or 0)
+    if pole_name and row.get("driver") == pole_name:
+        bonus += int(get_series_setting(key, "pole_bonus") or 0)
+    return bonus
+
+
+def choose_postseason_field(order, wins, qualifiers, wild_cards=0, win_and_in=False):
+    """The Chase/Playoffs field from the regular-season points order.
+    win_and_in: regular-season winners first (most wins, then points), the
+    rest on points. wild_cards: the top (qualifiers - wild_cards) on points,
+    then the drivers outside them with the most wins (then points)."""
+    qualifiers = max(0, min(qualifiers, len(order)))
+    rank = {name: i for i, name in enumerate(order)}
+    if win_and_in:
+        winners = sorted([n for n in order if wins.get(n, 0) > 0], key=lambda n: (-wins[n], rank[n]))
+        field = winners[:qualifiers]
+    elif wild_cards:
+        locked = max(0, qualifiers - wild_cards)
+        field = list(order[:locked])
+        outside = sorted([n for n in order[locked:] if wins.get(n, 0) > 0], key=lambda n: (-wins[n], rank[n]))
+        field += outside[:qualifiers - locked]
+    else:
+        field = []
+    for name in order:
+        if len(field) >= qualifiers:
+            break
+        if name not in field:
+            field.append(name)
+    if win_and_in:
+        field.sort(key=lambda n: rank[n])
+    return field
+
+
+def win_and_in_qualifies(key):
+    return get_series_setting(key, "win_and_in") in ("qualify", "both")
+
+
+def win_and_in_advances(key):
+    return get_series_setting(key, "win_and_in") in ("advance", "both")
+
+
+def strict_title_order(names, points_for):
+    """Final-round points (base + finish points) for the drivers in finish
+    order, nudged so the best finisher always has the most."""
+    values = [points_for(n) for n in names]
+    for i in range(len(values) - 2, -1, -1):
+        if values[i] <= values[i + 1]:
+            values[i] = values[i + 1] + 1
+    return dict(zip(names, values))

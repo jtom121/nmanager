@@ -223,12 +223,18 @@ STATE_VARS = [
     # season data).
     "extra_series_defs",
     "extra_series_state",
+    # Commissioner -> Series: each series' settings, and the Cup Series'
+    # playoff points this season.
+    "series_settings",
+    "cup_playoff_points",
 ]
 
 # Added after saves already existed: a save without them starts from the
 # engine's pristine defaults (not whatever the previously loaded game left
 # in the module).
 SNAPSHOT_DEFAULT_VARS = {
+    "series_settings",
+    "cup_playoff_points",
     "extra_series_defs",
     "extra_series_state",
     "lower_series_race_archive",
@@ -806,6 +812,7 @@ def load_state(state: dict):
     # International / Commissioner-made series: the built-in ones in older
     # saves, and the series lists matching this league's.
     engine.ensure_extra_series()
+    engine.ensure_series_settings()
     # Caches built from the previous game's history don't carry over (ids
     # of freed lists can be reused by the new state's).
     engine._CUP_WIN_NUMBERS_CACHE["key"] = None

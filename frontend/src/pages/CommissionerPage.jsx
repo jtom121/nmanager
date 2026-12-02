@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { ordinal } from '../format';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo, refreshSeriesInfo } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
 import { useYearSort, sortByYear, YearSortToggle } from '../components/YearSort';
+import { ScheduleEditor } from './EditorPage';
 
 function RulesPanel({ status, onRefresh }) {
   const [rules, setRules] = useState(status.rules);
@@ -52,378 +52,40 @@ function RulesPanel({ status, onRefresh }) {
   );
 }
 
-const FORMAT_LABELS = {
-  chase: 'CHASE (CURRENT)',
-  full_season: 'FULL SEASON CHAMPIONSHIP',
-  playoffs: 'PLAYOFFS (2017–2025 FORMAT)',
-};
-
-function FormatPanel({ status, onRefresh }) {
-  const [format, setFormat] = useState(status.championship_format);
-  const [raceFieldSize, setRaceFieldSize] = useState(status.race_field_size);
-  const [chaseFieldSize, setChaseFieldSize] = useState(status.chase_field_size);
-  const [nationalChaseFieldSize, setNationalChaseFieldSize] = useState(status.national_chase_field_size ?? 12);
-  const [truckChaseFieldSize, setTruckChaseFieldSize] = useState(status.truck_chase_field_size ?? 10);
-  const [pointsSystem, setPointsSystem] = useState(status.points_system);
-  const [stagePointsSystem, setStagePointsSystem] = useState(status.stage_points_system);
-  const [seedPoints, setSeedPoints] = useState(status.chase_seed_points || []);
-  // Re-sync when the saved table changes (e.g. after the Chase field size
-  // changes, which adds or removes seeds).
-  const savedSeedKey = JSON.stringify(status.chase_seed_points || []);
-  useEffect(() => { setSeedPoints(status.chase_seed_points || []); }, [savedSeedKey]);
-  const [charterSystemEnabled, setCharterSystemEnabled] = useState(status.charter_system_enabled);
-  const [maxTeamCars, setMaxTeamCars] = useState(status.max_team_cars ?? 4);
-  const [maxTeamCharters, setMaxTeamCharters] = useState(status.max_team_charters ?? 3);
-  const [carsRangeLo, carsRangeHi] = status.max_team_cars_range || [1, 8];
-  const [teamLimitsError, setTeamLimitsError] = useState(null);
-  const [teamLimitsSaved, setTeamLimitsSaved] = useState(false);
-  const saveTeamLimits = async () => {
-    setBusy(true);
-    setTeamLimitsError(null);
-    setTeamLimitsSaved(false);
-    try {
-      await api.updateCommissionerFormat({ max_team_cars: maxTeamCars, max_team_charters: maxTeamCharters });
-      setTeamLimitsSaved(true);
-      await onRefresh();
-    } catch (err) {
-      setTeamLimitsError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const [sillySeasonEnabled, setSillySeasonEnabled] = useState(status.silly_season_enabled);
-  const [stagesEnabled, setStagesEnabled] = useState(status.stages_enabled);
-  const [stageCautions, setStageCautions] = useState(status.stage_cautions_enabled !== false);
+// League tab: Silly Season on/off (the other league-wide formats live with
+// each series on the Series tab).
+function SillySeasonPanel({ status, onRefresh }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const [success, setSuccess] = useState(null);
-
-  const formatLocked = status.chase_active;
-
-  const save = async (payload) => {
-    setBusy(true);
-    setError(null);
-    setSuccess(null);
-    try {
-      await api.updateCommissionerFormat(payload);
-      setSuccess('Saved.');
-      await onRefresh();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
+  const on = status.silly_season_enabled;
+  const save = async (value) => {
+    setBusy(true); setError(null);
+    try { await api.updateCommissionerFormat({ silly_season_enabled: value }); await onRefresh(); }
+    catch (err) { setError(err); }
+    finally { setBusy(false); }
   };
-
-  const patchPoint = (i, val) => {
-    const next = [...pointsSystem];
-    next[i] = parseInt(val, 10) || 0;
-    setPointsSystem(next);
-  };
-  const patchSeed = (i, val) => {
-    const next = [...seedPoints];
-    next[i] = parseInt(val, 10) || 0;
-    setSeedPoints(next);
-  };
-  const patchStage = (i, val) => {
-    const next = [...stagePointsSystem];
-    next[i] = parseInt(val, 10) || 0;
-    setStagePointsSystem(next);
-  };
-
   return (
-    <div>
-      <div className="box">
-        <div className="box-title">TOGGLE CHARTER SYSTEM</div>
-        <div className="cta-row" style={{ marginBottom: '0.625rem' }}>
-          <button className={`nav-btn${charterSystemEnabled ? ' active' : ''}`} onClick={() => setCharterSystemEnabled(true)}>ON</button>
-          <button className={`nav-btn${!charterSystemEnabled ? ' active' : ''}`} onClick={() => setCharterSystemEnabled(false)}>OFF</button>
-        </div>
-        {charterSystemEnabled ? (
-          <p className="muted" style={{ marginTop: 0 }}>
-            Chartered cars are guaranteed a starting spot every race. Teams buy and sell charters, and a new
-            team entering the series has to purchase one from an existing owner.
-          </p>
-        ) : (
-          <p className="muted" style={{ marginTop: 0 }}>
-            No charters at all -- cars are simply full-time or part-time. The fastest 35 qualifiers lock into
-            the race on speed alone; any remaining spots go to whichever drivers weren't already in that top 35,
-            ranked by current points standing. A new team entering the series just starts racing, with no
-            charter to buy.
-          </p>
-        )}
-        <ErrorBox error={error} />
-        <div className="cta-row" style={{ marginTop: '0.625rem' }}>
-          <button className="cta" disabled={busy || charterSystemEnabled === status.charter_system_enabled}
-            onClick={() => save({ charter_system_enabled: charterSystemEnabled })}>
-            {busy ? 'SAVING...' : 'SAVE CHARTER SYSTEM'}
-          </button>
-        </div>
+    <div className="box">
+      <div className="box-title">SILLY SEASON</div>
+      <div className="cta-row" style={{ marginBottom: '0.625rem' }}>
+        <button className={`nav-btn${on ? ' active' : ''}`} disabled={busy} onClick={() => !on && save(true)}>ON</button>
+        <button className={`nav-btn${!on ? ' active' : ''}`} disabled={busy} onClick={() => on && save(false)}>OFF</button>
       </div>
-
-      <div className="box">
-        <div className="box-title">TEAM LIMITS</div>
-        <div className="section-heading">MAX CARS PER TEAM</div>
-        <p className="muted" style={{ marginTop: 0 }}>The most cars one team may run ({carsRangeLo}–{carsRangeHi}).</p>
-        <input type="number" min={carsRangeLo} max={carsRangeHi} value={maxTeamCars}
-          onChange={(e) => setMaxTeamCars(parseInt(e.target.value, 10) || carsRangeLo)} style={{ width: '6.25rem' }} />
-        <div className="section-heading" style={{ marginTop: '0.875rem' }}>MAX CHARTERS PER TEAM</div>
-        <p className="muted" style={{ marginTop: 0 }}>
-          The most charters one team may hold (no more than its max cars). Hendrick and Gibbs, as in real life,
-          may keep one more than this until they sell a charter.
+      {on ? (
+        <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
+          Each offseason, the AI decides driver movement, prospect promotions and affiliations, manufacturer
+          changes, the charter market, and team closures/new entries.
         </p>
-        <input type="number" min={1} max={maxTeamCars} value={maxTeamCharters}
-          onChange={(e) => setMaxTeamCharters(parseInt(e.target.value, 10) || 1)} style={{ width: '6.25rem' }} />
-        <p className="muted" style={{ marginBottom: 0 }}>
-          New cars and charter purchases follow these limits right away. Teams already over a lowered limit
-          come down to it in the next offseason: extra charters are sold to teams with room (or become open
-          cars if no one can buy them), and extra cars are shut down, with their drivers becoming free agents.
+      ) : (
+        <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
+          None of that happens automatically. Age-ups, contract-year countdowns, already-committed
+          retirements, and contract expirations still occur, but nobody gets moved, signed, promoted, or
+          reassigned by the AI. Instead of "Run Silly Season," the Offseason page shows "Customize Silly
+          Season" -- completing the offseason and handing control to you, with the Editor's tools to make
+          whatever roster changes you want.
         </p>
-        <ErrorBox error={teamLimitsError} />
-        <div className="cta-row" style={{ marginTop: '0.625rem' }}>
-          <button className="cta" disabled={busy || (maxTeamCars === status.max_team_cars && maxTeamCharters === status.max_team_charters)}
-            onClick={saveTeamLimits}>
-            {busy ? 'SAVING...' : 'SAVE TEAM LIMITS'}
-          </button>
-          {teamLimitsSaved && <span className="muted" style={{ alignSelf: 'center' }}>Saved.</span>}
-        </div>
-      </div>
-
-      <div className="box">
-        <div className="box-title">TOGGLE SILLY SEASON</div>
-        <div className="cta-row" style={{ marginBottom: '0.625rem' }}>
-          <button className={`nav-btn${sillySeasonEnabled ? ' active' : ''}`} onClick={() => setSillySeasonEnabled(true)}>ON</button>
-          <button className={`nav-btn${!sillySeasonEnabled ? ' active' : ''}`} onClick={() => setSillySeasonEnabled(false)}>OFF</button>
-        </div>
-        {sillySeasonEnabled ? (
-          <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-            Each offseason, the AI decides driver movement, prospect promotions and affiliations, manufacturer
-            changes, the charter market, and team closures/new entries -- same as it always has.
-          </p>
-        ) : (
-          <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-            None of that happens automatically. Age-ups, contract-year countdowns, already-committed
-            retirements, and contract expirations still occur, but nobody gets moved, signed, promoted, or
-            reassigned by the AI. Instead of "Run Silly Season," the Offseason page shows "Customize Silly
-            Season" -- completing the offseason and handing control to you, with the Editor's tools (move/edit/
-            retire drivers, promote prospects, create/close/edit teams) to make whatever roster changes you want.
-          </p>
-        )}
-        <ErrorBox error={error} />
-        <div className="cta-row" style={{ marginTop: '0.625rem' }}>
-          <button className="cta" disabled={busy || sillySeasonEnabled === status.silly_season_enabled}
-            onClick={() => save({ silly_season_enabled: sillySeasonEnabled })}>
-            {busy ? 'SAVING...' : 'SAVE SILLY SEASON'}
-          </button>
-        </div>
-      </div>
-
-      <div className="box">
-        <div className="box-title">TOGGLE STAGES</div>
-        <div className="cta-row" style={{ marginBottom: '0.625rem' }}>
-          <button className={`nav-btn${stagesEnabled ? ' active' : ''}`} onClick={() => setStagesEnabled(true)}>ON</button>
-          <button className={`nav-btn${!stagesEnabled ? ' active' : ''}`} onClick={() => setStagesEnabled(false)}>OFF</button>
-        </div>
-        {stagesEnabled ? (
-          <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-            Every race is split into scored stages (two stage breaks, or three in the World 600's four 100-lap stages), with bonus points and a stage-win credit (the Stages column) for each stage
-            winner, same as real NASCAR's current format.
-          </p>
-        ) : (
-          <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-            No stages at all -- races run start to finish with no stage breaks, no stage bonus points, and no
-            stage-win credit. Stage results and columns disappear from race recaps and standings going forward.
-          </p>
-        )}
-        <ErrorBox error={error} />
-        <div className="cta-row" style={{ marginTop: '0.625rem' }}>
-          <button className="cta" disabled={busy || stagesEnabled === status.stages_enabled}
-            onClick={() => save({ stages_enabled: stagesEnabled })}>
-            {busy ? 'SAVING...' : 'SAVE STAGES'}
-          </button>
-        </div>
-      </div>
-
-      <div className="box">
-        <div className="box-title">TOGGLE STAGE CAUTIONS</div>
-        <div className="cta-row" style={{ marginBottom: '0.625rem' }}>
-          <button className={`nav-btn${stageCautions ? ' active' : ''}`} onClick={() => setStageCautions(true)}>ON</button>
-          <button className={`nav-btn${!stageCautions ? ' active' : ''}`} onClick={() => setStageCautions(false)}>OFF</button>
-        </div>
-        {stageCautions ? (
-          <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-            The caution comes out at the end of each stage: the field pits, bunches back up and restarts.
-          </p>
-        ) : (
-          <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-            Stages are still scored at the line -- stage points and stage wins are paid out as usual -- but no caution
-            comes out and the race stays green.
-          </p>
-        )}
-        {!stagesEnabled && (
-          <p className="muted" style={{ marginBottom: 0 }}>Stages are off, so this has no effect until they're turned back on.</p>
-        )}
-        <div className="cta-row" style={{ marginTop: '0.625rem' }}>
-          <button className="cta" disabled={busy || stageCautions === (status.stage_cautions_enabled !== false)}
-            onClick={() => save({ stage_cautions_enabled: stageCautions })}>
-            {busy ? 'SAVING...' : 'SAVE STAGE CAUTIONS'}
-          </button>
-        </div>
-      </div>
-
-      <div className="box">
-        <div className="box-title">TOGGLE CHASE / CHAMPIONSHIP FORMAT</div>
-        <p className="muted" style={{ marginTop: 0 }}>
-          {formatLocked
-            ? "The Chase/Playoffs is active for the current season -- the format can only be changed once this season ends."
-            : 'Choose how the champion is decided each season.'}
-        </p>
-        <div className="cta-row" style={{ marginBottom: '0.625rem', flexWrap: 'wrap' }}>
-          {Object.entries(FORMAT_LABELS).map(([key, label]) => (
-            <button
-              key={key}
-              className={`nav-btn${format === key ? ' active' : ''}`}
-              disabled={formatLocked}
-              onClick={() => setFormat(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        {format === 'chase' && (
-          <p className="muted" style={{ marginBottom: 0 }}>
-            Top drivers make a playoff field that races for points over the final stretch of the season -- the highest point total when it ends wins.
-          </p>
-        )}
-        {format === 'full_season' && (
-          <p className="muted" style={{ marginBottom: 0 }}>
-            No playoff at all -- the champion is simply whoever leads points after the final race of the year.
-          </p>
-        )}
-        {format === 'playoffs' && (
-          <p className="muted" style={{ marginBottom: 0 }}>
-            The real 2017-2025 NASCAR format: the playoff field is cut in three elimination rounds, then the
-            final four drivers race head-to-head in the last race of the season -- whoever finishes best among
-            them wins the title outright, regardless of points.
-          </p>
-        )}
-        <ErrorBox error={error} />
-        <div className="cta-row" style={{ marginTop: '0.625rem' }}>
-          <button className="cta" disabled={busy || formatLocked || format === status.championship_format}
-            onClick={() => save({ championship_format: format })}>
-            {busy ? 'SAVING...' : 'SAVE FORMAT'}
-          </button>
-        </div>
-      </div>
-
-      <div className="box">
-        <div className="box-title">CHANGE FIELD SIZE</div>
-        <p className="muted" style={{ marginTop: 0 }}>How many cars start each points race.</p>
-        <input type="number" min={20} max={43} value={raceFieldSize}
-          onChange={(e) => setRaceFieldSize(parseInt(e.target.value, 10) || 40)} style={{ width: '6.25rem' }} />
-        <div className="section-heading" style={{ marginTop: '0.875rem' }}>
-          CHASE / PLAYOFF FIELD SIZE {status.chase_active && <span className="muted">(locked while active)</span>}
-        </div>
-        <p className="muted" style={{ marginTop: 0 }}>How many drivers make the Chase/Playoff field.</p>
-        <input type="number" min={4} max={40} value={chaseFieldSize} disabled={status.chase_active}
-          onChange={(e) => setChaseFieldSize(parseInt(e.target.value, 10) || 16)} style={{ width: '6.25rem' }} />
-        <div className="cta-row" style={{ marginTop: '0.875rem' }}>
-          <button className="cta" disabled={busy}
-            onClick={() => save({ race_field_size: raceFieldSize, chase_field_size: status.chase_active ? undefined : chaseFieldSize })}>
-            {busy ? 'SAVING...' : 'SAVE FIELD SIZE'}
-          </button>
-        </div>
-      </div>
-
-      <div className="box">
-        <div className="box-title">
-          CHASE STARTING POINTS {status.chase_active && <span className="muted">(locked while active)</span>}
-        </div>
-        <p className="muted" style={{ marginTop: 0 }}>
-          The points each Chase/Playoff seed is reset to when the regular season ends (1st through {ordinal(seedPoints.length)}).
-          The National and Truck Series Chases use the same table for their seeds.
-        </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(80px, 1fr))', gap: '0.375rem' }}>
-          {seedPoints.map((pts, i) => (
-            <label key={i} style={{ fontSize: '0.95rem', textAlign: 'center' }}>
-              Seed {i + 1}<br />
-              <input type="number" min={0} max={99999} value={pts} disabled={status.chase_active} style={{ width: '100%' }} onChange={(e) => patchSeed(i, e.target.value)} />
-            </label>
-          ))}
-        </div>
-        <div className="cta-row" style={{ marginTop: '0.875rem' }}>
-          <button className="cta" disabled={busy || status.chase_active}
-            onClick={() => save({ chase_seed_points: seedPoints })}>
-            {busy ? 'SAVING...' : 'SAVE STARTING POINTS'}
-          </button>
-          <button className="cta secondary" disabled={busy || status.chase_active || !status.default_chase_seed_points}
-            onClick={() => setSeedPoints(status.default_chase_seed_points)}>
-            RESET TO DEFAULT
-          </button>
-        </div>
-      </div>
-
-      <div className="box">
-        <div className="box-title">NATIONAL &amp; TRUCK SERIES CHASE</div>
-        <p className="muted" style={{ marginTop: 0 }}>
-          How many full-time drivers qualify for each series' Chase. The National Series Chase covers its
-          last {status.national_chase_races ?? 9} races, the Truck Series Chase its last {status.truck_chase_races ?? 7}.
-        </p>
-        <div className="section-heading" style={{ marginTop: '0.5rem' }}>
-          NATIONAL SERIES CHASE FIELD {status.national_chase_active && <span className="muted">(locked while active)</span>}
-        </div>
-        <input type="number" min={2} max={30} value={nationalChaseFieldSize} disabled={status.national_chase_active}
-          onChange={(e) => setNationalChaseFieldSize(parseInt(e.target.value, 10) || 12)} style={{ width: '6.25rem' }} />
-        <div className="section-heading" style={{ marginTop: '0.875rem' }}>
-          TRUCK SERIES CHASE FIELD {status.truck_chase_active && <span className="muted">(locked while active)</span>}
-        </div>
-        <input type="number" min={2} max={30} value={truckChaseFieldSize} disabled={status.truck_chase_active}
-          onChange={(e) => setTruckChaseFieldSize(parseInt(e.target.value, 10) || 10)} style={{ width: '6.25rem' }} />
-        <div className="cta-row" style={{ marginTop: '0.875rem' }}>
-          <button className="cta" disabled={busy}
-            onClick={() => save({
-              national_chase_field_size: status.national_chase_active ? undefined : nationalChaseFieldSize,
-              truck_chase_field_size: status.truck_chase_active ? undefined : truckChaseFieldSize,
-            })}>
-            {busy ? 'SAVING...' : 'SAVE CHASE FIELDS'}
-          </button>
-        </div>
-      </div>
-
-      <div className="box">
-        <div className="box-title">EDIT POINTS SYSTEM</div>
-        <p className="muted" style={{ marginTop: 0 }}>Points awarded by finishing position (1st through {pointsSystem.length}th).</p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(70px, 1fr))', gap: '0.375rem' }}>
-          {pointsSystem.map((pts, i) => (
-            <label key={i} style={{ fontSize: '0.95rem', textAlign: 'center' }}>
-              P{i + 1}<br />
-              <input type="number" min={0} max={200} value={pts} style={{ width: '100%' }} onChange={(e) => patchPoint(i, e.target.value)} />
-            </label>
-          ))}
-        </div>
-
-        {stagesEnabled && (
-          <>
-            <div className="section-heading" style={{ marginTop: '0.875rem' }}>STAGE BONUS POINTS</div>
-            <p className="muted" style={{ marginTop: 0 }}>Bonus points for the top {stagePointsSystem.length} finishers in each of the race's first two stages.</p>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(70px, 1fr))', gap: '0.375rem' }}>
-              {stagePointsSystem.map((pts, i) => (
-                <label key={i} style={{ fontSize: '0.95rem', textAlign: 'center' }}>
-                  P{i + 1}<br />
-                  <input type="number" min={0} max={50} value={pts} style={{ width: '100%' }} onChange={(e) => patchStage(i, e.target.value)} />
-                </label>
-              ))}
-            </div>
-          </>
-        )}
-        <div className="cta-row" style={{ marginTop: '0.875rem' }}>
-          <button className="cta" disabled={busy}
-            onClick={() => save({ points_system: pointsSystem, stage_points_system: stagePointsSystem })}>
-            {busy ? 'SAVING...' : 'SAVE POINTS SYSTEM'}
-          </button>
-        </div>
-        {success && <p className="muted" style={{ marginTop: '0.5rem' }}>{success}</p>}
-      </div>
+      )}
+      <ErrorBox error={error} />
     </div>
   );
 }
@@ -459,89 +121,629 @@ function AuditLogPanel() {
   );
 }
 
-// Each series' name, and (all but the Cup Series) whether it runs. A
-// series turned off doesn't sign drivers, run races or show in NASCAR
-// History; its past stats stay on drivers' pages. Turning one on or off
-// mid-season takes effect next season.
-function SeriesRow({ row, appliesNow, onSaved }) {
-  const [name, setName] = useState(row.name);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-  useEffect(() => { setName(row.name); }, [row.name]);
-  const save = async (body) => {
-    setBusy(true); setError(null);
-    try { await api.updateSeries({ key: row.key, ...body }); await refreshSeriesInfo(); onSaved(); }
-    catch (e) { setError(e); }
-    finally { setBusy(false); }
-  };
-  const willRun = row.next_season ?? row.enabled;
-  return (
-    <div className="series-setting-row">
-      <div className="series-setting-name">
-        <input type="text" value={name} maxLength={40} onChange={(e) => setName(e.target.value)}
-          aria-label={`${row.default_name} name`} />
-        <button className="cta secondary" disabled={busy || !name.trim() || name.trim() === row.name}
-          onClick={() => save({ name: name.trim() })}>RENAME</button>
-      </div>
-      <div className="series-setting-toggle">
-        {row.can_disable ? (
-          <>
-            <button className={`nav-btn${willRun ? ' active' : ''}`} disabled={busy} onClick={() => !willRun && save({ enabled: true })}>ON</button>
-            <button className={`nav-btn${!willRun ? ' active' : ''}`} disabled={busy} onClick={() => willRun && save({ enabled: false })}>OFF</button>
-          </>
-        ) : <span className="muted">Always runs</span>}
-      </div>
-      {row.next_season != null && (
-        <p className="muted series-setting-note">
-          Turns {row.next_season ? 'on' : 'off'} next season (it's {row.enabled ? 'on' : 'off'} for the rest of this one).
-        </p>
-      )}
-      {row.name !== row.default_name && <p className="muted series-setting-note">Originally the {row.default_name}.</p>}
-      <ErrorBox error={error} />
-    </div>
-  );
-}
-
 const TRACK_TYPE_LABELS = {
   short_track: 'Short Track', intermediate: 'Intermediate', road_course: 'Road Course',
   superspeedway: 'Superspeedway', dirt_track: 'Dirt Track',
 };
 
-function SeriesPanel() {
-  const { info, ready } = useSeriesInfo();
-  const [editing, setEditing] = useState(null);
-  if (!ready) return <Loading />;
-  const groups = [
-    ['CUP & DEVELOPMENT SERIES', info.series.filter((r) => r.category !== 'international')],
-    ['INTERNATIONAL SERIES', info.series.filter((r) => r.category === 'international')],
-  ];
+// ---------------------------------------------------------------------------
+// Series tab: every series' settings in a collapsible list (Commissioner ->
+// Series). Each control saves as soon as it changes.
+// ---------------------------------------------------------------------------
+
+const FORMAT_OPTIONS = [['chase', 'Chase'], ['playoffs', 'Playoffs'], ['full_season', 'Full-Season']];
+const WIN_AND_IN_OPTIONS = [['qualify', 'To Qualify'], ['advance', 'To Advance'], ['both', 'Both'], ['off', 'Disabled']];
+const GENDER_OPTIONS = [['male', 'Male'], ['female', 'Female'], ['all', 'All']];
+
+function OptionGroup({ options, value, onChange, disabled }) {
+  return (
+    <div className="opt-group">
+      {options.map(([key, label]) => (
+        <button key={key} type="button" className={`opt-btn${value === key ? ' active' : ''}`} disabled={disabled}
+          aria-pressed={value === key} onClick={() => value !== key && onChange(key)}>{label}</button>
+      ))}
+    </div>
+  );
+}
+
+function ToggleSetting({ value, onChange, disabled }) {
+  return (
+    <button type="button" className={`opt-btn${value ? ' active' : ''}`} disabled={disabled} aria-pressed={!!value}
+      onClick={() => onChange(!value)}>{value ? 'Enabled' : 'Disabled'}</button>
+  );
+}
+
+// A number with up/down arrows. Typing saves on Enter or leaving the box;
+// the arrows save once you stop clicking.
+function Stepper({ value, onCommit, min = 0, max = 999, disabled, label }) {
+  const [draft, setDraft] = useState(String(value ?? 0));
+  const timer = React.useRef(null);
+  useEffect(() => { setDraft(String(value ?? 0)); }, [value]);
+  const clamp = (n) => Math.max(min, Math.min(max, n));
+  const commit = (text) => {
+    const n = parseInt(text, 10);
+    if (Number.isNaN(n)) { setDraft(String(value ?? 0)); return; }
+    const v = clamp(n);
+    setDraft(String(v));
+    if (v !== value) onCommit(v);
+  };
+  const bump = (d) => {
+    const v = clamp((parseInt(draft, 10) || 0) + d);
+    setDraft(String(v));
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => commit(String(v)), 600);
+  };
+  return (
+    <span className="stepper">
+      <input type="number" inputMode="numeric" value={draft} min={min} max={max} disabled={disabled} aria-label={label}
+        onChange={(e) => setDraft(e.target.value)} onBlur={(e) => commit(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+      <span className="stepper-arrows">
+        <button type="button" disabled={disabled} aria-label={`Raise ${label}`} onClick={() => bump(1)}>
+          <svg viewBox="0 0 12 7" aria-hidden="true"><path d="M1 6l5-5 5 5" /></svg>
+        </button>
+        <button type="button" disabled={disabled} aria-label={`Lower ${label}`} onClick={() => bump(-1)}>
+          <svg viewBox="0 0 12 7" aria-hidden="true"><path d="M1 1l5 5 5-5" /></svg>
+        </button>
+      </span>
+    </span>
+  );
+}
+
+function TextSetting({ value, onCommit, placeholder, label, maxLength = 60 }) {
+  const [draft, setDraft] = useState(value || '');
+  useEffect(() => { setDraft(value || ''); }, [value]);
+  const commit = () => { if (draft.trim() !== (value || '').trim()) onCommit(draft.trim()); };
+  return (
+    <input type="text" className="setting-text" value={draft} maxLength={maxLength} placeholder={placeholder}
+      aria-label={label} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+  );
+}
+
+function SettingRow({ label, children, note }) {
+  return (
+    <div className="setting-row">
+      <div className="setting-label">{label}:</div>
+      <div className="setting-control">
+        {children}
+        {note && <div className="setting-note muted">{note}</div>}
+      </div>
+    </div>
+  );
+}
+
+// The Playoffs' shape from the numbers on screen (same math as the game:
+// elimination rounds of `length` races, then the rest of the races).
+function playoffShape(q, races, length, elim) {
+  let rounds = Math.max(0, Math.floor((races - 1) / Math.max(1, length)));
+  const fits = q - rounds * elim >= 2;
+  while (rounds && q - rounds * elim < 2) rounds -= 1;
+  return { rounds, finalRaces: races - rounds * length, finalField: q - rounds * elim, fits };
+}
+
+function playoffDescription(st) {
+  const q = st.playoff_qualifiers, races = st.playoff_races, len = st.round_length, elim = st.eliminations;
+  const shape = playoffShape(q, races, len, elim);
+  if (!shape.fits) return `Too many eliminations: ${q} drivers can't lose ${elim} in each round.`;
+  return `${shape.finalRaces} race championship round of ${shape.finalField} drivers.`;
+}
+
+function Modal({ title, onClose, wide, children }) {
+  return (
+    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className={`modal-card${wide ? ' wide' : ''}`}>
+        <button className="modal-close" onClick={onClose} aria-label="Close">X</button>
+        <div className="box-title">{title}</div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// A table of points (or starting points) to edit: one box per position.
+function NumberListEditor({ values, labels, defaults, resizable, max = 500, onSave, onCancel, busy }) {
+  const [list, setList] = useState(values.map(String));
+  return (
+    <div>
+      <div className="points-grid">
+        {list.map((v, i) => (
+          <label key={i}>
+            <span>{labels ? labels(i) : `P${i + 1}`}</span>
+            <input type="number" min={0} max={max} value={v}
+              onChange={(e) => setList((l) => l.map((x, k) => (k === i ? e.target.value : x)))} />
+          </label>
+        ))}
+      </div>
+      {resizable && (
+        <div className="cta-row" style={{ marginTop: '0.5rem' }}>
+          <button className="cta secondary" disabled={list.length >= 60} onClick={() => setList((l) => [...l, '0'])}>ADD POSITION</button>
+          <button className="cta secondary" disabled={list.length <= 1} onClick={() => setList((l) => l.slice(0, -1))}>REMOVE LAST</button>
+        </div>
+      )}
+      <div className="cta-row" style={{ marginTop: '0.75rem' }}>
+        <button className="cta" disabled={busy} onClick={() => onSave(list.map((x) => parseInt(x, 10) || 0))}>SAVE</button>
+        {defaults && <button className="cta secondary" disabled={busy} onClick={() => setList(defaults.map(String))}>FILL IN DEFAULT</button>}
+        <button className="cta secondary" onClick={onCancel}>CANCEL</button>
+      </div>
+    </div>
+  );
+}
+
+function NationalitiesEditor({ row, countries, defaultShare, onSave, onCancel, busy }) {
+  const st = row.settings;
+  const [picked, setPicked] = useState(st.nationalities || []);
+  const [share, setShare] = useState(st.foreign_share ?? '');
+  return (
+    <div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Where the {row.name}'s newly generated drivers come from: the share of them from outside the U.S., and
+        which countries. Leave the countries empty for the game's usual mix, and the share blank for the usual
+        {` ${defaultShare}%`}.
+      </p>
+      <label style={{ fontSize: '0.95rem' }}>Foreign drivers (%):{' '}
+        <input type="number" min={0} max={100} step="0.5" value={share} placeholder={String(defaultShare)} style={{ width: '6rem' }}
+          onChange={(e) => setShare(e.target.value)} /></label>
+      <div className="country-grid">
+        {countries.filter((c) => c !== 'Europe').map((c) => (
+          <label key={c}>
+            <input type="checkbox" checked={picked.includes(c)}
+              onChange={(e) => setPicked((p) => (e.target.checked ? [...p, c] : p.filter((x) => x !== c)))} />
+            {c}
+          </label>
+        ))}
+      </div>
+      <div className="cta-row" style={{ marginTop: '0.75rem' }}>
+        <button className="cta" disabled={busy}
+          onClick={() => onSave({ nationalities: picked.length ? picked : null, foreign_share: share === '' ? null : parseFloat(share) })}>SAVE</button>
+        <button className="cta secondary" disabled={busy} onClick={() => onSave({ nationalities: null, foreign_share: null })}>USE GAME DEFAULT</button>
+        <button className="cta secondary" onClick={onCancel}>CANCEL</button>
+      </div>
+    </div>
+  );
+}
+
+function NationsEditor({ row, countries, onSave, onCancel, busy }) {
+  const [picked, setPicked] = useState(row.countries || []);
+  return (
+    <div>
+      <CountryPicker countries={countries} value={picked} onChange={setPicked} />
+      <div className="cta-row" style={{ marginTop: '0.75rem' }}>
+        <button className="cta" disabled={busy || !picked.length} onClick={() => onSave({ countries: picked })}>SAVE</button>
+        <button className="cta secondary" onClick={onCancel}>CANCEL</button>
+      </div>
+    </div>
+  );
+}
+
+// The EV / Junior Series' weekends: the Cup weekends it can race and
+// whether it does.
+function OwnCarScheduleEditor({ seriesKey, onClose }) {
+  const { data, error, loading, refetch } = useApiData(() => api.ownCarSchedule(seriesKey), [seriesKey]);
+  const [weeks, setWeeks] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  const on = weeks ?? data.weeks.filter((w) => w.races).map((w) => w.week);
+  const save = async () => {
+    setBusy(true); setSaveError(null);
+    try { await api.saveOwnCarSchedule(seriesKey, on); await refetch(); setWeeks(null); onClose(); }
+    catch (e) { setSaveError(e); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {seriesKey === 'ev'
+          ? 'The EV Series can race any Cup weekend at a road or street course, or an oval with an infield road course.'
+          : 'The Junior Series can race any Cup weekend at a short track.'}
+        {' '}Untick a weekend to skip it (weekends already run stay as they were). Race names are set in the Editor's track editor.
+      </p>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Race</th><th>Week</th><th>Cup Race</th><th>{data.name}</th></tr></thead>
+          <tbody>
+            {data.weeks.map((w) => (
+              <tr key={w.week}>
+                <td><input type="checkbox" checked={on.includes(w.week)} disabled={w.locked}
+                  onChange={(e) => setWeeks(e.target.checked ? [...on, w.week] : on.filter((x) => x !== w.week))} /></td>
+                <td>{w.week}</td>
+                <td>{w.cup_race}</td>
+                <td>{w.race_name}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <ErrorBox error={saveError} />
+      <div className="cta-row" style={{ marginTop: '0.75rem' }}>
+        <button className="cta" disabled={busy || weeks === null} onClick={save}>SAVE SCHEDULE</button>
+        <button className="cta secondary" onClick={onClose}>CLOSE</button>
+      </div>
+    </div>
+  );
+}
+
+function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
+  const st = row.settings;
+  const isCup = row.key === 'cup';
+  const intl = row.category === 'international';
+  const fmt = st.format;
+  const locked = row.postseason_running;
+  const set = (patch) => onUpdate(row.key, patch);
+  const willRun = row.next_season ?? row.enabled;
+  const fmtLabel = fmt === 'playoffs' ? 'Playoffs' : 'Chase';
+
+  const rules = (
+    <>
+      <div className="setting-section">RULES</div>
+      {isCup && (
+        <>
+          <SettingRow label="Charter System"><ToggleSetting value={row.charter_system_enabled} onChange={(v) => set({ charter_system_enabled: v })} /></SettingRow>
+          <SettingRow label="Max Cars per Team">
+            <Stepper label="max cars per team" value={row.max_team_cars} min={row.max_team_cars_range[0]} max={row.max_team_cars_range[1]}
+              onCommit={(v) => set({ max_team_cars: v })} />
+          </SettingRow>
+          <SettingRow label="Max Charters per Team">
+            <Stepper label="max charters per team" value={row.max_team_charters} min={1} max={row.max_team_cars}
+              onCommit={(v) => set({ max_team_charters: v })} />
+          </SettingRow>
+        </>
+      )}
+      <SettingRow label="Stages"><ToggleSetting value={st.stages} onChange={(v) => set({ stages: v })} /></SettingRow>
+      {st.stages && (
+        <>
+          <SettingRow label="Stage Cautions"><ToggleSetting value={st.stage_cautions} onChange={(v) => set({ stage_cautions: v })} /></SettingRow>
+          <SettingRow label="Stage Lengths" note={`Stage 3: the last ${100 - st.stage_lengths[0] - st.stage_lengths[1]}% of the race.`}>
+            <span className="inline-pair">
+              <StageLength value={st.stage_lengths[0]} label="Stage 1 length" onCommit={(v) => set({ stage_lengths: [v, st.stage_lengths[1]] })} />
+              <StageLength value={st.stage_lengths[1]} label="Stage 2 length" onCommit={(v) => set({ stage_lengths: [st.stage_lengths[0], v] })} />
+            </span>
+          </SettingRow>
+        </>
+      )}
+      <SettingRow label="Min/Max Age" note={`0 = the usual rules (min: ${row.default_min_age_note}; max: none).`}>
+        <span className="inline-pair">
+          <Stepper label="min age" value={st.min_age} min={0} max={99} onCommit={(v) => set({ min_age: v })} />
+          <Stepper label="max age" value={st.max_age} min={0} max={99} onCommit={(v) => set({ max_age: v })} />
+        </span>
+      </SettingRow>
+      <SettingRow label="Max Field Size">
+        <Stepper label="max field size" value={st.max_field_size} min={isCup ? 20 : 4} max={isCup ? 43 : 50}
+          onCommit={(v) => set({ max_field_size: v })} />
+      </SettingRow>
+    </>
+  );
+
+  const points = (
+    <>
+      <div className="setting-section">POINTS</div>
+      <SettingRow label="Points System">
+        <OptionGroup options={[['default', 'Default'], ['custom', 'Custom']]} value={row.custom_points ? 'custom' : 'default'}
+          onChange={(v) => (v === 'default' ? set({ points: null }) : onPopup({ kind: 'points', field: 'points', row }))} />
+        {row.custom_points && <button type="button" className="link-btn" onClick={() => onPopup({ kind: 'points', field: 'points', row })}>Edit</button>}
+      </SettingRow>
+      {st.stages && (
+        <SettingRow label="Stage Points">
+          <OptionGroup options={[['default', 'Default'], ['custom', 'Custom']]} value={row.custom_stage_points ? 'custom' : 'default'}
+            onChange={(v) => (v === 'default' ? set({ stage_points: null }) : onPopup({ kind: 'points', field: 'stage_points', row }))} />
+          {row.custom_stage_points && <button type="button" className="link-btn" onClick={() => onPopup({ kind: 'points', field: 'stage_points', row })}>Edit</button>}
+        </SettingRow>
+      )}
+      {[['fastest_lap_bonus', 'Fastest Lap Bonus'], ['lap_leader_bonus', 'Lap Leader Bonus'],
+        ['most_laps_led_bonus', 'Most Laps Led Bonus'], ['pole_bonus', 'Pole Award Bonus']].map(([k, label]) => (
+        <SettingRow key={k} label={label}>
+          <Stepper label={label.toLowerCase()} value={st[k]} min={0} max={50} onCommit={(v) => set({ [k]: v })} />
+        </SettingRow>
+      ))}
+    </>
+  );
+
+  const identity = (
+    <>
+      <div className="setting-section">SERIES IDENTITY</div>
+      <SettingRow label="Series Name">
+        <TextSetting label="series name" value={row.name} maxLength={40} onCommit={(v) => v && set({ name: v })} />
+      </SettingRow>
+      <SettingRow label="Championship Trophy">
+        <TextSetting label="championship trophy" value={st.trophy} placeholder={row.trophy_default || ''} onCommit={(v) => set({ trophy: v })} />
+      </SettingRow>
+      {!isCup && (
+        <SettingRow label="Series Type" note={row.custom ? null : "A built-in series' type can't change."}>
+          <select className="setting-select" value={intl ? 'international' : 'developmental'} disabled={!row.custom}
+            onChange={(e) => set({ category: e.target.value })}>
+            <option value="developmental">Developmental Series</option>
+            <option value="international">International Series</option>
+          </select>
+        </SettingRow>
+      )}
+      {intl && (
+        <SettingRow label="Nation(s) Represented" note={row.countries.join(', ')}>
+          <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'nations', row })}>Edit</button>
+        </SettingRow>
+      )}
+    </>
+  );
+
+  const championship = (
+    <>
+      <div className="setting-section">CHAMPIONSHIP</div>
+      {locked && <p className="muted setting-lock">The {fmtLabel} is underway: these can change once the season ends.</p>}
+      <SettingRow label="Championship Format">
+        <OptionGroup options={FORMAT_OPTIONS} value={fmt} disabled={locked} onChange={(v) => set({ format: v })} />
+      </SettingRow>
+      {fmt === 'chase' && (
+        <>
+          <SettingRow label="Chase Qualifiers"><Stepper label="Chase qualifiers" value={st.chase_qualifiers} min={2} max={40} disabled={locked} onCommit={(v) => set({ chase_qualifiers: v })} /></SettingRow>
+          <SettingRow label="Chase Races"><Stepper label="Chase races" value={st.chase_races} min={1} max={Math.max(1, row.season_races - 1)} disabled={locked} onCommit={(v) => set({ chase_races: v })} /></SettingRow>
+          <SettingRow label="Wild Cards" note={st.wild_cards ? `The top ${st.chase_qualifiers - st.wild_cards} in points, then the ${st.wild_cards} drivers outside them with the most wins.` : null}>
+            <Stepper label="wild cards" value={st.wild_cards} min={0} max={Math.max(0, st.chase_qualifiers - 1)} disabled={locked} onCommit={(v) => set({ wild_cards: v })} />
+          </SettingRow>
+        </>
+      )}
+      {fmt !== 'playoffs' && (
+        <SettingRow label="Double Points Finale"><ToggleSetting value={st.double_points_finale} onChange={(v) => set({ double_points_finale: v })} /></SettingRow>
+      )}
+      {fmt === 'chase' && (
+        <SettingRow label="Starting Points">
+          <OptionGroup options={[['default', 'Default'], ['custom', 'Custom']]} value={row.custom_chase_start_points ? 'custom' : 'default'}
+            disabled={locked} onChange={(v) => (v === 'default' ? set({ chase_start_points: null }) : onPopup({ kind: 'chase_start', row }))} />
+          {row.custom_chase_start_points && !locked && <button type="button" className="link-btn" onClick={() => onPopup({ kind: 'chase_start', row })}>Edit</button>}
+        </SettingRow>
+      )}
+      {fmt === 'playoffs' && (
+        <>
+          <SettingRow label="Playoff Qualifiers"><Stepper label="playoff qualifiers" value={st.playoff_qualifiers} min={2} max={40} disabled={locked} onCommit={(v) => set({ playoff_qualifiers: v })} /></SettingRow>
+          <SettingRow label="Playoff Races"><Stepper label="playoff races" value={st.playoff_races} min={1} max={Math.max(1, row.season_races - 1)} disabled={locked} onCommit={(v) => set({ playoff_races: v })} /></SettingRow>
+          <SettingRow label="Round Length"><Stepper label="round length" value={st.round_length} min={1} max={20} disabled={locked} onCommit={(v) => set({ round_length: v })} /></SettingRow>
+          <SettingRow label="Eliminations per Round"><Stepper label="eliminations per round" value={st.eliminations} min={1} max={30} disabled={locked} onCommit={(v) => set({ eliminations: v })} /></SettingRow>
+          <p className="muted playoff-desc">{playoffDescription(st)}</p>
+          <SettingRow label="Win-And-In">
+            <OptionGroup options={WIN_AND_IN_OPTIONS} value={st.win_and_in} disabled={locked} onChange={(v) => set({ win_and_in: v })} />
+          </SettingRow>
+          <SettingRow label="Starting Points">
+            <OptionGroup options={[['default', 'Default'], ['custom', 'Custom']]} value={row.custom_playoff_start_points ? 'custom' : 'default'}
+              disabled={locked} onChange={(v) => (v === 'default' ? set({ playoff_start_points: null }) : onPopup({ kind: 'playoff_start', row }))} />
+            {row.custom_playoff_start_points && !locked && <button type="button" className="link-btn" onClick={() => onPopup({ kind: 'playoff_start', row })}>Edit</button>}
+          </SettingRow>
+          <SettingRow label="Playoff Points"><ToggleSetting value={st.playoff_points} disabled={locked} onChange={(v) => set({ playoff_points: v })} /></SettingRow>
+          {st.playoff_points && (
+            <>
+              <SettingRow label="P.O. Pts. per Win"><Stepper label="playoff points per win" value={st.po_per_win} min={0} max={50} disabled={locked} onCommit={(v) => set({ po_per_win: v })} /></SettingRow>
+              {st.stages && <SettingRow label="P.O. Pts. per Stage"><Stepper label="playoff points per stage win" value={st.po_per_stage} min={0} max={50} disabled={locked} onCommit={(v) => set({ po_per_stage: v })} /></SettingRow>}
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+
+  const schedule = (
+    <>
+      <div className="setting-section">SCHEDULE</div>
+      <SettingRow label="Track Pool">
+        <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'track', row })}>Edit</button>
+      </SettingRow>
+    </>
+  );
+
+  const driversSection = (
+    <>
+      <div className="setting-section">DRIVERS</div>
+      <SettingRow label="Driver Genders">
+        <OptionGroup options={GENDER_OPTIONS} value={st.genders} onChange={(v) => set({ genders: v })} />
+      </SettingRow>
+      {!intl && (
+        <SettingRow label="Common Nationalities"
+          note={(st.nationalities || []).length || st.foreign_share != null
+            ? `${st.foreign_share ?? data.default_foreign_share}% foreign${(st.nationalities || []).length ? `: ${st.nationalities.join(', ')}` : ''}` : null}>
+          <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'nationalities', row })}>Edit</button>
+        </SettingRow>
+      )}
+    </>
+  );
+
+  return (
+    <div className={`series-card${open ? ' open' : ''}`}>
+      <div className="series-card-head">
+        <button type="button" className="series-card-title" aria-expanded={open} onClick={onToggle}>
+          {row.name.toUpperCase()} SETTINGS
+        </button>
+        {row.can_disable && (
+          <div className="series-card-toggle">
+            <OptionGroup options={[['on', 'On'], ['off', 'Off']]} value={willRun ? 'on' : 'off'}
+              onChange={(v) => set({ enabled: v === 'on' })} />
+          </div>
+        )}
+        <button type="button" className={`series-card-chevron${open ? ' open' : ''}`} aria-label={open ? 'Collapse' : 'Expand'} onClick={onToggle}>
+          <svg viewBox="0 0 24 14" aria-hidden="true"><path d="M2 2l10 10 10-10" /></svg>
+        </button>
+      </div>
+      {row.next_season != null && (
+        <p className="muted series-card-note">
+          Turns {row.next_season ? 'on' : 'off'} next season (it's {row.enabled ? 'on' : 'off'} for the rest of this one).
+        </p>
+      )}
+      {open && (
+        <div className="series-card-body">
+          <div className="series-card-col">
+            {rules}
+            {points}
+            {!isCup && identity}
+          </div>
+          <div className="series-card-col">
+            {championship}
+            {schedule}
+            {isCup && identity}
+            {driversSection}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StageLength({ value, onCommit, label }) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => { setDraft(String(value)); }, [value]);
+  const commit = () => {
+    const n = parseInt(draft, 10);
+    if (Number.isNaN(n) || n === value) { setDraft(String(value)); return; }
+    onCommit(n);
+  };
+  return (
+    <span className="pct-input">
+      <input type="number" min={5} max={80} value={draft} aria-label={label} onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+      <span>%</span>
+    </span>
+  );
+}
+
+function SeriesTab() {
+  const { data: loaded, error, loading, refetch } = useApiData(() => api.seriesSettings(), []);
+  const [data, setData] = useState(null);
+  const [open, setOpen] = useState({});
+  const [errors, setErrors] = useState({});
+  const [popup, setPopup] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [popupError, setPopupError] = useState(null);
+  const current = data || loaded;
+
+  if (loading && !current) return <Loading />;
+  if (error && !current) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!current) return null;
+
+  const update = async (key, patch) => {
+    setErrors((e) => ({ ...e, [key]: null }));
+    try {
+      const res = await api.updateSeriesSettings(key, patch);
+      setData(res);
+      if ('name' in patch || 'enabled' in patch || 'category' in patch || 'countries' in patch) await refreshSeriesInfo();
+      return true;
+    } catch (e) {
+      setErrors((x) => ({ ...x, [key]: e }));
+      // Put the controls back to what was saved.
+      try { setData(await api.seriesSettings()); } catch { /* keep what's shown */ }
+      return false;
+    }
+  };
+  const savePopup = async (patch) => {
+    setBusy(true); setPopupError(null);
+    try {
+      const res = await api.updateSeriesSettings(popup.row.key, patch);
+      setData(res);
+      if ('countries' in patch) await refreshSeriesInfo();
+      setPopup(null);
+    } catch (e) { setPopupError(e); }
+    finally { setBusy(false); }
+  };
+  const closePopup = async () => {
+    const wasTrack = popup?.kind === 'track';
+    setPopup(null); setPopupError(null);
+    if (wasTrack) { try { setData(await api.seriesSettings()); } catch { /* ignore */ } }
+  };
+
+  const renderPopup = () => {
+    if (!popup) return null;
+    const row = current.series.find((r) => r.key === popup.row.key) || popup.row;
+    const st = row.settings;
+    if (popup.kind === 'points') {
+      const stage = popup.field === 'stage_points';
+      return (
+        <Modal title={`${row.name} — ${stage ? 'Stage Points' : 'Points System'}`} onClose={closePopup}>
+          <p className="muted" style={{ marginTop: 0 }}>
+            {stage ? 'Bonus points for the top finishers of each stage.' : 'Points for each finishing position (positions past the end score 0).'}
+          </p>
+          <NumberListEditor values={st[popup.field]} resizable busy={busy}
+            defaults={stage ? current.default_stage_points : current.default_points}
+            onSave={(list) => savePopup({ [popup.field]: list })} onCancel={closePopup} />
+          <ErrorBox error={popupError} />
+        </Modal>
+      );
+    }
+    if (popup.kind === 'chase_start') {
+      return (
+        <Modal title={`${row.name} — Chase Starting Points`} onClose={closePopup}>
+          <p className="muted" style={{ marginTop: 0 }}>The points each Chase seed is reset to when the regular season ends.</p>
+          <NumberListEditor values={st.chase_start_points} max={99999} busy={busy} labels={(i) => `Seed ${i + 1}`}
+            onSave={(list) => savePopup({ chase_start_points: list })} onCancel={closePopup} />
+          <ErrorBox error={popupError} />
+        </Modal>
+      );
+    }
+    if (popup.kind === 'playoff_start') {
+      const shape = playoffShape(st.playoff_qualifiers, st.playoff_races, st.round_length, st.eliminations);
+      const label = (i) => (i >= shape.rounds ? 'Championship round' : `Round of ${st.playoff_qualifiers - i * st.eliminations}`);
+      return (
+        <Modal title={`${row.name} — Playoff Starting Points`} onClose={closePopup}>
+          <p className="muted" style={{ marginTop: 0 }}>
+            What the drivers left are reset to at the start of each round (plus their playoff points, if on -- except
+            in the championship round).
+          </p>
+          <NumberListEditor values={st.playoff_start_points} max={99999} busy={busy} labels={label}
+            onSave={(list) => savePopup({ playoff_start_points: list })} onCancel={closePopup} />
+          <ErrorBox error={popupError} />
+        </Modal>
+      );
+    }
+    if (popup.kind === 'nationalities') {
+      return (
+        <Modal title={`${row.name} — Common Nationalities`} onClose={closePopup}>
+          <NationalitiesEditor row={row} countries={current.countries} defaultShare={current.default_foreign_share}
+            busy={busy} onSave={savePopup} onCancel={closePopup} />
+          <ErrorBox error={popupError} />
+        </Modal>
+      );
+    }
+    if (popup.kind === 'nations') {
+      return (
+        <Modal title={`${row.name} — Nation(s) Represented`} onClose={closePopup}>
+          <NationsEditor row={row} countries={current.countries} busy={busy} onSave={savePopup} onCancel={closePopup} />
+          <ErrorBox error={popupError} />
+        </Modal>
+      );
+    }
+    if (popup.kind === 'track') {
+      const kind = row.schedule_editor;
+      return (
+        <Modal title={`${row.name} — Track Pool`} onClose={closePopup} wide>
+          {kind === 'weekly' && (
+            <p className="muted" style={{ marginTop: 0 }}>
+              The {row.name} races on Cup weekends: tick its column for each weekend it races (the race's name and laps
+              are set per track in the Editor).
+            </p>
+          )}
+          {(kind === 'cup' || kind === 'weekly') && <ScheduleEditor />}
+          {kind === 'own_car' && <OwnCarScheduleEditor seriesKey={row.key} onClose={closePopup} />}
+          {kind === 'extra' && <ExtraSeriesEditor seriesKey={row.key} onClose={closePopup} />}
+        </Modal>
+      );
+    }
+    return null;
+  };
+
   return (
     <div className="box">
       <div className="box-title">SERIES</div>
       <p className="muted" style={{ marginTop: 0 }}>
-        Rename any series, and turn the others on or off. A series that's off doesn't sign drivers or
-        run races (its past seasons stay in NASCAR History and on drivers' pages).
-        {info.applies_now ? ' Changes made now apply to this season.' : ' Turning one on or off now takes effect next season.'}
+        Every series' rules, points, championship and drivers. Changes save as you make them.
+        {current.applies_now ? '' : ' Turning a series on or off now takes effect next season.'}
       </p>
-      {groups.map(([title, rows]) => rows.length > 0 && (
-        <div key={title}>
-          <div className="section-heading">{title}</div>
-          {rows.map((row) => (
-            <div key={row.key}>
-              <SeriesRow row={row} appliesNow={info.applies_now} onSaved={() => {}} />
-              {(row.category === 'international' || row.custom) && (
-                <div className="cta-row" style={{ marginTop: '-0.25rem', marginBottom: '0.75rem' }}>
-                  <button className="cta secondary" onClick={() => setEditing(editing === row.key ? null : row.key)}>
-                    {editing === row.key ? 'CLOSE' : 'SCHEDULE & TRACKS'}
-                  </button>
-                </div>
-              )}
-              {editing === row.key && <ExtraSeriesEditor seriesKey={row.key} onClose={() => setEditing(null)} />}
-            </div>
-          ))}
+      {current.series.map((row) => (
+        <div key={row.key}>
+          <SeriesSettingsCard row={row} data={current} open={!!open[row.key]}
+            onToggle={() => setOpen((o) => ({ ...o, [row.key]: !o[row.key] }))}
+            onUpdate={update} onPopup={(p) => { setPopupError(null); setPopup(p); }} />
+          {errors[row.key] && <ErrorBox error={errors[row.key]} />}
         </div>
       ))}
-      <CreateSeriesForm countries={info.countries || []} onCreated={(key) => setEditing(key)} />
+      <CreateSeriesForm countries={current.countries || []} onCreated={async (key) => {
+        try { setData(await api.seriesSettings()); } catch { /* ignore */ }
+        setOpen((o) => ({ ...o, [key]: true }));
+      }} />
+      {renderPopup()}
     </div>
   );
 }
@@ -832,8 +1034,13 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
   );
 }
 
+const COMMISSIONER_TABS = ['Series', 'League'];
+let lastCommissionerTab = 'Series';
+
 export default function CommissionerPage() {
   const { data: status, error, loading, refetch } = useApiData(() => api.commissionerStatus(), []);
+  const [tab, setTabState] = useState(lastCommissionerTab);
+  const setTab = (t) => { lastCommissionerTab = t; setTabState(t); };
 
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
@@ -843,11 +1050,20 @@ export default function CommissionerPage() {
     <div>
       <div className="box">
         <div className="box-title">COMMISSIONER MODE</div>
+        <div className="nav-row" style={{ gap: '0.5rem' }}>
+          {COMMISSIONER_TABS.map((t) => (
+            <button key={t} className={`nav-btn${tab === t ? ' active' : ''}`} onClick={() => setTab(t)}>{t.toUpperCase()}</button>
+          ))}
+        </div>
       </div>
-      <SeriesPanel />
-      <FormatPanel status={status} onRefresh={refetch} />
-      <RulesPanel status={status} onRefresh={refetch} />
-      <AuditLogPanel />
+      {tab === 'Series' && <SeriesTab />}
+      {tab === 'League' && (
+        <>
+          <SillySeasonPanel status={status} onRefresh={refetch} />
+          <RulesPanel status={status} onRefresh={refetch} />
+          <AuditLogPanel />
+        </>
+      )}
     </div>
   );
 }

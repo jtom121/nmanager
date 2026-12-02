@@ -1167,12 +1167,21 @@ def _mark_lower_series_chase_eliminated(series, rows):
         row["chase_eliminated"] = False
     if not engine.is_lower_series_chase_active(series):
         return
+    info = engine.get_lower_series_chase_info(series) or {}
+    if info.get("format") == "playoffs":
+        # Playoffs: out once cut at the end of a round.
+        out = set(info.get("eliminated") or [])
+        for row in rows:
+            row["chase_eliminated"] = row["driver"] in out
+            row["playoff_points"] = (engine.lower_series_standings_dict(series).get(engine.current_year) or {}).get(
+                row["driver"], {}).get("playoff_points", 0)
+        return
     chase_rows = [r for r in rows if r.get("chase_seed") and r.get("full_time")]
     if len(chase_rows) < 2:
         return
     history = engine.lower_series_results_history_list(series)
     races_left = sum(
-        1 for i in engine.get_lower_series_race_indices(series)
+        1 for i in engine.lower_series_season_slots(series)
         if i >= len(history) or not history[i]
     )
     leader_points = max(r["points"] for r in chase_rows)
@@ -1188,12 +1197,13 @@ def api_lower_series_standings(series):
     _mark_lower_series_chase_eliminated(series, rows)
     return {
         "rows": rows,
-        "chase_enabled": bool(engine.chase_enabled) and engine.get_lower_series_chase_start_index(series) is not None,
+        "chase_enabled": engine.series_postseason(series)[0] != "full_season" and engine.get_lower_series_chase_start_index(series) is not None,
+        "championship_format": engine.series_postseason(series)[0],
         "chase_active": engine.is_lower_series_chase_active(series),
         "chase_field_size": field_size,
         "chase_races": chase_races,
         "regular_season_races_left": engine.get_lower_series_regular_season_races_left(series),
-        "stages_enabled": engine.stages_enabled,
+        "stages_enabled": engine.series_has_stages(series),
         "race_grid": _lower_race_grid(series),
     }
 
@@ -1339,7 +1349,7 @@ def lower_series_saved_race(series, year, race_index):
     else:
         history = ((engine.lower_series_race_archive or {}).get(year) or {}).get(series) or []
     if 0 <= race_index < len(history):
-        return history[race_index]
+        return engine.unpack_race_events(history[race_index])
     return None
 
 
@@ -2046,7 +2056,27 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
         if not chase:
             continue
         is_final = idx == total_races - 1
-        if chase_started and chase["format"] == "playoffs":
+        if chase_started and chase["format"] == "playoffs" and chase.get("rounds") is not None:
+            # The season's own Playoffs shape (Commissioner -> Series): cut
+            # at the end of each round, reset to its points; a one-race
+            # final goes to the best finisher of the cars left.
+            length, cut, rounds = chase["round_length"], chase["eliminations"], chase["rounds"]
+            bases = chase.get("round_bases") or [2000 + 1000 * i for i in range(rounds + 1)]
+            if playoff_round <= rounds and idx - reg_races == playoff_round * length - 1:
+                target = max(2, field_size - playoff_round * cut)
+                ranked = sorted(alive, key=sort_key)
+                eliminated.update(ranked[target:])
+                alive = ranked[:target]
+                playoff_round += 1
+                for number in alive:
+                    cars[number]["points"] = bases[min(playoff_round - 1, len(bases) - 1)]
+            if is_final and playoff_round > rounds and chase.get("final_races", 1) == 1:
+                finish = [str(r.get("number")) for r in race.get("results", []) if str(r.get("number")) in alive]
+                if finish:
+                    champ = finish[0]
+                    highest_other = max((c["points"] for n, c in cars.items() if n != champ), default=0)
+                    cars[champ]["points"] = max(cars[champ]["points"], highest_other + 1)
+        elif chase_started and chase["format"] == "playoffs":
             # Round cutoffs and reseeds, then the Championship 4 finale.
             r1, r2, r3, _final = _owner_playoff_boundaries(chase["chase_races"])
             boundary = {1: r1, 2: r2, 3: r3}.get(playoff_round)
@@ -2079,8 +2109,12 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
                 regular_season[number] = {"position": position, "points": cars[number]["points"]}
             eligible = [n for n in ranked if cars[n]["full_time"]]
             chase_field = eligible[:field_size]
-            for seed_points, number in zip(engine.build_seed_points_table(len(chase_field)), chase_field):
-                cars[number]["points"] = seed_points
+            if chase.get("format") == "playoffs" and chase.get("round_bases"):
+                for number in chase_field:
+                    cars[number]["points"] = chase["round_bases"][0]
+            else:
+                for seed_points, number in zip(engine.build_seed_points_table(len(chase_field)), chase_field):
+                    cars[number]["points"] = seed_points
             alive = list(chase_field)
             playoff_round = 1
             chase_started = True
@@ -2585,7 +2619,7 @@ def api_season_standings_tabs(year: int):
             "chase_field_size": len(info["field"]) if info else field_size,
             "chase_races": chase_races,
             "regular_season_races_left": 0,
-            "stages_enabled": stages_enabled,
+            "stages_enabled": engine.series_has_stages(series_key),
             "race_grid": _lower_race_grid(series_key, year),
         }
 
@@ -8246,6 +8280,351 @@ def api_commissioner_audit_log(limit: int = 200):
     return list(reversed(engine.commissioner_audit_log))[:limit]
 
 
+# --- Commissioner -> Series: every series' settings ---------------------------
+
+SERIES_SETTING_LABELS = {
+    "stages": "stages", "stage_cautions": "stage cautions", "stage_lengths": "stage lengths",
+    "min_age": "min age", "max_age": "max age", "max_field_size": "max field size",
+    "points": "points system", "stage_points": "stage points", "fastest_lap_bonus": "fastest lap bonus",
+    "lap_leader_bonus": "lap leader bonus", "most_laps_led_bonus": "most laps led bonus",
+    "pole_bonus": "pole award bonus", "trophy": "championship trophy", "format": "championship format",
+    "chase_qualifiers": "Chase qualifiers", "chase_races": "Chase races", "wild_cards": "wild cards",
+    "double_points_finale": "double points finale", "chase_start_points": "Chase starting points",
+    "playoff_qualifiers": "playoff qualifiers", "playoff_races": "playoff races", "round_length": "round length",
+    "eliminations": "eliminations per round", "win_and_in": "win-and-in", "playoff_start_points": "playoff starting points",
+    "playoff_points": "playoff points", "po_per_win": "playoff points per win", "po_per_stage": "playoff points per stage",
+    "genders": "driver genders", "nationalities": "nationalities", "foreign_share": "foreign driver share",
+}
+# Changing these mid-Chase/Playoffs would leave its field in a state that
+# doesn't match the format.
+CHAMPIONSHIP_SETTINGS = {"format", "chase_qualifiers", "chase_races", "wild_cards", "chase_start_points",
+                         "playoff_qualifiers", "playoff_races", "round_length", "eliminations", "win_and_in",
+                         "playoff_start_points", "playoff_points", "po_per_win", "po_per_stage"}
+
+
+def _series_postseason_running(key):
+    return engine.chase_active if key == "cup" else engine.is_lower_series_chase_active(key)
+
+
+def _series_settings_row(key):
+    extra = engine.extra_series_defs.get(key) or {}
+    settings = {name: engine.get_series_setting(key, name) for name in SERIES_SETTING_LABELS}
+    settings["points"] = list(engine.series_points_table(key))
+    settings["stage_points"] = list(engine.series_stage_points_table(key))
+    custom_points = (list(engine.POINTS_SYSTEM) != list(engine.DEFAULT_POINTS_SYSTEM)) if key == "cup" \
+        else bool(engine.get_series_setting(key, "points"))
+    custom_stage = (list(engine.STAGE_POINTS_SYSTEM) != list(engine.DEFAULT_STAGE_POINTS_SYSTEM)) if key == "cup" \
+        else bool(engine.get_series_setting(key, "stage_points"))
+    chase_q = int(engine.get_series_setting(key, "chase_qualifiers"))
+    if key == "cup":
+        chase_start = list(engine.build_seed_points_table(chase_q))
+        custom_chase_start = chase_start != engine.default_seed_points_table(chase_q)
+    else:
+        own = engine.get_series_setting(key, "chase_start_points")
+        base = engine.build_seed_points_table(chase_q)
+        chase_start = ([int(v) for v in own] + base[len(own):])[:chase_q] if isinstance(own, list) and own else base
+        custom_chase_start = bool(own)
+    shape = engine.playoff_structure(key)
+    settings.update({
+        "chase_start_points": chase_start,
+        "playoff_start_points": engine.playoff_round_bases(key),
+        "nationalities": engine.get_series_setting(key, "nationalities") or [],
+    })
+    out = {
+        "key": key,
+        "name": engine.get_series_name(key),
+        "category": "cup" if key == "cup" else extra.get("category", "developmental"),
+        "builtin": key == "cup" or not extra or bool(extra.get("builtin")),
+        "custom": bool(extra) and not extra.get("builtin"),
+        "enabled": engine.is_series_enabled(key),
+        "next_season": (engine.series_enabled_next or {}).get(key),
+        "can_disable": key != "cup",
+        "can_delete": bool(extra) and not extra.get("builtin") and not engine.extra_series_has_raced(key),
+        "countries": engine.extra_series_countries(key) if extra.get("category") == "international" else [],
+        "season_races": engine.series_season_race_count(key),
+        "postseason_running": _series_postseason_running(key),
+        "trophy_default": engine.series_trophy_name(key) if not settings.get("trophy") else None,
+        "custom_points": custom_points,
+        "custom_stage_points": custom_stage,
+        "custom_chase_start_points": custom_chase_start,
+        "custom_playoff_start_points": bool(engine.get_series_setting(key, "playoff_start_points")),
+        "playoff_shape": shape,
+        "default_min_age_note": DEFAULT_AGE_NOTES.get(key, "18"),
+        "schedule_editor": ("cup" if key == "cup" else "weekly" if key in engine.LOWER_SERIES_KEYS
+                            else "own_car" if key in ("ev", "junior") else "extra"),
+        "settings": settings,
+    }
+    if key == "cup":
+        out.update({"charter_system_enabled": engine.charter_system_enabled,
+                    "max_team_cars": engine.MAX_TEAM_CARS, "max_team_charters": engine.DEFAULT_CHARTER_LIMIT,
+                    "max_team_cars_range": list(engine.MAX_TEAM_CARS_RANGE)})
+    return out
+
+
+# What a min age of 0 means for each series (its usual rules).
+DEFAULT_AGE_NOTES = {
+    "cup": "18 (younger drivers need to be elite)",
+    "national": "18",
+    "truck": "16, or 18 on intermediates and superspeedways",
+    "arca": "by track: 15 on short tracks and road courses, 17 on 1-mile tracks, 18 on bigger ones",
+    "ev": "18",
+    "junior": "15 to 17",
+}
+
+
+def api_series_settings():
+    return {
+        "series": [_series_settings_row(k) for k in engine.SERIES_KEYS],
+        "applies_now": engine.series_toggle_applies_now(),
+        "countries": ["Europe"] + sorted(engine.FOREIGN_COUNTRIES),
+        "default_points": list(engine.DEFAULT_POINTS_SYSTEM),
+        "default_stage_points": list(engine.DEFAULT_STAGE_POINTS_SYSTEM),
+        "default_foreign_share": engine.foreign_prospect_percent(),
+        "silly_season_enabled": engine.silly_season_enabled,
+    }
+
+
+def _int_in(value, low, high, label):
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be a whole number.")
+    if not (low <= value <= high):
+        raise ValueError(f"{label} must be between {low} and {high}.")
+    return value
+
+
+def _int_list(values, label, low=0, high=99999, min_len=1, max_len=60):
+    if not isinstance(values, list) or not (min_len <= len(values) <= max_len):
+        raise ValueError(f"{label}: enter {min_len} to {max_len} values.")
+    return [_int_in(v, low, high, label) for v in values]
+
+
+def api_update_series_settings(key, data):
+    """Change any of a series' settings (Commissioner -> Series). data maps
+    setting -> value; "points"/"stage_points"/start points take a list, or
+    None for the default. Championship settings are locked while that
+    series' Chase/Playoffs is running."""
+    if key not in engine.SERIES_KEYS:
+        return None, "Unknown series."
+    data = dict(data or {})
+    label = engine.get_series_name(key)
+    changed = []
+    try:
+        running = _series_postseason_running(key)
+        if running and CHAMPIONSHIP_SETTINGS & set(data):
+            raise ValueError(f"The {label} championship settings can't change while its "
+                             f"{'Playoffs' if engine.series_postseason(key)[0] == 'playoffs' else 'Chase'} is underway.")
+        set_ = engine.set_series_setting
+        if "name" in data:
+            _r, err = api_update_series(key, name=data.pop("name"))
+            if err:
+                raise ValueError(err)
+        if "enabled" in data:
+            _r, err = api_update_series(key, enabled=bool(data.pop("enabled")))
+            if err:
+                raise ValueError(err)
+        if key == "cup":
+            cup_format = {k: data.pop(k) for k in ("charter_system_enabled", "max_team_cars", "max_team_charters") if k in data}
+            if cup_format:
+                _r, err = api_commissioner_update_format(**cup_format)
+                if err:
+                    raise ValueError(err)
+        if "category" in data:
+            category = data.pop("category")
+            extra = engine.extra_series_defs.get(key)
+            if not extra or extra.get("builtin"):
+                raise ValueError("Only a series you made can change type.")
+            if category not in engine.EXTRA_SERIES_CATEGORIES:
+                raise ValueError("Pick Developmental or International.")
+            if category != extra.get("category"):
+                extra["category"] = category
+                if category == "international" and not extra.get("countries"):
+                    extra["countries"], extra["country"] = ["Europe"], "Europe"
+                engine.refresh_series_keys()
+                engine.apply_extra_series_definition_change(key)
+                changed.append(f"type set to {'International' if category == 'international' else 'Developmental'}")
+        if "countries" in data:
+            extra = engine.extra_series_defs.get(key) or {}
+            if extra.get("category") != "international":
+                raise ValueError("Only an International Series has nations represented.")
+            countries = list(dict.fromkeys(data.pop("countries") or []))
+            if not countries or any(c not in (["Europe"] + engine.FOREIGN_COUNTRIES) for c in countries):
+                raise ValueError("Pick at least one country.")
+            extra["countries"], extra["country"] = countries, countries[0]
+            changed.append("nations represented")
+        for name in ("stages", "stage_cautions", "double_points_finale", "playoff_points"):
+            if name in data:
+                value = bool(data.pop(name))
+                if value != bool(engine.get_series_setting(key, name)):
+                    set_(key, name, value)
+                    changed.append(f"{SERIES_SETTING_LABELS[name]} {'on' if value else 'off'}")
+        if "stage_lengths" in data:
+            lengths = data.pop("stage_lengths")
+            if not isinstance(lengths, list) or len(lengths) != 2:
+                raise ValueError("Enter both stage lengths.")
+            first = _int_in(lengths[0], 5, 80, "Stage 1's length")
+            second = _int_in(lengths[1], 5, 80, "Stage 2's length")
+            if first + second > 90:
+                raise ValueError("Stages 1 and 2 can be at most 90% of the race (the final stage is the rest).")
+            set_(key, "stage_lengths", [first, second])
+            changed.append(f"stage lengths {first}%/{second}%")
+        for name, low, high in (("min_age", 0, 99), ("max_age", 0, 99), ("fastest_lap_bonus", 0, 50),
+                                ("lap_leader_bonus", 0, 50), ("most_laps_led_bonus", 0, 50), ("pole_bonus", 0, 50),
+                                ("wild_cards", 0, 40), ("po_per_win", 0, 50), ("po_per_stage", 0, 50)):
+            if name in data:
+                value = _int_in(data.pop(name), low, high, SERIES_SETTING_LABELS[name].capitalize())
+                if value != engine.get_series_setting(key, name):
+                    set_(key, name, value)
+                    changed.append(f"{SERIES_SETTING_LABELS[name]} {value}")
+        min_age, max_age = engine.get_series_setting(key, "min_age"), engine.get_series_setting(key, "max_age")
+        if min_age and max_age and max_age < min_age:
+            raise ValueError("The max age can't be below the min age.")
+        if "max_field_size" in data:
+            low, high = (20, 43) if key == "cup" else (4, 50)
+            value = _int_in(data.pop("max_field_size"), low, high, "Max field size")
+            if value != engine.get_series_setting(key, "max_field_size"):
+                set_(key, "max_field_size", value)
+                changed.append(f"max field size {value}")
+        for name, default in (("points", engine.DEFAULT_POINTS_SYSTEM), ("stage_points", engine.DEFAULT_STAGE_POINTS_SYSTEM)):
+            if name in data:
+                value = data.pop(name)
+                if value is None:
+                    value = list(default) if key == "cup" else None
+                else:
+                    value = _int_list(value, SERIES_SETTING_LABELS[name].capitalize(), 0, 500, 1, 60)
+                set_(key, name, value)
+                changed.append(f"{SERIES_SETTING_LABELS[name]} {'reset to default' if value is None or value == list(default) else 'customized'}")
+        if "trophy" in data:
+            value = " ".join(str(data.pop("trophy") or "").split())[:60]
+            set_(key, "trophy", value)
+            changed.append(f"trophy: {engine.series_trophy_name(key)}")
+        if "genders" in data:
+            value = data.pop("genders")
+            if value not in engine.GENDER_OPTIONS:
+                raise ValueError("Pick Male, Female or All.")
+            set_(key, "genders", value)
+            changed.append(f"driver genders: {value}")
+        if "nationalities" in data or "foreign_share" in data:
+            countries = data.pop("nationalities", engine.get_series_setting(key, "nationalities"))
+            share = data.pop("foreign_share", engine.get_series_setting(key, "foreign_share"))
+            if countries:
+                countries = list(dict.fromkeys(countries))
+                if any(c not in engine.FOREIGN_COUNTRIES for c in countries):
+                    raise ValueError("Unknown country.")
+            if share is not None:
+                try:
+                    share = float(share)
+                except (TypeError, ValueError):
+                    raise ValueError("The foreign driver share must be a number.")
+                if not (0 <= share <= 100):
+                    raise ValueError("The foreign driver share must be between 0 and 100%.")
+            set_(key, "nationalities", countries or None)
+            set_(key, "foreign_share", share)
+            changed.append("nationalities")
+        # Championship.
+        if "format" in data:
+            fmt = data.pop("format")
+            if fmt not in engine.CHAMPIONSHIP_FORMATS:
+                raise ValueError("Unknown championship format.")
+            if fmt != engine.series_postseason(key)[0]:
+                set_(key, "format", fmt)
+                changed.append(f"championship format {({'chase': 'Chase', 'playoffs': 'Playoffs', 'full_season': 'Full-Season'})[fmt]}")
+        if "win_and_in" in data:
+            value = data.pop("win_and_in")
+            if value not in engine.WIN_AND_IN_MODES:
+                raise ValueError("Unknown win-and-in setting.")
+            set_(key, "win_and_in", value)
+            changed.append(f"win-and-in: {value}")
+        size_fields = [n for n in ("chase_qualifiers", "chase_races", "playoff_qualifiers", "playoff_races",
+                                   "round_length", "eliminations") if n in data]
+        if size_fields:
+            races_total = max(2, engine.series_season_race_count(key))
+            new = {n: engine.get_series_setting(key, n) for n in ("chase_qualifiers", "chase_races", "playoff_qualifiers",
+                                                                 "playoff_races", "round_length", "eliminations")}
+            for n in size_fields:
+                new[n] = _int_in(data.pop(n), 1, 60, SERIES_SETTING_LABELS[n].capitalize())
+            for prefix in ("chase", "playoff"):
+                if new[f"{prefix}_qualifiers"] < 2:
+                    raise ValueError("At least 2 drivers have to qualify.")
+                if new[f"{prefix}_races"] >= races_total:
+                    raise ValueError(f"The {label} runs {races_total} races: the "
+                                     f"{'Chase' if prefix == 'chase' else 'Playoffs'} can be at most {races_total - 1} of them.")
+            rounds = (new["playoff_races"] - 1) // max(1, new["round_length"])
+            if new["playoff_qualifiers"] - rounds * new["eliminations"] < 2:
+                raise ValueError(f"That cuts too many drivers: {rounds} round{'s' if rounds != 1 else ''} of "
+                                 f"{new['eliminations']} from {new['playoff_qualifiers']} leaves fewer than 2 for the final round.")
+            fmt_now = engine.series_postseason(key)[0]
+            active_races = new["chase_races"] if fmt_now == "chase" else new["playoff_races"] if fmt_now == "playoffs" else 0
+            if active_races and key == "cup" and engine.current_race > len(engine.schedule) - active_races:
+                raise ValueError("This season's regular season is already past that point -- change it after the season.")
+            if active_races and key != "cup":
+                slots = engine.lower_series_season_slots(key)
+                start = slots[-active_races] if len(slots) > active_races else None
+                if start is not None and engine._lower_series_slot_run(key, start):
+                    raise ValueError("This season's regular season is already past that point -- change it after the season.")
+            for n in size_fields:
+                if new[n] != engine.get_series_setting(key, n):
+                    set_(key, n, new[n])
+                    changed.append(f"{SERIES_SETTING_LABELS[n]} {new[n]}")
+        if "chase_start_points" in data:
+            value = data.pop("chase_start_points")
+            n = int(engine.get_series_setting(key, "chase_qualifiers"))
+            if value is None:
+                value = engine.default_seed_points_table(n) if key == "cup" else None
+            else:
+                value = _int_list(value, "Chase starting points", 0, 99999, n, n)
+            set_(key, "chase_start_points", value)
+            changed.append("Chase starting points " + ("reset" if value is None else "updated"))
+        if "playoff_start_points" in data:
+            value = data.pop("playoff_start_points")
+            if value is not None:
+                count = engine.playoff_structure(key)["rounds"] + 1
+                value = _int_list(value, "Playoff starting points", 0, 99999, count, count)
+            set_(key, "playoff_start_points", value)
+            changed.append("playoff starting points " + ("reset" if value is None else "updated"))
+        if data:
+            raise ValueError(f"Unknown setting: {', '.join(sorted(data))}.")
+    except ValueError as exc:
+        return None, str(exc)
+    if changed:
+        engine.log_commissioner_action("series", f"{engine.get_series_name(key)}: " + "; ".join(changed), series=key)
+    return api_series_settings(), None
+
+
+def api_own_car_schedule(key, weeks=None):
+    """EV / Junior Series weekends (Commissioner -> Series -> Track Pool):
+    every Cup weekend it can race (a road/street course or an oval with an
+    infield road course; a short track), and whether it does. weeks: the
+    1-based weeks it should race (only weeks still to come change)."""
+    if key not in ("ev", "junior"):
+        return None, "Unknown series."
+    if weeks is not None:
+        wanted = {int(w) - 1 for w in weeks}
+        for i, race in enumerate(engine.schedule):
+            if i < engine.current_race:
+                continue
+            off = [s for s in (race.get("series_off") or []) if s != key]
+            if i not in wanted:
+                off.append(key)
+            if off:
+                race["series_off"] = off
+            else:
+                race.pop("series_off", None)
+        engine.log_commissioner_action("series", f"{engine.get_series_name(key)}: schedule changed", series=key)
+    rows = []
+    for i, race in enumerate(engine.schedule):
+        possible = (engine.ev_series_track(race) if key == "ev" else engine.junior_series_track(race)) is not None
+        if not possible:
+            continue
+        own = engine.own_car_series_track(key, race)
+        rows.append({"week": i + 1, "track": race.get("name"), "cup_race": engine.get_race_display_name(race),
+                     "race_name": ((own or engine.ev_series_track(race) if key == "ev" else own or engine.junior_series_track(race))
+                                   or {}).get(key, {}).get("race_name"),
+                     "races": own is not None, "locked": i < engine.current_race})
+    return {"key": key, "name": engine.get_series_name(key), "weeks": rows}, None
+
+
 # ---------------------------------------------------------------------------
 # Editor
 # ---------------------------------------------------------------------------
@@ -10254,7 +10633,7 @@ def api_track_history_detail(track_name: str):
 
 CLASSICS_SECTION_SIZE = 8      # races shown per section
 CLASSICS_POOL_SIZE = 30        # the best races a ranked section picks from
-CLASSICS_PREVIOUSLY_AT = 12    # most recent races at the upcoming track
+CLASSICS_PREVIOUSLY_AT = 16    # most recent races at the upcoming track (any series)
 _LEAD_CHANGE_EVENT_RE = re.compile(r"(passes .+ for the lead|takes the lead|to take the lead|inherits the lead)", re.I)
 
 
@@ -10284,18 +10663,46 @@ def _classic_cup_races():
 
 
 def _classic_lower_races():
-    """Every kept National/Truck/ARCA/EV/Junior race with Race Events:
-    (series, year, race_index, result). Finished seasons come from the race
-    archive, this season from its results."""
+    """Every kept race of the other series with Race Events: (series, year,
+    race_index, result). Finished seasons come from the race archive (an
+    International/W/Senior/IROC/player-made race's events are kept packed
+    there -- race_events_z; the Classics read only its summary fields), this
+    season from its results."""
     out = []
     seasons = dict(engine.lower_series_race_archive or {})
     seasons[engine.current_year] = {key: engine.lower_series_results_history_list(key) for key in engine.ALL_LOWER_SERIES_KEYS}
     for year in sorted(seasons):
         for series in engine.ALL_LOWER_SERIES_KEYS:
             for idx, result in enumerate((seasons[year] or {}).get(series) or []):
-                if result and result.get("race_events"):
+                if result and (result.get("race_events") or result.get("race_events_z")):
                     out.append((series, year, idx, result))
     return out
+
+
+def _lower_week(result, idx):
+    """The Cup week another series' race ran (its slot for old results)."""
+    week = result.get("week")
+    return week if isinstance(week, int) else idx
+
+
+def _lower_cautions(result):
+    if result.get("caution_count") is not None:
+        return result["caution_count"]
+    return engine.count_caution_events(result.get("race_events"))
+
+
+def _lower_overtime(result):
+    return ((result.get("race_laps") or 0) > (result.get("scheduled_laps") or 10 ** 6)
+            or any(ev.get("tag") == "Overtime" for ev in result.get("race_events") or []))
+
+
+def _ordinal(n):
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _classic_sort_key(item):
+    """Oldest to newest across every series: year, Cup week, series order."""
+    return (item["year"], item.get("week", item["race_index"]), _series_rank(item["series"]))
 
 
 def _classic_item(series, year, race_index, race_name, detail=None, winner=None):
@@ -10305,12 +10712,13 @@ def _classic_item(series, year, race_index, race_name, detail=None, winner=None)
 
 
 def _cup_item(year, idx, race, detail=None):
-    return _classic_item("cup", year, idx, race.get("race_name") or race.get("track"), detail, race.get("winner"))
+    return dict(_classic_item("cup", year, idx, race.get("race_name") or race.get("track"), detail, race.get("winner")), week=idx)
 
 
 def _lower_item(series, year, idx, result, detail=None):
     top = (result.get("results") or [{}])[0]
-    return _classic_item(series, year, idx, result.get("race_name") or result.get("track"), detail, top.get("driver"))
+    return dict(_classic_item(series, year, idx, result.get("race_name") or result.get("track"), detail, top.get("driver")),
+                week=_lower_week(result, idx))
 
 
 def _lower_lead_changes(result):
@@ -10353,7 +10761,8 @@ def _classic_championships(lower_races):
             continue
         rows = engine.get_lower_series_standings_rows(series, year=year)
         if series != "arca":
-            rows = [r for r in rows if r.get("full_time")]
+            full_time = [r for r in rows if r.get("full_time")]
+            rows = full_time if len(full_time) >= 2 else rows
         if len(rows) >= 2:
             margin = (rows[0].get("points") or 0) - (rows[1].get("points") or 0)
             out.append((margin, _lower_item(series, year, idx, result,
@@ -10372,13 +10781,20 @@ def api_nascar_classics():
     cup_races = _classic_cup_races()
     lower_races = _classic_lower_races()
     by_cup = {(y, i): r for y, i, r in cup_races}
+    by_lower = {(s, y, i): res for s, y, i, res in lower_races}
+
+    def lower_winner(res):
+        return ((res.get("results") or [{}])[0]).get("driver")
 
     if 0 <= engine.current_race < len(engine.schedule):
         upcoming = engine.schedule[engine.current_race].get("name")
     else:
         upcoming = engine.schedule[0].get("name") if engine.schedule else None
-    previously = [_cup_item(y, i, r, f"Won by {r.get('winner')}") for y, i, r in reversed(cup_races)
-                  if upcoming and r.get("track") == upcoming][:CLASSICS_PREVIOUSLY_AT]
+    previously = [_cup_item(y, i, r, f"Won by {r.get('winner')}") for y, i, r in cup_races
+                  if upcoming and r.get("track") == upcoming]
+    previously += [_lower_item(s, y, i, res, f"Won by {lower_winner(res)}") for s, y, i, res in lower_races
+                   if upcoming and res.get("track") == upcoming]
+    previously = sorted(previously, key=_classic_sort_key, reverse=True)[:CLASSICS_PREVIOUSLY_AT]
 
     photo = []
     for finish in engine.photo_finish_database or []:
@@ -10386,10 +10802,17 @@ def api_nascar_classics():
             key = (int(finish.get("year")), int(finish.get("race_number")) - 1)
         except (TypeError, ValueError):
             continue
+        if finish.get("margin") is None:
+            continue
+        detail = f"{finish.get('winner')} by {finish['margin']:.3f}s"
+        if finish.get("series"):
+            res = by_lower.get((finish["series"], key[0], key[1]))
+            if res:
+                photo.append((finish["margin"], _lower_item(finish["series"], key[0], key[1], res, detail)))
+            continue
         race = by_cup.get(key)
-        if race and finish.get("margin") is not None:
-            photo.append((finish["margin"], _cup_item(key[0], key[1], race,
-                          f"{finish.get('winner')} by {finish['margin']:.3f}s")))
+        if race:
+            photo.append((finish["margin"], _cup_item(key[0], key[1], race, detail)))
     photo.sort(key=lambda x: x[0])
     closest = _pick([item for _m, item in photo[:CLASSICS_POOL_SIZE]], rng)
 
@@ -10414,6 +10837,19 @@ def api_nascar_classics():
     last_lap_pick = sorted(_pick(last_lap, rng), key=lambda item: item["year"], reverse=True)
 
     first_wins = [_cup_item(y, i, r, f"{r.get('winner')}'s first Cup win") for y, i, r in cup_races if r.get("first_time_winner")]
+    # Another series' first-time winners (from the league's own records, so
+    # not in the first season that series ran).
+    first_season, first_win = {}, {}
+    for year in sorted(engine.lower_series_win_history or {}):
+        for win in sorted(engine.lower_series_win_history[year] or [], key=lambda w: w.get("race_index", 0)):
+            series = win.get("series")
+            first_season.setdefault(series, year)
+            first_win.setdefault((series, win.get("driver")), (year, win.get("race_index")))
+    for (series, driver), (year, idx) in first_win.items():
+        res = by_lower.get((series, year, idx))
+        if res and year > first_season.get(series, year) and lower_winner(res) == driver:
+            first_wins.append(_lower_item(series, year, idx, res,
+                                          f"{driver}'s first {engine.get_series_name(series)} win"))
     first_pick = sorted(_pick(first_wins, rng), key=lambda item: item["year"], reverse=True)
 
     # Races that went past the scheduled distance (any series).
@@ -10421,15 +10857,16 @@ def api_nascar_classics():
                 for y, i, r in cup_races
                 if (r.get("race_laps") or 0) > (r.get("scheduled_laps") or 10 ** 6)
                 or any(ev.get("tag") == "Overtime" for ev in r.get("race_events") or [])]
-    overtime += [_lower_item(s, y, i, res, "Overtime finish") for s, y, i, res in lower_races
-                 if any(ev.get("tag") == "Overtime" for ev in res.get("race_events") or [])]
+    overtime += [_lower_item(s, y, i, res, f"{res.get('race_laps')} laps ({res.get('scheduled_laps')} scheduled)"
+                             if (res.get("race_laps") or 0) > (res.get("scheduled_laps") or 10 ** 6) else "Overtime finish")
+                 for s, y, i, res in lower_races if _lower_overtime(res)]
     overtime_pick = sorted(_pick(overtime, rng), key=lambda item: item["year"], reverse=True)
 
     # The wildest races: the most cautions (any series).
     def cautions(events):
         return sum(1 for ev in events or [] if ev.get("tag") == "Caution")
     wild = [(cautions(r.get("race_events")), _cup_item(y, i, r)) for y, i, r in cup_races]
-    wild += [(cautions(res.get("race_events")), _lower_item(s, y, i, res)) for s, y, i, res in lower_races]
+    wild += [(_lower_cautions(res), _lower_item(s, y, i, res)) for s, y, i, res in lower_races]
     wild = [w for w in wild if w[0] >= 3]
     wild.sort(key=lambda x: -x[0])
     for count, item in wild:
@@ -10443,7 +10880,14 @@ def api_nascar_classics():
         row = next((x for x in r.get("results") or [] if x.get("position") == 1), None)
         start = (row or {}).get("start")
         if isinstance(start, int) and start >= 20:
-            comebacks.append((start, _cup_item(y, i, r, f"{r.get('winner')} wins from {start}{'th' if 10 <= start % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(start % 10, 'th')}")))
+            comebacks.append((start / max(len(r.get("results") or []), 38), _cup_item(y, i, r, f"{r.get('winner')} wins from {_ordinal(start)}")))
+    # (another series: from the back half of its field)
+    for s, y, i, res in lower_races:
+        row = next((x for x in res.get("full_results") or res.get("results") or [] if x.get("position") == 1), None)
+        start = (row or {}).get("start")
+        field = res.get("field_size") or len(res.get("full_results") or []) or 0
+        if isinstance(start, int) and field and start >= max(12, round(field * 0.53)):
+            comebacks.append((start / field, _lower_item(s, y, i, res, f"{row.get('driver')} wins from {_ordinal(start)}")))
     comebacks.sort(key=lambda x: -x[0])
     comeback_pick = sorted(_pick([item for _s, item in comebacks[:CLASSICS_POOL_SIZE]], rng),
                            key=lambda item: item["year"], reverse=True)
@@ -10451,6 +10895,11 @@ def api_nascar_classics():
     # The crown jewels.
     jewels = [_cup_item(y, i, r, f"Won by {r.get('winner')}") for y, i, r in cup_races
               if engine.is_crown_jewel_race(r.get("race_name"))]
+    # ...and the other series' races on a crown jewel weekend, at that track.
+    for s, y, i, res in lower_races:
+        cup = by_cup.get((y, _lower_week(res, i)))
+        if cup and engine.is_crown_jewel_race(cup.get("race_name")) and cup.get("track") == res.get("track"):
+            jewels.append(_lower_item(s, y, i, res, f"{cup.get('race_name')} weekend -- won by {lower_winner(res)}"))
     jewel_pick = sorted(_pick(jewels, rng), key=lambda item: item["year"], reverse=True)
 
     return {
@@ -10538,4 +10987,5 @@ def api_classics_races(year: int, series: str):
         season = engine.lower_series_results_history_list(series)
     else:
         season = ((engine.lower_series_race_archive or {}).get(year) or {}).get(series) or []
-    return [_lower_item(series, year, idx, res) for idx, res in enumerate(season) if res and res.get("race_events")]
+    return [_lower_item(series, year, idx, res) for idx, res in enumerate(season)
+            if res and (res.get("race_events") or res.get("race_events_z"))]

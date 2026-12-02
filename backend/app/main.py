@@ -2439,6 +2439,59 @@ def extra_series_action(action: str, req: ExtraSeriesRequest):
     return result
 
 
+@app.get("/api/commissioner/series-settings")
+def series_settings():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_series_settings()
+
+
+class SeriesSettingsRequest(BaseModel):
+    data: Optional[dict] = None
+
+
+@app.post("/api/commissioner/series-settings/{key}")
+def update_series_settings(key: str, req: SeriesSettingsRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_update_series_settings(key, req.data or {})
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = state.dump_state()
+    return result
+
+
+class OwnCarScheduleRequest(BaseModel):
+    weeks: Optional[list] = None
+
+
+@app.get("/api/commissioner/own-car-schedule/{key}")
+def own_car_schedule(key: str):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_own_car_schedule(key)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        return result
+
+
+@app.post("/api/commissioner/own-car-schedule/{key}")
+def update_own_car_schedule(key: str, req: OwnCarScheduleRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_own_car_schedule(key, req.weeks or [])
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = state.dump_state()
+    return result
+
+
 @app.get("/api/commissioner/audit-log")
 def commissioner_audit_log():
     require_active_game()

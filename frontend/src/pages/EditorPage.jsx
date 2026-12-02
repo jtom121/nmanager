@@ -772,7 +772,7 @@ function scheduleProblems(weeks, raceIndex, data) {
   return { errors, warnings };
 }
 
-function ScheduleEditor() {
+export function ScheduleEditor() {
   const { data, error, loading, refetch } = useApiData(() => api.editorSchedule(), []);
   const [weeks, setWeeks] = useState(null);
   const [busy, setBusy] = useState(false);
