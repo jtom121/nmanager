@@ -813,6 +813,20 @@ def load_state(state: dict):
     # saves, and the series lists matching this league's.
     engine.ensure_extra_series()
     engine.ensure_series_settings()
+    # A driver left in two Cup seats by the old career-ending-injury
+    # replacement keeps only his full-time one.
+    engine.repair_duplicate_seat_drivers()
+    # A Cup-list driver with no seat who isn't a free agent (an injury
+    # substitute who was never put back, a seat cleared without releasing
+    # its driver) goes back to free agency or the prospects.
+    engine.release_unseated_cup_drivers()
+    # Drivers still showing a make that has left NASCAR.
+    engine.refresh_driver_makes_after_exits()
+    # The player's team: contracts, crew chiefs and pit crews match the
+    # seats (and saves from before the people system are converted).
+    engine.sync_player_people()
+    if engine.player_team_exists():
+        engine.ensure_crew_chief_market()
     # Caches built from the previous game's history don't carry over (ids
     # of freed lists can be reused by the new state's).
     engine._CUP_WIN_NUMBERS_CACHE["key"] = None

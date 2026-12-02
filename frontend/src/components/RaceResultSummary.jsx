@@ -242,7 +242,16 @@ export function RaceEventsModal({ title, events, rows, onClose, scheduledLaps, t
 
   useEffect(() => {
     // Keep the newest event in view while it plays.
-    if (!done && lastRowRef.current) lastRowRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (done || !lastRowRef.current) return;
+    // On a short screen (phone sideways) the whole popup scrolls, so only
+    // follow the events once they're scrolled into view -- otherwise the
+    // board would be pulled off the screen.
+    const row = lastRowRef.current;
+    if (window.matchMedia && window.matchMedia('(max-height: 560px)').matches) {
+      const prev = row.previousElementSibling || row;
+      if (prev.getBoundingClientRect().top > window.innerHeight) return;
+    }
+    row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [revealed, done]);
 
   const byDriver = {};

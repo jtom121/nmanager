@@ -245,10 +245,19 @@ export const api = {
   // Player team
   teamStatus: () => get('/api/team-status'),
   teamNumberTaken: (number) => get(`/api/team-number-taken?number=${encodeURIComponent(number)}`),
-  createTeam: (teamName, carNumber, driverName, numberColors) =>
-    post('/api/team/create', { team_name: teamName, car_number: carNumber, driver_name: driverName, number_colors: numberColors }),
-  recreateTeam: (teamName, carNumber, driverName, numberColors) =>
-    post('/api/team/recreate', { team_name: teamName, car_number: carNumber, driver_name: driverName, number_colors: numberColors }),
+  createTeam: (teamName, carNumber, numberColors) =>
+    post('/api/team/create', { team_name: teamName, car_number: carNumber, number_colors: numberColors }),
+  recreateTeam: (teamName, carNumber, numberColors) =>
+    post('/api/team/recreate', { team_name: teamName, car_number: carNumber, number_colors: numberColors }),
+  driverMarket: () => get('/api/team/driver-market'),
+  negotiateDriver: (driverName, carNumber, salary, years) =>
+    post('/api/team/negotiate-driver', { driver_name: driverName, car_number: String(carNumber), salary: Math.round(salary), years }),
+  releaseDriver: (carNumber) => post('/api/team/release-driver', { car_number: String(carNumber) }),
+  offerDecision: (driverName, decision) => post('/api/team/offer-decision', { driver_name: driverName, decision }),
+  crewChiefMarket: () => get('/api/team/crew-chief-market'),
+  hireCrewChief: (ccId, carNumber) => post('/api/team/hire-crew-chief', { cc_id: ccId, car_number: String(carNumber) }),
+  fireCrewChief: (carNumber) => post('/api/team/fire-crew-chief', { car_number: String(carNumber) }),
+  upgradePitCrew: (carNumber) => post('/api/team/upgrade-pit-crew', { car_number: String(carNumber) }),
   expandTeam: () => post('/api/team/expand', {}),
   teammateCandidates: () => get('/api/team/teammate-candidates'),
   hireTeammate: (seatNumber, driverName) => post('/api/team/hire-teammate', { seat_number: String(seatNumber), driver_name: driverName }),

@@ -1386,11 +1386,19 @@ def get_offseason_seat_key(team_data, seat):
 
 
 def is_offseason_seat_locked(team_data, seat):
+    # The player's cars are his to staff (My Team).
+    if is_user_team_data(team_data):
+        return True
     return get_offseason_seat_key(team_data, seat) in offseason_locked_seats
 
 
 def is_offseason_driver_locked(driver_name):
-    return bool(driver_name) and driver_name in offseason_locked_drivers
+    if not driver_name:
+        return False
+    if driver_name in offseason_locked_drivers:
+        return True
+    # Drivers under contract with the player's team stay put.
+    return "player_team_driver_names" in globals() and driver_name in player_team_driver_names()
 
 
 def get_pending_announced_retirement_move_for_driver(driver_name):
@@ -1573,6 +1581,37 @@ def repair_seated_free_agents():
     return fixed
 
 
+def release_unseated_cup_drivers():
+    """Every Cup-list driver needs somewhere to be: a Cup seat, the free-
+    agent list, or the prospects (under 25). A free agent picked as an
+    injury substitute came off the list and never went back once the
+    injured driver returned, and some offseason paths clear a seat without
+    releasing its driver -- either way the driver could sit out whole
+    seasons, unsignable. Idempotent and cheap: run on every state load
+    (not mid-offseason), after injury recoveries, and after the offseason."""
+    if is_offseason_running:
+        return []
+    seated = set()
+    for team_data in teams:
+        if team_data.get("closed"):
+            continue
+        for seat in team_data.get("seats", []):
+            if seat.get("driver"):
+                seated.add(seat["driver"])
+    keep = set(free_agents) | seated
+    keep |= {a.get("substitute") for a in active_injury_substitutes.values() if a.get("substitute")}
+    if isinstance(team, dict) and team.get("driver"):
+        keep.add(team.get("driver"))
+    released = []
+    for driver in list(drivers):
+        name = driver.get("name")
+        if not name or name in keep or driver.get("is_player"):
+            continue
+        move_driver_to_free_agent_or_prospect(driver, "", reason="unsigned")
+        released.append(name)
+    return released
+
+
 # Ordinary year-to-year churn in who's developing whom -- on top of the
 # top-prospect-only moves in maybe_top_prospects_switch_team_associations()
 # and the forced ones when a team closes. Since a driver's lower-series
@@ -1713,6 +1752,8 @@ def mark_displaced_full_time_driver(driver_name, former_team_name=""):
 def get_all_full_time_seat_options():
     options = []
     for team_data in teams:
+        if is_user_team_data(team_data):
+            continue  # the player staffs his own cars
         for seat in team_data.get("seats", []):
             if is_full_time_seat(seat):
                 options.append((team_data, seat))
@@ -7289,6 +7330,18 @@ def lower_series_count_series(name, race_series):
     series, the EV or Junior Series, their National/Truck/ARCA series), else
     the series of the race it happened in. Either way it keeps them out of
     every series until it's over."""
+    team_data, seat = find_team_and_seat(name)
+    full_time_cup = bool(team_data and seat and not team_data.get("closed")
+                         and (is_chartered_seat(seat) or seat.get("open_full_time")))
+    if full_time_cup:
+        return None
+    # Otherwise the series they've actually raced most this season, so the
+    # countdown is in races they'd really have run (a part-time Cup driver
+    # serves it in the series he races every week, not in Cup races he
+    # wasn't entered in anyway).
+    most = _series_raced_most_this_season(name)
+    if most is not None:
+        return None if most == "cup" else most
     if name in get_cup_seat_holder_names():
         return None
     source = get_lower_series_source(name)
@@ -7304,6 +7357,26 @@ def lower_series_count_series(name, race_series):
     if home in LOWER_SERIES_KEYS and is_series_enabled(home):
         return home
     return race_series
+
+
+def _series_raced_most_this_season(name):
+    """'cup' or a series key: where the driver has the most starts this
+    season (enabled series only); None before their first start."""
+    best, best_starts = None, 0
+    cup_starts = ((season_stats.get(name) or {}).get("starts") or 0)
+    if cup_starts:
+        best, best_starts = "cup", cup_starts
+    for key in ALL_LOWER_SERIES_KEYS:
+        if key == "iroc" or not is_series_enabled(key):
+            continue
+        try:
+            row = (lower_series_standings_dict(key).get(current_year) or {}).get(name) or {}
+        except (KeyError, AttributeError):
+            continue
+        starts = row.get("starts") or 0
+        if starts > best_starts:
+            best, best_starts = key, starts
+    return best
 
 
 def _history_meta_row(meta, session, driver):
@@ -8937,6 +9010,9 @@ def advance_to_next_year():
 			duel_result_cache_history[duel_result_cache["year"]] = duel_result_cache
 		# Series switched on/off during the season just ended take effect now.
 		apply_pending_series_settings()
+		# Nobody starts the season unsigned and off the free-agent list.
+		release_unseated_cup_drivers()
+		refresh_driver_makes_after_exits()
 		# The new season's National/Truck Series numbers are known right away.
 		assign_lower_series_season_numbers()
 		
@@ -20586,7 +20662,7 @@ def get_user_primary_seat(team):
 
     preferred_number = str(team.get("number", ""))
     for seat in team_data.get("seats", []):
-        if str(seat.get("number", "")) == preferred_number and seat.get("driver") == team.get("driver"):
+        if str(seat.get("number", "")) == preferred_number:
             return team_data, seat
 
     for seat in team_data.get("seats", []):
@@ -20673,36 +20749,29 @@ def get_season_points_fund_payout(position):
 
 
 def pay_player_season_points_fund(team, completed_year):
-    """Credit the player's season-end championship points fund payout.
-
-    Must be called AFTER save_completed_season_history() has recorded
-    standings_history[completed_year] (that's where this season's final
-    position comes from) and BEFORE offseason() resets `standings` for the
-    new year. Mirrors run_race()'s prize-money pattern: only pays out if a
-    player team actually exists and actually started races that season
-    (someone who created a team but never raced shouldn't get a payout).
-    Returns the payout dict for display, or None if no payout applies.
-    """
+    """Credit the player's season-end points fund: one payout per car, by
+    the final standings position of the driver who raced it (only drivers
+    who actually started races that season). Must run AFTER
+    save_completed_season_history() and BEFORE offseason() resets the
+    standings. Returns {"payout", "cars": [...]} for display, or None."""
     if not team:
         return None
-    driver_name = team.get("driver")
     season_entries = standings_history.get(completed_year, [])
-    player_entry = next((entry for entry in season_entries if entry.get("driver") == driver_name), None)
-    if not player_entry or player_entry.get("starts", 0) <= 0:
+    paid = []
+    for name in player_team_driver_names():
+        entry = next((e for e in season_entries if e.get("driver") == name), None)
+        if not entry or entry.get("starts", 0) <= 0:
+            continue
+        payout = get_season_points_fund_payout(entry.get("position"))
+        if payout > 0:
+            player_earn(payout, "points_fund", year=completed_year)
+            paid.append({"driver": name, "position": entry.get("position"), "payout": payout,
+                         "points": entry.get("points")})
+    if not paid:
         return None
-
-    position = player_entry.get("position")
-    payout = get_season_points_fund_payout(position)
-    if payout <= 0:
-        return None
-
-    team["budget"] += payout
-    return {
-        "position": position,
-        "payout": payout,
-        "points": player_entry.get("points"),
-        "year": completed_year,
-    }
+    best = min(paid, key=lambda p: p["position"])
+    return {"position": best["position"], "payout": sum(p["payout"] for p in paid),
+            "points": best["points"], "year": completed_year, "cars": paid}
 
 
 def upgrade_shop(team):     # Function for user upgrading their team
@@ -21932,21 +22001,50 @@ MAX_RACE_FIELD_SIZE = 40  # How many cars start each points race. Per-league
                            # api_adapters.py.
 
 
+def _sideline_week():
+    return [current_year, current_race]
+
+
+def _sideline_active(entry):
+    """An injury/suspension keeps a driver out while races are left -- and,
+    once the last one is served, for the rest of that race week, so a
+    driver can't miss one series' race and run another the same weekend.
+    The week moves on with the Cup race (current_race)."""
+    if not entry:
+        return False
+    if entry.get("races_left", 0) > 0:
+        return True
+    return list(entry.get("served_week") or []) == _sideline_week()
+
+
+def _finish_sideline(table, driver_name):
+    """The last race of an injury/suspension was just served: hold the
+    driver out for the rest of this week (see _sideline_active)."""
+    table[driver_name]["races_left"] = 0
+    table[driver_name]["served_week"] = _sideline_week()
+
+
+def purge_served_sidelines():
+    """Drop injuries/suspensions that were served in an earlier week."""
+    for table in (driver_injuries, driver_suspensions):
+        for name in list(table.keys()):
+            if not _sideline_active(table[name]):
+                table.pop(name, None)
+
+
 def is_driver_injured(driver_name):
-    injury = driver_injuries.get(driver_name)
-    return bool(injury and injury.get("races_left", 0) > 0)
+    return _sideline_active(driver_injuries.get(driver_name))
 
 
 def get_injury_description(driver_name):
     injury = driver_injuries.get(driver_name, {})
     races_left = injury.get("races_left", 0)
     if races_left <= 0:
-        return ""
+        return "OUT - injury (back next week)" if _sideline_active(injury) else ""
     return f"OUT - injury ({races_left} race{'s' if races_left != 1 else ''} remaining)"
 
 def is_driver_suspended(driver_name):
-    suspension = driver_suspensions.get(driver_name)
-    return bool(suspension and suspension.get("races_left", 0) > 0)
+    return _sideline_active(driver_suspensions.get(driver_name))
 
 # While another series' race hands out injuries/suspensions (set by
 # _run_lower_series_race()): its key.
@@ -21960,14 +22058,15 @@ def _cup_news_driver(name, info=None):
     if name and name in get_cup_seat_holder_names():
         return True
     info = info or {}
-    return not info.get("count_series") and not info.get("series") and not _lower_event_series
+    other_series = info.get("origin_series", info.get("count_series"))
+    return not other_series and not info.get("series") and not _lower_event_series
 
 
 def get_suspension_description(driver_name):
     suspension = driver_suspensions.get(driver_name, {})
     races_left = suspension.get("races_left", 0)
     if races_left <= 0:
-        return ""
+        return "OUT - suspension (back next week)" if _sideline_active(suspension) else ""
     return f"OUT - suspension ({races_left} race{'s' if races_left != 1 else ''} remaining)"
 
 def get_driver_team_for_incident(driver_name, result_entry=None):
@@ -22054,6 +22153,8 @@ def record_suspension(driver_name, races, reason, race_name, number=None, team=N
         "team": team or get_driver_team_name(driver_name),
         "victim": victim,
         "victim_team": victim_team,
+        "count_series": lower_series_count_series(driver_name, _lower_event_series),
+        "origin_series": _lower_event_series,
     }
     suspension_history.append({
         "year": current_year,
@@ -22207,14 +22308,17 @@ def advance_suspensions_after_race(new_suspensions=None, series=None):
     """Like advance_injury_recovery_after_race(): a suspension counts down
     in its count_series' races (None = Cup) and applies to every series."""
     new_suspensions = set(new_suspensions or [])
+    purge_served_sidelines()
     cleared = []
     for driver_name in list(driver_suspensions.keys()):
         if driver_name in new_suspensions or driver_suspensions[driver_name].get("count_series") != series:
             continue
+        if driver_suspensions[driver_name].get("races_left", 0) <= 0:
+            continue  # already served; out for the rest of this week
         driver_suspensions[driver_name]["races_left"] -= 1
         if driver_suspensions[driver_name].get("races_left", 0) <= 0:
             cleared.append(driver_name)
-            driver_suspensions.pop(driver_name, None)
+            _finish_sideline(driver_suspensions, driver_name)
     for driver_name in cleared:
         if series is None or driver_name in get_cup_seat_holder_names():
             queue_timely_news(suspension_news, f"{format_driver_with_number(driver_name)} has completed {get_pronoun(driver_name, 'possessive')} suspension and is eligible to return.")
@@ -22616,6 +22720,8 @@ def build_race_entry_list(session):
             continue
 
         original_driver = seat.get("driver", "")
+        if not original_driver and is_user_team_data(team_data):
+            continue  # the player hasn't signed a driver for this car yet
         if not original_driver and (is_open_seat(seat) or is_chartered_seat(seat)):
             # Chartered seats normally never go blank mid-season (silly
             # season always finds a new driver before a seat would sit
@@ -22628,6 +22734,13 @@ def build_race_entry_list(session):
             original_driver = sign_driver_to_open_seat(team_data, seat, already_used_drivers)
 
         if not original_driver:
+            continue
+
+        # One car per driver per race: a driver listed in two seats (e.g. a
+        # save from before the career-ending-injury fix) races only the
+        # first one -- the full-time seats come first in this order.
+        if original_driver in already_used_drivers and not is_driver_injured(original_driver) \
+                and not is_driver_suspended(original_driver):
             continue
 
         # If this open-car driver has already been used as an injury substitute,
@@ -22803,6 +22916,11 @@ def find_permanent_replacement_for_retired_driver(team_data, seat):
         candidate_data = get_driver_data(candidate)
         if candidate and candidate_data and is_driver_eligible_for_cup_relief(candidate_data) \
                 and not is_driver_injured(candidate) and not is_driver_suspended(candidate):
+            # He moves up to the full-time seat for good, so the open car he
+            # drove is left without a driver (the race weekend signs someone
+            # for it when it next enters) -- otherwise he'd hold both seats
+            # and could be entered in the same race twice.
+            candidate_seat["driver"] = ""
             return candidate, "open_car_driver"
 
     team_prospects = [
@@ -22984,6 +23102,8 @@ def maybe_process_race_injuries(session):
             "original_race": race_name,
             "year": current_year,
             "rating_loss": rating_loss,
+            "count_series": lower_series_count_series(driver_name, _lower_event_series),
+            "origin_series": _lower_event_series,
         }
         injury_history.append({"year": current_year, "race": race_name, "race_index": current_race, "driver": driver_name, "number": result.get("number"), "number_colors": get_number_colors_for_driver(driver_name), "team": result.get("team"), "races_missed": races_missed, "career_ending": False, "substitute": "TBD"})
         injury_text = f"{driver_name} was injured in a crash and is expected to miss {races_missed} race{'s' if races_missed != 1 else ''}."
@@ -22999,14 +23119,17 @@ def advance_injury_recovery_after_race(new_injuries=None, series=None):
     of the driver's own series (count_series: None = the Cup Series; see
     lower_series_count_series()), though it keeps them out of every series."""
     new_injuries = set(new_injuries or [])
+    purge_served_sidelines()
     recovered = []
     for driver_name in list(driver_injuries.keys()):
         if driver_name in new_injuries or driver_injuries[driver_name].get("count_series") != series:
             continue
+        if driver_injuries[driver_name].get("races_left", 0) <= 0:
+            continue  # already recovered; back next week
         driver_injuries[driver_name]["races_left"] -= 1
         if driver_injuries[driver_name].get("races_left", 0) <= 0:
             recovered.append(driver_name)
-            driver_injuries.pop(driver_name, None)
+            _finish_sideline(driver_injuries, driver_name)
             assignment = active_injury_substitutes.pop(driver_name, None)
             if assignment:
                 substitute_name = assignment.get("substitute")
@@ -23017,6 +23140,8 @@ def advance_injury_recovery_after_race(new_injuries=None, series=None):
     for driver_name in recovered:
         if series is None or driver_name in get_cup_seat_holder_names():
             queue_timely_news(recovery_news, f"{format_driver_with_number(driver_name)} has been cleared to return after recovering from injury.")
+    if recovered:
+        release_unseated_cup_drivers()  # relief drivers go back to free agency
     return recovered
 
 
@@ -23440,6 +23565,9 @@ def build_open_seat_signing_text(team_data, driver_name, seat):
 def sign_open_seat_drivers():
 		already_used_drivers = get_active_driver_names()
 		for team_data in teams:
+				# The player signs his own drivers (My Team).
+				if is_user_team_data(team_data):
+						continue
 				for seat in team_data["seats"]:
 						if is_open_seat(seat) and not seat.get("driver"):
 								signed_driver = sign_driver_to_open_seat(team_data, seat, already_used_drivers)
@@ -23750,6 +23878,51 @@ def apply_start_from_rear_penalties(session, forced=None):
     ]
 
 
+def apply_late_driver_changes(session):
+    """A driver who qualified but is now out (hurt or suspended in another
+    series' race run after Cup qualifying, or retired by a career-ending
+    injury) hands the car to a substitute, who starts at the rear -- the
+    same as a real driver change. No substitute: the car doesn't start."""
+    lineup = session.get("qualifying_results") or []
+    out = [row for row in lineup
+           if is_driver_injured(row.get("driver")) or is_driver_suspended(row.get("driver"))
+           or not get_driver_data(row.get("driver"))]
+    if not out:
+        return
+    if not session.get("pole_result") and lineup:
+        session["pole_result"] = dict(lineup[0])
+    used = {row.get("driver") for row in lineup} | {row.get("driver") for row in session.get("dnq_results") or []}
+    front, rear, dropped = [], [], []
+    session.setdefault("sent_to_rear", [])
+    session.setdefault("replacement_notes", [])
+    for i, row in enumerate(lineup):
+        if row not in out:
+            front.append(row)
+            continue
+        team_data = get_team_by_name(row.get("team"))
+        seat = next((s for s in (team_data or {}).get("seats", [])
+                     if str(s.get("number")) == str(row.get("number"))), None)
+        sub, note = (None, "")
+        if team_data and seat:
+            sub, note = find_replacement_driver_for_injured_seat(team_data, seat, used)
+        if not sub or not get_driver_data(sub):
+            dropped.append(row)
+            continue
+        original = row.get("replacement_for") or row.get("driver")
+        used.add(sub)
+        new_row = dict(row)
+        new_row.update({"driver": sub, "replacement_for": original, "injury_substitute": True,
+                        "sent_to_rear": "driver change", "qualified_position": i + 1})
+        rear.append(new_row)
+        session["sent_to_rear"].append({"driver": sub, "number": row.get("number"), "team": row.get("team"),
+                                        "reason": "driver change", "qualified_position": i + 1})
+        if note:
+            session["replacement_notes"].append(note.replace("injured", "suspended") if is_driver_suspended(original) and not is_driver_injured(original) else note)
+    session["qualifying_results"] = front + rear
+    if dropped:
+        session["late_withdrawals"] = [r.get("driver") for r in dropped]
+
+
 # --- Minor in-race setbacks ------------------------------------------------
 # A few cars each race lose a little: pit road speeding, slow stops, pit
 # crew penalties, minor damage. Each is a small performance hit (spins cost
@@ -23863,6 +24036,7 @@ def run_qualifying(session):
             + random.randint(-qualifying_variance, qualifying_variance)
         )
         qualifying_speed -= get_rookie_performance_penalty(driver_name, track_type)
+        qualifying_speed += player_staff_qualifying_bonus(entry.get("team"), entry.get("number"), driver_name)
         all_qualifying_results.append({
             "number": entry.get("number", "?"),
             "driver": driver_name,
@@ -28438,6 +28612,7 @@ def run_race(session):
         run_daytona_duel(session, 1)
         run_daytona_duel(session, 2)
         build_daytona_starting_lineup(session)
+    apply_late_driver_changes(session)
 
     track_type = track["type"]
     is_finale = current_race == len(schedule) - 1
@@ -28509,6 +28684,8 @@ def run_race(session):
                 + car_delta
             )
         race_performance -= get_rookie_performance_penalty(result["driver"], track_type)
+        # The player's cars: crew chief, chemistry, morale, pit crew.
+        race_performance += player_staff_race_bonus(result["team"], result["number"], result["driver"])
         race_results.append({
             "number": result["number"],
             "driver": result["driver"],
@@ -28571,6 +28748,7 @@ def run_race(session):
                 and random.uniform(0, 100) < TIRE_PROBLEM_GREEN_FLAG_CHANCE:
             incident["no_caution"] = True
     apply_minor_race_setbacks(session, race_results)
+    apply_player_pit_crew_effects(session, race_results)
     enforce_overtime_caution_timing(session)
     space_race_around_cautions(session)
     record_flip_incidents_for_session(session)
@@ -28656,8 +28834,8 @@ def run_race(session):
         # so mutating it here would update a dict nothing else references,
         # never actually crediting the player's real budget. `team` (this
         # module's global) is always the live, current one regardless.
-        if team and result["driver"] == team["driver"] and position <= len(prize_money):
-            team["budget"] += prize_money[position - 1]
+        # Every one of the player's cars earns its prize money.
+        credit_player_prize_money(position, result)
         season_stats[result["driver"]]["starts"] += 1
         career_stats[result["driver"]]["starts"] += 1
         season_stats[result["driver"]]["finish_total"] = season_stats[result["driver"]].get("finish_total", 0) + position
@@ -28691,6 +28869,7 @@ def run_race(session):
     session["race_events"] = list(session.get("race_events") or []) + build_post_race_events(session)
     advance_injury_recovery_after_race(new_injuries)
     advance_suspensions_after_race(new_suspensions)
+    player_people_after_cup_race(session)
     print(f"\n=== {track['name']} Top-10 Results ===")
     for i, result in enumerate(session["race_results"][:10], 1):
         detail_text = " | " + " | ".join(get_result_status_details(result)) if get_result_status_details(result) else ""
@@ -30196,6 +30375,32 @@ def normalize_rosters():
         name for name in free_agents
         if name in valid_driver_names and name not in active_roster_names
     ]))
+
+def repair_duplicate_seat_drivers():
+    """A driver should hold only one Cup seat. If one holds two (a save from
+    before the fix to career-ending-injury replacements), he keeps the
+    chartered / full-time seat and the other seat is left open."""
+    def rank(seat):
+        if is_chartered_seat(seat):
+            return 0
+        return 1 if seat.get("open_full_time") else 2
+    held = {}
+    for team_data in teams:
+        for seat in team_data.get("seats", []):
+            name = seat.get("driver", "")
+            if name and not is_inactive_seat(seat):
+                held.setdefault(name, []).append(seat)
+    fixed = 0
+    for name, seats in held.items():
+        if len(seats) < 2:
+            continue
+        keep = min(seats, key=rank)
+        for seat in seats:
+            if seat is not keep:
+                seat["driver"] = ""
+                fixed += 1
+    return fixed
+
 
 def remove_driver_from_all_teams(driver_name):
     for team_data in teams:
@@ -32233,7 +32438,11 @@ def close_factory_team_after_manufacturer_exit(team_data, departing_manufacturer
 
     note = f"{team_name} closes after {departing_manufacturer} leaves NASCAR."
     if displaced_drivers:
-        note += f" {'; '.join(displaced_drivers)} become free agents."
+        if len(displaced_drivers) == 1:
+            note += f" {displaced_drivers[0]} becomes a free agent."
+        else:
+            names = ", ".join(displaced_drivers[:-1]) + f" and {displaced_drivers[-1]}"
+            note += f" {names} become free agents."
     for sale_note in sold_notes:
         record_offseason_event("charter", sale_note)
     record_offseason_event("manufacturer", note)
@@ -33103,6 +33312,44 @@ def maybe_manufacturer_leaves_nascar():
 
     return headline + "; " + "; ".join(notes)
 
+
+
+def active_make_or_fallback(make):
+    """make if a team still runs it (or nothing has left NASCAR), else the
+    most common make among active teams."""
+    if make and make not in manufacturers_left_nascar:
+        return make
+    active = [t.get("manufacturer") for t in teams if not t.get("closed") and t.get("manufacturer")]
+    if make and make in active:
+        return make
+    return max(sorted(set(active)), key=active.count) if active else (make or "Chevrolet")
+
+
+def refresh_driver_makes_after_exits():
+    """A manufacturer that left NASCAR only switched the drivers seated at
+    its teams that day; anyone else (free agents, prospects, drivers who
+    moved later) kept showing the departed make. Give them their team's
+    make (Cup team, else development team), else the most common active
+    one. Idempotent; run at the season rollover and on load."""
+    if not manufacturers_left_nascar:
+        return []
+    active = [t.get("manufacturer") for t in teams if not t.get("closed") and t.get("manufacturer")]
+    active_set = set(active)
+    gone = {m for m in manufacturers_left_nascar if m not in active_set}
+    if not gone or not active:
+        return []
+    fallback = max(sorted(active_set), key=active.count)
+    changed = []
+    for source in list(drivers) + list(prospects):
+        if source.get("manufacturer") not in gone:
+            continue
+        team_data, _seat = find_team_and_seat(source.get("name"))
+        if not team_data or team_data.get("closed"):
+            team_data = get_team_by_name(source.get("team")) if source.get("team") else None
+        make = (team_data or {}).get("manufacturer")
+        source["manufacturer"] = make if make in active_set else fallback
+        changed.append(source.get("name"))
+    return changed
 
 
 def maybe_introduce_new_car_generation():
@@ -37515,6 +37762,8 @@ def get_senior_series_eligible():
         years = current_year - retired
         if not name or name in active or not (1 <= years <= SENIOR_SERIES_YEARS):
             continue
+        if record.get("reason") == "Career-ending injury":
+            continue  # a career-ending injury means no more racing at all
         stats = career_stats.get(name) or record.get("stats") or {}
         if not stats.get("starts"):
             continue  # Cup drivers only
@@ -37529,7 +37778,7 @@ def get_senior_series_eligible():
         source = {
             "name": name, "age": age, "skill": max(45, round(base - slip)),
             "consistency": record.get("consistency", 70), "aggression": record.get("aggression", 70),
-            "manufacturer": record.get("manufacturer") or "Chevrolet", "gender": record.get("gender", "male"),
+            "manufacturer": active_make_or_fallback(record.get("manufacturer")), "gender": record.get("gender", "male"),
             "home": record.get("home"), "retired": True, "stats": stats,
         }
         for track in ("intermediate", "short_track", "superspeedway", "road_course"):
@@ -38386,3 +38635,765 @@ def build_throwback_news():
         [f"With the Cup Series back at {track}, fans are remembering the {f.get('year')} {label} race, "
          f"when {f.get('winner')} edged {f.get('runner_up')} in one of the closest finishes the track has seen.",
          "You can watch it again in NASCAR Classics."])
+
+
+# =============================================================================
+# PLAYER TEAM: PEOPLE (NMBeta-0.0.1.5)
+# =============================================================================
+# The player's organization is run like a real team: drivers are signed to
+# contracts (salary + years) through a negotiation, every car has a crew
+# chief (hired from a market of named crew chiefs) and a pit crew, drivers
+# have morale, and a crew chief builds chemistry with his driver. Salaries
+# and pit crew upkeep come out of the budget every Cup race week; every
+# car earns prize money. Only the player's team has modeled staff -- AI
+# teams' strength is all in their car rating, so a 70-rated crew chief /
+# pit crew / 60 morale / 50 chemistry is "zero": better helps, worse hurts.
+#
+# Everything lives in the `team` dict (already a state var), with string
+# keys only (JSON saves restore int keys at the top level only):
+#   team["contracts"][driver] = {salary, years, signed_year, since_year}
+#   team["morale"][driver] = 0-100
+#   team["crew_chiefs"][car] = crew chief dict (see _new_crew_chief)
+#   team["pit_crews"][car] = {"rating": 40-99}
+#   team["cc_market"] = [crew chief dicts], team["cc_market_year"]
+#   team["ledger"][year] = {category: dollars}
+#   team["offer_decisions"][driver] = "match" | "decline" (season end)
+#   team["talks"][driver] = {"week": [year, race], "rejections": n, "counter": salary}
+#   team["news"] = [{"year", "race", "text"}] newest last
+#   team["cc_history"][driver] = [crew chief ids he's worked with]
+
+PEOPLE_VERSION = 1
+NEUTRAL_STAFF_RATING = 70
+NEUTRAL_MORALE = 60
+NEW_PIT_CREW_RATING = 55
+INTERIM_CREW_CHIEF = {"id": "interim", "name": "Interim crew chief", "setup": 50, "strategy": 50,
+                      "leadership": 50, "salary": 0, "years": 0, "interim": True}
+CC_MARKET_SIZE = 16
+CC_RETIRE_AGE = 68
+PIT_CREW_MAX = 95
+PIT_CREW_STEP = 5
+TEAM_NEWS_KEEP = 40
+
+
+def player_team_exists():
+    return isinstance(team, dict) and bool(team.get("team_name"))
+
+
+def _people_rng(*parts):
+    """A seeded rng for anything that's only *shown* (asking prices, the
+    market's names), so viewing a page never changes the game."""
+    return random.Random(":".join(str(p) for p in (league_start_year,) + parts))
+
+
+def player_team_data():
+    return get_user_team_data(team) if player_team_exists() else None
+
+
+def player_active_seats():
+    td = player_team_data()
+    if not td:
+        return []
+    return [s for s in td.get("seats", []) if not is_inactive_seat(s)]
+
+
+def player_seat_for_driver(name):
+    for seat in player_active_seats():
+        if seat.get("driver") == name:
+            return seat
+    return None
+
+
+def player_team_driver_names():
+    return [s.get("driver") for s in player_active_seats() if s.get("driver")]
+
+
+def _car_key(seat_or_number):
+    number = seat_or_number.get("number") if isinstance(seat_or_number, dict) else seat_or_number
+    return str(number)
+
+
+def add_team_news(text):
+    if not player_team_exists():
+        return
+    news = team.setdefault("news", [])
+    news.append({"year": current_year, "race": current_race, "text": text})
+    del news[:-TEAM_NEWS_KEEP]
+
+
+def ledger_add(category, amount, year=None):
+    """Book income (+) or spending (-) in this season's ledger."""
+    if not player_team_exists() or not amount:
+        return
+    book = team.setdefault("ledger", {}).setdefault(str(year or current_year), {})
+    book[category] = book.get(category, 0) + int(amount)
+
+
+def player_spend(amount, category):
+    """Take money out of the budget and book it. Callers check affordability."""
+    team["budget"] -= int(amount)
+    ledger_add(category, -int(amount))
+
+
+def player_earn(amount, category, year=None):
+    team["budget"] += int(amount)
+    ledger_add(category, int(amount), year)
+
+
+# --- Valuations ---------------------------------------------------------------
+
+def _round_money(value, step=10000):
+    return int(max(step, round(value / step) * step))
+
+
+def driver_market_value(name, year=None):
+    """What a driver's season salary is worth on the open market: rating
+    first, then age, last season's results and titles."""
+    d = get_driver_data(name) or {}
+    skill = d.get("skill", 65)
+    value = 250000 * (1.1 ** (skill - 60))
+    age = d.get("age", 30)
+    if age <= 21:
+        value *= 0.65
+    elif age <= 24:
+        value *= 0.8
+    elif age >= 42:
+        value *= 0.6
+    elif age >= 38:
+        value *= 0.8
+    last = (driver_yearly_stats.get(name) or {}).get((year or current_year) - 1) or {}
+    value *= 1 + min(0.6, 0.06 * (last.get("wins") or 0) + 0.01 * (last.get("top10") or 0))
+    titles = (career_stats.get(name) or {}).get("championships") or 0
+    value *= 1 + min(0.5, 0.15 * titles)
+    return _round_money(max(150000, value))
+
+
+def crew_chief_overall(cc):
+    return round((cc.get("setup", 50) + cc.get("strategy", 50) + cc.get("leadership", 50)) / 3)
+
+
+def crew_chief_market_value(cc):
+    return _round_money(120000 * (1.07 ** (crew_chief_overall(cc) - 55)))
+
+
+def player_team_appeal():
+    """0-100: how attractive the team is to drivers and crew chiefs --
+    equipment, a charter, results and the people already there."""
+    if not player_team_exists():
+        return 0
+    td = player_team_data() or {}
+    rating = td.get("car_rating", team.get("car_rating", 70))
+    appeal = 30 + (rating - 70) * 1.6
+    seats = player_active_seats()
+    if any(is_chartered_seat(s) for s in seats):
+        appeal += 15
+    ccs = [team.get("crew_chiefs", {}).get(_car_key(s)) for s in seats]
+    ccs = [c for c in ccs if c]
+    if ccs:
+        appeal += (sum(crew_chief_overall(c) for c in ccs) / len(ccs) - 65) * 0.4
+    # Results: the team's best car in last season's (or this season's) owner points.
+    best = None
+    for year in (current_year - 1, current_year):
+        for row in standings_history.get(year) or []:
+            if row.get("driver") in player_team_driver_names() or row.get("team") == team.get("team_name"):
+                pos = row.get("position")
+                if isinstance(pos, int):
+                    best = pos if best is None else min(best, pos)
+    if best is not None:
+        appeal += max(0, 16 - best) * 0.8
+    return int(max(0, min(100, round(appeal))))
+
+
+def required_appeal(rating):
+    """Stars only talk to teams that can win: the appeal a driver or crew
+    chief of this rating wants before he'll consider the team at all."""
+    return max(0, (rating - 66) * 4.0)
+
+
+def _preferred_years(age):
+    if age <= 24:
+        return 2
+    if age >= 38:
+        return 1
+    return 3
+
+
+def driver_asking_terms(name):
+    """(salary, years, note) the driver asks of the player's team, or
+    (None, None, reason) when he won't sign at all."""
+    d = get_driver_data(name) or {}
+    value = driver_market_value(name)
+    appeal = player_team_appeal()
+    need = required_appeal(d.get("skill", 65))
+    short = need - appeal
+    note = ""
+    if short > 12:
+        return None, None, f"{name} isn't interested in a team at your level yet (team appeal {appeal}, wants about {round(need)})."
+    if short > 0:
+        value *= 1 + 0.025 * short
+        note = f"{_ln(name)} wants a premium to join a team at your level."
+    return _round_money(value), _preferred_years(d.get("age", 30)), note
+
+
+def _years_premium(years, preferred):
+    return 1 + 0.05 * abs(int(years) - int(preferred))
+
+
+# --- Crew chief market ----------------------------------------------------------
+
+def _new_crew_chief(rng, taken):
+    first_names = PROSPECT_FIRST_NAMES
+    name = None
+    for _ in range(200):
+        candidate = f"{rng.choice(first_names)} {rng.choice(PROSPECT_LAST_NAMES)}"
+        if candidate not in taken:
+            name = candidate
+            break
+    name = name or make_unique_driver_name(f"{rng.choice(first_names)} {rng.choice(PROSPECT_LAST_NAMES)}", taken)
+    taken.add(name)
+    tier = rng.choices(["low", "mid", "high", "elite"], weights=[30, 45, 20, 5])[0]
+    base = {"low": (48, 62), "mid": (60, 74), "high": (72, 84), "elite": (82, 94)}[tier]
+    age = rng.randint(29, 63)
+    cc = {
+        "id": f"cc{current_year}{rng.randint(100000, 999999)}",
+        "name": name,
+        "age": age,
+        "setup": rng.randint(*base),
+        "strategy": rng.randint(*base),
+        "leadership": rng.randint(*base),
+        "experience": max({"low": 1, "mid": 3, "high": 7, "elite": 12}[tier], age - rng.randint(24, 28)),
+        "cup_wins": 0,
+        "titles": 0,
+    }
+    # A history to go with the ratings.
+    if tier in ("high", "elite"):
+        cc["cup_wins"] = rng.randint(3, 25) if tier == "elite" else rng.randint(0, 8)
+        cc["titles"] = rng.choice([0, 0, 1, 1, 2]) if tier == "elite" else 0
+    elif tier == "mid":
+        cc["cup_wins"] = rng.choice([0, 0, 0, 1, 2])
+    return cc
+
+
+def _people_taken_names():
+    taken = set(get_all_known_driver_names()) if "get_all_known_driver_names" in globals() else set()
+    for cc in (team.get("cc_market") or []) + list((team.get("crew_chiefs") or {}).values()):
+        taken.add(cc.get("name"))
+    return taken
+
+
+def ensure_crew_chief_market():
+    """The season's crew chief market, built once per season (seeded)."""
+    if not player_team_exists():
+        return []
+    if team.get("cc_market_year") == current_year and team.get("cc_market") is not None:
+        return team["cc_market"]
+    rng = _people_rng("ccmarket", current_year)
+    keep = []
+    for cc in team.get("cc_market") or []:
+        cc = dict(cc)
+        cc["age"] = cc.get("age", 45) + 1
+        if cc["age"] >= CC_RETIRE_AGE or rng.random() < 0.25:
+            continue  # retired, or took a job elsewhere
+        keep.append(cc)
+    taken = _people_taken_names()
+    while len(keep) < CC_MARKET_SIZE:
+        keep.append(_new_crew_chief(rng, taken))
+    keep.sort(key=lambda c: -crew_chief_overall(c))
+    team["cc_market"] = keep
+    team["cc_market_year"] = current_year
+    return keep
+
+
+def crew_chief_asking_terms(cc):
+    value = crew_chief_market_value(cc)
+    appeal = player_team_appeal()
+    short = required_appeal(crew_chief_overall(cc)) - appeal
+    if short > 12:
+        return None, None, f"{cc['name']} wants to work for a contender (team appeal {appeal})."
+    if short > 0:
+        value *= 1 + 0.02 * short
+    years = 1 if cc.get("age", 45) >= 60 else 2
+    return _round_money(value), years, ""
+
+
+def player_crew_chief(car):
+    return (team.get("crew_chiefs") or {}).get(_car_key(car)) or INTERIM_CREW_CHIEF
+
+
+def crew_chief_chemistry(cc, driver):
+    if not cc or cc.get("interim") or not driver:
+        return 30
+    return (cc.get("chemistry") or {}).get(driver, 30)
+
+
+# --- Contracts ----------------------------------------------------------------
+
+def signed_contract(name):
+    return (team.get("contracts") or {}).get(name)
+
+
+def _ensure_driver_is_cup_driver(name):
+    """A prospect who signs a Cup deal moves into the Cup driver pool."""
+    if any(d.get("name") == name for d in drivers):
+        if name in free_agents:
+            free_agents.remove(name)
+        return
+    prospect = next((p for p in prospects if p.get("name") == name), None)
+    if not prospect:
+        return
+    prospects.remove(prospect)
+    new_driver = {k: prospect[k] for k in (
+        "name", "age", "skill", "consistency", "aggression", "intermediate", "short_track",
+        "superspeedway", "road_course", "manufacturer", "contract_years", "gender", "father",
+        "brothers", "home") if k in prospect}
+    drivers.append(new_driver)
+    if name in free_agents:
+        free_agents.remove(name)
+
+
+def sign_player_driver(name, seat, salary, years):
+    """Put a driver in one of the player's cars on a contract."""
+    _ensure_driver_is_cup_driver(name)
+    seat["driver"] = name
+    d = get_driver_data(name)
+    if d:
+        d["contract_years"] = int(years)
+    team.setdefault("contracts", {})[name] = {
+        "salary": int(salary), "years": int(years), "signed_year": current_year,
+        "since_year": (signed_contract(name) or {}).get("since_year", current_year),
+    }
+    if current_race >= len(schedule):
+        # Signed after the last race: the deal starts next season.
+        team["contracts"][name]["starts_next_season"] = True
+    team.setdefault("morale", {})[name] = max(team.get("morale", {}).get(name, 0), 70)
+    team.get("talks", {}).pop(name, None)
+    ensure_driver_records(name)
+    sync_player_primary_driver()
+    sync_number_colors()
+
+
+def release_player_driver(name, reason="released"):
+    """Driver leaves the team (released, contract up, or signed elsewhere)."""
+    seat = player_seat_for_driver(name)
+    if seat is not None:
+        seat["driver"] = ""
+    (team.get("contracts") or {}).pop(name, None)
+    (team.get("morale") or {}).pop(name, None)
+    d = get_driver_data(name)
+    if d is not None:
+        d.pop("is_player", None)
+        if reason != "signed_elsewhere":
+            move_driver_to_free_agent_or_prospect(name, team.get("team_name", ""), reason=reason)
+    sync_player_primary_driver()
+
+
+def driver_buyout_cost(name):
+    c = signed_contract(name) or {}
+    remaining_this = c.get("salary", 0) * max(0, 1 - current_race / max(1, len(schedule)))
+    later_years = c.get("salary", 0) * max(0, c.get("years", 1) - 1)
+    return _round_money((remaining_this + later_years) * 0.5)
+
+
+def crew_chief_buyout_cost(cc):
+    remaining_this = cc.get("salary", 0) * max(0, 1 - current_race / max(1, len(schedule)))
+    later_years = cc.get("salary", 0) * max(0, cc.get("years", 1) - 1)
+    return _round_money((remaining_this + later_years) * 0.5) if cc.get("salary") else 0
+
+
+def sync_player_primary_driver():
+    """team["driver"] = the primary car's driver (or None): older code reads it."""
+    if not player_team_exists():
+        return
+    td = player_team_data()
+    primary = next((s for s in (td or {}).get("seats", []) if str(s.get("number")) == str(team.get("number"))), None)
+    team["driver"] = (primary or {}).get("driver") or None
+
+
+# --- Race-week effects ----------------------------------------------------------
+
+def _player_seat_from_entry(team_name, number):
+    if not player_team_exists() or team_name != team.get("team_name"):
+        return None
+    return next((s for s in player_active_seats() if str(s.get("number")) == str(number)), None)
+
+
+def player_staff_qualifying_bonus(team_name, number, driver):
+    seat = _player_seat_from_entry(team_name, number)
+    if seat is None:
+        return 0
+    cc = player_crew_chief(seat)
+    return (cc.get("setup", 50) - NEUTRAL_STAFF_RATING) * 0.15
+
+
+def player_staff_race_bonus(team_name, number, driver):
+    """Race-performance points from the car's people: crew chief setup and
+    strategy, chemistry, morale and the pit crew. Scale: a car-rating point
+    is worth about 0.55."""
+    seat = _player_seat_from_entry(team_name, number)
+    if seat is None:
+        return 0
+    cc = player_crew_chief(seat)
+    pit = (team.get("pit_crews") or {}).get(_car_key(seat), {}).get("rating", NEW_PIT_CREW_RATING)
+    morale = (team.get("morale") or {}).get(driver, NEUTRAL_MORALE)
+    bonus = (cc.get("setup", 50) - NEUTRAL_STAFF_RATING) * 0.06
+    bonus += (cc.get("strategy", 50) - NEUTRAL_STAFF_RATING) * 0.05
+    bonus += (crew_chief_chemistry(cc, driver) - 50) * 0.02
+    bonus += (morale - NEUTRAL_MORALE) * 0.04
+    bonus += (pit - NEUTRAL_STAFF_RATING) * 0.03
+    return bonus
+
+
+def apply_player_pit_crew_effects(session, race_results):
+    """Good pit crews dodge slow stops and pit penalties; poor ones add some."""
+    if not player_team_exists():
+        return
+    race_laps = max(1, session.get("race_laps") or 1)
+    for result in race_results:
+        seat = _player_seat_from_entry(result.get("team"), result.get("number"))
+        if seat is None or str(result.get("status", "")).startswith("DNF"):
+            continue
+        pit = (team.get("pit_crews") or {}).get(_car_key(seat), {}).get("rating", NEW_PIT_CREW_RATING)
+        kept = []
+        for setback in result.get("setbacks") or []:
+            if setback.get("type") in ("slow_stop", "crew_penalty") and random.random() < max(0, (pit - NEUTRAL_STAFF_RATING) / 50):
+                result["performance"] += 12  # the stop that would have gone wrong didn't
+                session["race_setbacks"] = [s for s in session.get("race_setbacks") or []
+                                            if not (s.get("driver") == result["driver"] and s.get("lap") == setback.get("lap"))]
+                continue
+            kept.append(setback)
+        result["setbacks"] = kept
+        if random.random() < max(0, (NEUTRAL_STAFF_RATING - pit) / 120):
+            hit = random.randint(5, 14)
+            result["performance"] -= hit
+            lap = max(1, min(race_laps, int(random.uniform(0.1, 0.9) * race_laps)))
+            setback = {"type": "slow_stop", "lap": lap, "text": "lost time with a slow pit stop"}
+            result.setdefault("setbacks", []).append(setback)
+            session.setdefault("race_setbacks", []).append({"driver": result["driver"], "number": result.get("number"), **setback})
+
+
+def _expected_finishes(race_results):
+    """{driver: expected finishing position} from car + driver strength."""
+    def strength(r):
+        d = get_driver_data(r.get("driver")) or {}
+        return (r.get("car_rating", 75) or 75) * 0.55 + d.get("skill", 70) * 0.35
+    ranked = sorted(race_results, key=strength, reverse=True)
+    return {r.get("driver"): i + 1 for i, r in enumerate(ranked)}
+
+
+def player_people_after_cup_race(session):
+    """Every Cup race week: pay the team's people, credit prize money for
+    every car, and move morale and chemistry."""
+    if not player_team_exists():
+        return
+    results = session.get("race_results") or []
+    weeks = max(1, len(schedule))
+    # Salaries and pit crew upkeep, a race week's share.
+    payroll = sum(c.get("salary", 0) for c in (team.get("contracts") or {}).values())
+    staff = sum(cc.get("salary", 0) for cc in (team.get("crew_chiefs") or {}).values())
+    upkeep = sum(pit_crew_upkeep(p.get("rating", NEW_PIT_CREW_RATING)) for k, p in (team.get("pit_crews") or {}).items()
+                 if any(_car_key(s) == k for s in player_active_seats()))
+    if payroll:
+        player_spend(payroll / weeks, "driver_salaries")
+    if staff:
+        player_spend(staff / weeks, "crew_chief_salaries")
+    if upkeep:
+        player_spend(upkeep / weeks, "pit_crews")
+    # Morale and chemistry for the drivers who raced.
+    expected = _expected_finishes(results)
+    by_driver = {r.get("driver"): (i + 1, r) for i, r in enumerate(results)}
+    morale = team.setdefault("morale", {})
+    for seat in player_active_seats():
+        name = seat.get("driver")
+        if not name:
+            continue
+        cc = player_crew_chief(seat)
+        target = NEUTRAL_MORALE + (cc.get("leadership", 50) - NEUTRAL_STAFF_RATING) * 0.3
+        c = signed_contract(name) or {}
+        if c.get("salary") and c["salary"] < driver_market_value(name) * 0.75:
+            target -= 8  # feels underpaid
+        m = morale.get(name, NEUTRAL_MORALE)
+        if name in by_driver:
+            pos, row = by_driver[name]
+            delta = (expected.get(name, pos) - pos) * 0.2
+            if pos == 1:
+                delta += 4
+            elif pos <= 5:
+                delta += 1.5
+            if str(row.get("status", "")).startswith("DNF"):
+                delta -= 1.5
+            m += max(-3, min(4, delta))
+            if not cc.get("interim"):
+                # About +18 a season with an average crew chief.
+                chem = cc.setdefault("chemistry", {})
+                chem[name] = min(100, chem.get(name, 30) + max(0.2, 0.5 + (cc.get("leadership", 50) - 70) * 0.015))
+        m += (target - m) * 0.1
+        morale[name] = round(max(0, min(100, m)), 1)
+
+
+def credit_player_prize_money(position, result):
+    """Prize money for any of the player's cars."""
+    if _player_seat_from_entry(result.get("team"), result.get("number")) is None:
+        return
+    table = [1000000, 600000, 560000, 520000, 480000, 440000, 400000, 380000, 360000, 340000, 320000, 300000,
+             290000, 280000, 270000, 260000, 250000, 240000, 230000, 220000, 210000, 200000, 190000, 180000,
+             170000, 160000, 150000, 140000, 130000, 120000, 110000, 100000, 90000, 80000, 70000, 60000,
+             50000, 40000, 30000, 20000]
+    if position <= len(table):
+        player_earn(table[position - 1], "prize_money")
+
+
+# --- Pit crews ------------------------------------------------------------------
+
+def pit_crew_upkeep(rating):
+    """Season cost of keeping a pit crew at this level."""
+    return _round_money(100000 + max(0, rating - 40) ** 2 * 400)
+
+
+def pit_crew_upgrade_cost(rating):
+    """One-time cost of the next +5: better athletes, coaching, equipment."""
+    return _round_money(150000 * (1.08 ** (rating - NEW_PIT_CREW_RATING)))
+
+
+# --- Season end and new season -----------------------------------------------------
+
+def _offer_rng(name):
+    return _people_rng("offer", current_year, name)
+
+
+def rival_offers_for_player_drivers():
+    """Season over: rival teams' offers for the player's drivers (whose
+    contracts run out, or who are unhappy). Computed from fixed season-end
+    facts with a seeded rng, so it's the same every time it's looked at
+    and when Silly Season applies it."""
+    if not player_team_exists() or current_race < len(schedule):
+        return []
+    offers = []
+    ai_teams = [t for t in teams if not t.get("closed") and not is_user_team_data(t)]
+    for name in player_team_driver_names():
+        c = signed_contract(name) or {}
+        if c.get("starts_next_season"):
+            continue  # just signed
+        rng = _offer_rng(name)
+        expiring = c.get("years", 1) <= 1
+        morale = (team.get("morale") or {}).get(name, NEUTRAL_MORALE)
+        d = get_driver_data(name) or {}
+        stats = (driver_yearly_stats.get(name) or {}).get(current_year) or {}
+        interest = 15 + (d.get("skill", 65) - 70) * 2 + (stats.get("wins") or 0) * 8 + (stats.get("top10") or 0) * 1.2
+        if not expiring:
+            interest -= 20 if morale >= 35 else 0  # under contract: only a buyout for an unhappy driver
+        if rng.uniform(0, 100) > interest or not ai_teams:
+            continue
+        suitors = sorted(ai_teams, key=lambda t: -(t.get("car_rating", 70) + rng.uniform(-8, 8)))[:4]
+        suitor = rng.choice(suitors)
+        value = driver_market_value(name)
+        salary = _round_money(value * rng.uniform(1.0, 1.3))
+        offers.append({
+            "driver": name, "team": suitor.get("name"), "salary": salary,
+            "years": _preferred_years(d.get("age", 30) + 1),
+            "match_salary": _round_money(max(salary, c.get("salary", 0)) * (1.2 if morale < 35 else 1.0)),
+            "expiring": expiring, "unhappy": morale < 35,
+        })
+    return offers
+
+
+def expiring_player_contracts():
+    if not player_team_exists():
+        return []
+    return [n for n in player_team_driver_names() if (signed_contract(n) or {}).get("years", 1) <= 1]
+
+
+def player_people_season_end(completed_year):
+    """Before Silly Season: rival offers are matched or lost, and drivers
+    whose contracts are up (and weren't re-signed) leave. Crew chiefs whose
+    contracts are up go back to the market."""
+    if not player_team_exists():
+        return
+    decisions = team.get("offer_decisions") or {}
+    offers = {o["driver"]: o for o in rival_offers_for_player_drivers()}
+    for name, offer in offers.items():
+        if decisions.get(name) == "match" and team["budget"] >= 0:
+            c = team["contracts"][name]
+            c["salary"] = offer["match_salary"]
+            c["years"] = max(c.get("years", 1), offer["years"] + 1)  # +1: this season's year comes off next
+            if get_driver_data(name):
+                get_driver_data(name)["contract_years"] = c["years"]
+            team.setdefault("morale", {})[name] = min(100, team["morale"].get(name, 60) + 10)
+            add_team_news(f"You matched {offer['team']}'s offer: {name} stays at ${offer['match_salary']:,} a season.")
+        else:
+            release_player_driver(name, reason="signed_elsewhere")
+            add_team_news(f"{name} leaves to sign with {offer['team']}.")
+            # The AI team takes him in its own offseason as a free agent.
+            if name not in free_agents and any(d.get("name") == name for d in drivers):
+                free_agents.append(name)
+    for name in list(player_team_driver_names()):
+        c = signed_contract(name) or {}
+        if c.get("years", 1) <= 1 and name not in offers and not c.get("starts_next_season"):
+            release_player_driver(name, reason="contract_expired")
+            add_team_news(f"{name}'s contract ran out and he has left the team.".replace(" he ", f" {get_pronoun(name, 'subject')} "))
+    for car, cc in list((team.get("crew_chiefs") or {}).items()):
+        if cc.get("years", 1) <= 1 and not cc.get("starts_next_season"):
+            team["crew_chiefs"].pop(car)
+            back = {k: v for k, v in cc.items() if k not in ("salary", "years", "chemistry", "hired_year", "starts_next_season")}
+            team.setdefault("cc_market", []).append(back)
+            add_team_news(f"Crew chief {cc['name']}'s contract ran out; he's back on the market.")
+    team["offer_decisions"] = {}
+
+
+def snapshot_player_seats():
+    """The player's cars before the AI's offseason (see restore_player_seats)."""
+    td = player_team_data()
+    if not td:
+        return None
+    return {"team": td, "seats": [dict(s) for s in td.get("seats", [])]}
+
+
+def restore_player_seats(snapshot):
+    """After the AI's offseason: the player's cars are exactly as he left
+    them. Any driver the AI put in one goes back to the market, and a seat
+    status, charter or car the AI changed is put back."""
+    if not snapshot or not player_team_exists():
+        return
+    td = snapshot["team"]
+    before = snapshot["seats"]
+    after = td.get("seats", [])
+    if after == before:
+        return
+    before_numbers = {str(s.get("number")) for s in before}
+    charter_delta = sum(1 for s in after if is_chartered_seat(s)) - sum(1 for s in before if is_chartered_seat(s))
+    for seat in after:
+        name = seat.get("driver")
+        prior = next((b for b in before if str(b.get("number")) == str(seat.get("number"))), None)
+        if name and (prior is None or prior.get("driver") != name) and name not in (team.get("contracts") or {}):
+            seat["driver"] = ""
+            if get_driver_data(name):
+                move_driver_to_free_agent_or_prospect(name, td.get("name", ""), reason="released")
+    for seat in after:
+        if str(seat.get("number")) not in before_numbers and seat.get("driver"):
+            move_driver_to_free_agent_or_prospect(seat["driver"], td.get("name", ""), reason="released")
+    td["seats"] = [dict(b, driver=(next((a.get("driver") for a in after if str(a.get("number")) == str(b.get("number"))), b.get("driver")) or ""))
+                   for b in before]
+    # A driver under contract whom the AI took: back to his car.
+    contracts = team.get("contracts") or {}
+    for seat in td["seats"]:
+        prior = next((b for b in before if str(b.get("number")) == str(seat.get("number"))), {})
+        name = prior.get("driver")
+        if seat.get("driver") or not name or name not in contracts or not get_driver_data(name):
+            continue
+        for other in teams:
+            if other is td:
+                continue
+            for s2 in other.get("seats", []):
+                if s2.get("driver") == name:
+                    s2["driver"] = ""
+        if name in free_agents:
+            free_agents.remove(name)
+        seat["driver"] = name
+    if charter_delta and "adjust_league_charter_total" in globals():
+        adjust_league_charter_total(-charter_delta)
+
+
+def player_people_new_season():
+    """After the year advances: contracts lose a year, ages move, the crew
+    chief market refreshes, and stale talks are forgotten."""
+    if not player_team_exists():
+        return
+    for name, c in (team.get("contracts") or {}).items():
+        if not c.pop("starts_next_season", False):
+            c["years"] = max(1, c.get("years", 1) - 1)
+    for cc in (team.get("crew_chiefs") or {}).values():
+        if not cc.pop("starts_next_season", False):
+            cc["years"] = max(1, cc.get("years", 1) - 1)
+        cc["age"] = cc.get("age", 45) + 1
+        rng = _people_rng("ccage", current_year, cc.get("id"))
+        for key in ("setup", "strategy", "leadership"):
+            if cc["age"] < 42:
+                cc[key] = min(97, cc.get(key, 60) + rng.choice([0, 1, 1, 2]))
+            elif cc["age"] > 58:
+                cc[key] = max(40, cc.get(key, 60) - rng.choice([0, 1, 2]))
+    team["talks"] = {}
+    ensure_crew_chief_market()
+    sync_player_people()
+
+
+def crew_chief_season_results(completed_year):
+    """Credit the player's crew chiefs with their drivers' wins and titles."""
+    if not player_team_exists():
+        return
+    races = race_winner_history.get(completed_year) or []
+    champion = (season_recap_history.get(completed_year) or {}).get("champion")
+    for car, cc in (team.get("crew_chiefs") or {}).items():
+        wins = sum(1 for r in races if r and str(r.get("winner_number")) == car and r.get("winner") in player_team_driver_names())
+        cc["cup_wins"] = cc.get("cup_wins", 0) + wins
+        seat = next((s for s in player_active_seats() if _car_key(s) == car), None)
+        if seat and champion and seat.get("driver") == champion:
+            cc["titles"] = cc.get("titles", 0) + 1
+
+
+# --- Repair / conversion --------------------------------------------------------
+
+def sync_player_people():
+    """Keep the people records in step with the seats (idempotent; runs on
+    every load): a contract for every driver in a car, nothing for anyone
+    who's gone, a pit crew for every active car. Older saves (made before
+    the people system) are converted once: the created driver and any hired
+    teammates get fair contracts, every car a crew chief and a pit crew."""
+    if not player_team_exists():
+        return
+    td = player_team_data()
+    if not td:
+        return
+    first_time = team.get("people_version") != PEOPLE_VERSION
+    contracts = team.setdefault("contracts", {})
+    team.setdefault("morale", {})
+    team.setdefault("crew_chiefs", {})
+    pit = team.setdefault("pit_crews", {})
+    team.setdefault("ledger", {})
+    team.setdefault("news", [])
+    team.setdefault("talks", {})
+    team.setdefault("offer_decisions", {})
+    seated = set()
+    for seat in player_active_seats():
+        name = seat.get("driver")
+        key = _car_key(seat)
+        if key not in pit:
+            rating = max(NEW_PIT_CREW_RATING, min(85, td.get("car_rating", 70) - 10)) if first_time else NEW_PIT_CREW_RATING
+            pit[key] = {"rating": rating}
+        if not name:
+            continue
+        if not get_driver_data(name):
+            seat["driver"] = ""  # retired or gone
+            continue
+        seated.add(name)
+        if name not in contracts:
+            d = get_driver_data(name)
+            d.pop("is_player", None)  # an ordinary signed driver now
+            contracts[name] = {"salary": _round_money(driver_market_value(name) * 0.9), "years": 2,
+                               "signed_year": current_year, "since_year": current_year}
+            team["morale"].setdefault(name, 65)
+            if name in free_agents:
+                free_agents.remove(name)
+    for name in list(contracts):
+        if name not in seated:
+            contracts.pop(name, None)
+            team["morale"].pop(name, None)
+    for key in list(team["crew_chiefs"]):
+        if not any(_car_key(s) == key for s in player_active_seats()):
+            cc = team["crew_chiefs"].pop(key)
+            team.setdefault("cc_market", []).append({k: v for k, v in cc.items() if k not in ("salary", "years", "chemistry", "hired_year", "starts_next_season")})
+    if first_time:
+        # Converted save: every car gets a crew chief matched to the team.
+        rng = _people_rng("convert", current_year, team.get("team_name"))
+        taken = _people_taken_names()
+        for seat in player_active_seats():
+            key = _car_key(seat)
+            if key in team["crew_chiefs"]:
+                continue
+            cc = _new_crew_chief(rng, taken)
+            level = max(55, min(80, td.get("car_rating", 70) - 12))
+            for k in ("setup", "strategy", "leadership"):
+                cc[k] = max(45, min(90, level + rng.randint(-4, 4)))
+            cc.update({"salary": crew_chief_market_value(cc), "years": 2, "hired_year": current_year,
+                       "chemistry": {seat.get("driver"): 55} if seat.get("driver") else {}})
+            team["crew_chiefs"][key] = cc
+        add_team_news("Your team now has real people: drivers on contracts, a crew chief and a pit crew for every car. See My Team.")
+        team["people_version"] = PEOPLE_VERSION
+    sync_player_primary_driver()

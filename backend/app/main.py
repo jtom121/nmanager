@@ -54,6 +54,25 @@ app.add_middleware(
 game_lock = threading.Lock()
 
 
+def dump_state_keeping_race_weekend():
+    """state.dump_state() plus the race weekend in progress (entry list,
+    qualifying), which isn't an engine global, so dump_state() alone drops
+    it -- and then the next step re-rolls qualifying. Every route that
+    changes the game but isn't itself a race-weekend step uses this. A
+    session for a race that's since been run (Skip Ahead) is discarded
+    when it's next read (api_get_or_create_pending_session)."""
+    old = CURRENT_STATE or {}
+    new_state = state.dump_state()
+    # The All-Star weekend in progress (Open run, fan vote) likewise.
+    new_state[state.PENDING_RACE_SESSION_KEY] = old.get(state.PENDING_RACE_SESSION_KEY)
+    allstar = old.get(state.PENDING_ALLSTAR_SESSION_KEY)
+    done = (engine.allstar_result_cache or {}).get("year") == engine.current_year
+    if allstar and (done or allstar.get("year", engine.current_year) != engine.current_year):
+        allstar = None  # that All-Star weekend is over (e.g. Skip Ahead ran it)
+    new_state[state.PENDING_ALLSTAR_SESSION_KEY] = allstar
+    return new_state
+
+
 @contextmanager
 def guarded_state():
     """Run a game-changing request all-or-nothing: if it fails partway (an
@@ -247,7 +266,7 @@ def nascar_news():
     with game_lock:
         state.load_state(CURRENT_STATE)
         result = api.api_nascar_news()
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -259,7 +278,7 @@ def nascar_news_full():
     with game_lock:
         state.load_state(CURRENT_STATE)
         result = api.api_nascar_news(full=True)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -379,7 +398,7 @@ def ratings_search(q: str):
 class CreateTeamRequest(BaseModel):
     team_name: str
     car_number: str
-    driver_name: str
+    driver_name: Optional[str] = None
     number_colors: Optional[dict] = None
 
 
@@ -411,7 +430,7 @@ def create_team(req: CreateTeamRequest):
         result, error = api.api_create_team(req.team_name, req.car_number, req.driver_name, req.number_colors)
         if error:
             raise HTTPException(status_code=409, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -424,7 +443,7 @@ def recreate_team(req: CreateTeamRequest):
         result, error = api.api_recreate_team(req.team_name, req.car_number, req.driver_name, req.number_colors)
         if error:
             raise HTTPException(status_code=409, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -437,7 +456,7 @@ def expand_team():
         result, error = api.api_expand_team()
         if error:
             raise HTTPException(status_code=409, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -466,7 +485,7 @@ def hire_teammate(req: HireTeammateRequest):
         result, error = api.api_hire_teammate(req.seat_number, req.driver_name)
         if error:
             raise HTTPException(status_code=409, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -483,8 +502,93 @@ def release_teammate(req: ReleaseTeammateRequest):
         result, error = api.api_release_teammate(req.seat_number)
         if error:
             raise HTTPException(status_code=409, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
+
+
+def _team_action(fn, *args):
+    """Run a My Team action that changes the game: (result, error) -> result,
+    or a 409 with the error."""
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = fn(*args)
+        if error:
+            raise HTTPException(status_code=409, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+    return result
+
+
+def _team_view(fn):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result = fn()
+    if result is None:
+        raise HTTPException(status_code=404, detail="No player team has been created yet.")
+    return result
+
+
+@app.get("/api/team/driver-market")
+def team_driver_market():
+    return _team_view(api.api_driver_market)
+
+
+@app.get("/api/team/crew-chief-market")
+def team_crew_chief_market():
+    return _team_view(api.api_crew_chief_market)
+
+
+class NegotiateDriverRequest(BaseModel):
+    driver_name: str
+    car_number: str
+    salary: int
+    years: int
+
+
+@app.post("/api/team/negotiate-driver")
+def team_negotiate_driver(req: NegotiateDriverRequest):
+    return _team_action(api.api_negotiate_driver, req.driver_name, req.car_number, req.salary, req.years)
+
+
+class CarNumberRequest(BaseModel):
+    car_number: str
+
+
+@app.post("/api/team/release-driver")
+def team_release_driver(req: CarNumberRequest):
+    return _team_action(api.api_release_driver, req.car_number)
+
+
+class OfferDecisionRequest(BaseModel):
+    driver_name: str
+    decision: str
+
+
+@app.post("/api/team/offer-decision")
+def team_offer_decision(req: OfferDecisionRequest):
+    return _team_action(api.api_offer_decision, req.driver_name, req.decision)
+
+
+class HireCrewChiefRequest(BaseModel):
+    cc_id: str
+    car_number: str
+
+
+@app.post("/api/team/hire-crew-chief")
+def team_hire_crew_chief(req: HireCrewChiefRequest):
+    return _team_action(api.api_hire_crew_chief, req.cc_id, req.car_number)
+
+
+@app.post("/api/team/fire-crew-chief")
+def team_fire_crew_chief(req: CarNumberRequest):
+    return _team_action(api.api_fire_crew_chief, req.car_number)
+
+
+@app.post("/api/team/upgrade-pit-crew")
+def team_upgrade_pit_crew(req: CarNumberRequest):
+    return _team_action(api.api_upgrade_pit_crew, req.car_number)
 
 
 @app.get("/api/upgrade-shop")
@@ -511,7 +615,7 @@ def buy_upgrade(req: UpgradeRequest):
         result, error = api.api_buy_upgrade(req.upgrade_key)
         if error:
             raise HTTPException(status_code=409, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -529,7 +633,7 @@ def buy_charter(req: Optional[BuyCharterRequest] = None):
         result, error = api.api_buy_charter(car_number)
         if error:
             raise HTTPException(status_code=409, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -572,7 +676,7 @@ def buy_driver_upgrade(req: DriverUpgradeRequest):
         result, error = api.api_buy_driver_upgrade(req.stat_key, req.points, req.driver_name)
         if error:
             raise HTTPException(status_code=409, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -613,7 +717,7 @@ def race_weekend_entry_list():
         result, session = api.api_race_weekend_entry_list(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -629,7 +733,7 @@ def race_weekend_run_qualifying():
         result, session = api.api_race_weekend_run_qualifying(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -645,7 +749,7 @@ def race_weekend_run_race():
         result, session = api.api_race_weekend_run_race(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -671,7 +775,7 @@ def lower_series_run(series: str, slot: Optional[int] = None):
         result, error = api.api_run_lower_series_race(series, slot)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -732,7 +836,7 @@ def speedweeks_status():
         result, session = api.api_speedweeks_status(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -749,7 +853,7 @@ def speedweeks_clash_field():
         result, session = api.api_speedweeks_clash_field(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -766,7 +870,7 @@ def speedweeks_run_clash():
         result, session = api.api_speedweeks_run_clash(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -783,7 +887,7 @@ def speedweeks_run_qualifying():
         result, session = api.api_speedweeks_run_qualifying(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -799,7 +903,7 @@ def speedweeks_run_duel_1():
         result, session = api.api_speedweeks_run_duel(pending, 1)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -815,7 +919,7 @@ def speedweeks_run_duel_2():
         result, session = api.api_speedweeks_run_duel(pending, 2)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -833,7 +937,7 @@ def speedweeks_starting_lineup():
         result, session = api.api_speedweeks_starting_lineup(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -850,7 +954,7 @@ def speedweeks_run_race():
         result, session = api.api_speedweeks_run_race(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
     return result
 
@@ -956,7 +1060,7 @@ def run_silly_season():
                 detail="The season isn't finished yet. Complete all race weekends first.",
             )
         result = api.api_run_silly_season()
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         result = maybe_autosave_after_seasons(year_before, result)
     return result
 
@@ -989,7 +1093,7 @@ def skip_ahead_races(req: SkipAheadRacesRequest):
         state.load_state(CURRENT_STATE)
         year_before = engine_current_year()
         result = api.api_skip_ahead_races(req.races)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         result = maybe_autosave_after_seasons(year_before, result)
     return result
 
@@ -1020,7 +1124,7 @@ def skip_ahead_years(req: SkipAheadYearsRequest):
         state.load_state(CURRENT_STATE)
         year_before = engine_current_year()
         result = api.api_skip_ahead_years(req.years)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         result = maybe_autosave_after_seasons(year_before, result)
     return result
 
@@ -1052,7 +1156,7 @@ def skip_ahead_start(req: SkipAheadStartRequest):
         result, error = api.api_skip_ahead_start(req.mode, races=req.races, years=req.years, year=req.year, race=req.race)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -1067,7 +1171,7 @@ def skip_ahead_step():
         result, error = api.api_skip_ahead_step()
         if error:
             raise HTTPException(status_code=409, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         result = maybe_autosave_after_seasons(year_before, result)
     return result
 
@@ -1084,7 +1188,7 @@ def skip_ahead_to(req: SkipAheadToRequest):
         state.load_state(CURRENT_STATE)
         year_before = engine_current_year()
         result = api.api_skip_ahead_to(req.year, req.race)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         result = maybe_autosave_after_seasons(year_before, result)
     return result
 
@@ -1292,7 +1396,7 @@ def history_hall_of_fame():
     with game_lock:
         state.load_state(CURRENT_STATE)
         result = api.api_hall_of_fame()
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -1303,7 +1407,7 @@ def hof_pending_vote():
     with game_lock:
         state.load_state(CURRENT_STATE)
         result = api.api_hof_pending_vote()
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -1314,7 +1418,7 @@ def hof_vote_available():
     with game_lock:
         state.load_state(CURRENT_STATE)
         result = api.api_hof_vote_available()
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return {"available": result}
 
 
@@ -1328,7 +1432,7 @@ def hof_vote(req: HofVoteRequest):
     with game_lock:
         state.load_state(CURRENT_STATE)
         result = api.api_hof_cast_vote(req.drivers)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -1339,7 +1443,7 @@ def hof_auto_induct():
     with game_lock:
         state.load_state(CURRENT_STATE)
         result = api.api_hof_auto_induct()
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -1350,7 +1454,7 @@ def hof_dismiss():
     with game_lock:
         state.load_state(CURRENT_STATE)
         api.api_hof_dismiss()
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return {"ok": True}
 
 
@@ -1816,6 +1920,9 @@ def load_game(req: SaveRequest):
     with game_lock:
         state.load_state(loaded)
         CURRENT_STATE = state.dump_state()
+        # A save made mid-race-weekend reopens where it left off.
+        for key in (state.PENDING_RACE_SESSION_KEY, state.PENDING_ALLSTAR_SESSION_KEY):
+            CURRENT_STATE[key] = loaded.get(key)
         CURRENT_SLOT_NAME = slot_name
         result = api.api_menu_state()
     return result
@@ -1900,8 +2007,7 @@ def allstar_run_open():
         state.load_state(CURRENT_STATE)
         pending = CURRENT_STATE.get(state.PENDING_ALLSTAR_SESSION_KEY)
         updated = api.api_allstar_run_open(pending)
-        CURRENT_STATE = state.dump_state()
-        CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_ALLSTAR_SESSION_KEY] = updated
     return api.api_allstar_status(updated)
 
@@ -1914,7 +2020,7 @@ def allstar_fan_vote(req: FanVoteRequest):
         state.load_state(CURRENT_STATE)
         pending = CURRENT_STATE.get(state.PENDING_ALLSTAR_SESSION_KEY)
         updated = api.api_allstar_cast_fan_vote(pending, req.chosen_driver)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_ALLSTAR_SESSION_KEY] = updated
     return api.api_allstar_status(updated)
 
@@ -1927,7 +2033,7 @@ def allstar_run_race():
         state.load_state(CURRENT_STATE)
         pending = CURRENT_STATE.get(state.PENDING_ALLSTAR_SESSION_KEY)
         updated = api.api_allstar_run_race(pending)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_ALLSTAR_SESSION_KEY] = updated
     return api.api_allstar_status(updated)
 
@@ -1996,7 +2102,7 @@ def editor_update_track(req: TrackUpdateRequest):
         result, error = api.api_editor_update_track(req.pool, req.index, req.updates)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2014,7 +2120,7 @@ def editor_add_track(req: TrackAddRequest):
         result, error = api.api_editor_add_track(req.pool, req.track)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2032,7 +2138,7 @@ def editor_delete_track(req: TrackDeleteRequest):
         ok, error = api.api_editor_delete_track(req.pool, req.index)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return {"ok": ok}
 
 
@@ -2058,7 +2164,7 @@ def editor_save_schedule(req: ScheduleSaveRequest):
         result, error = api.api_editor_save_schedule(req.weeks, req.allstar_before_race)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2084,7 +2190,7 @@ def editor_update_track_info(req: TrackInfoRequest):
         result, error = api.api_editor_update_track_info(req.track, req.updates)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2102,7 +2208,7 @@ def editor_update_race_info(req: RaceInfoRequest):
         result, error = api.api_editor_update_race_info(req.race_name, req.updates)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2120,7 +2226,7 @@ def editor_add_catalog_race(req: CatalogRaceAddRequest):
         result, error = api.api_editor_add_catalog_race(req.track, req.race)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2137,7 +2243,7 @@ def editor_delete_catalog_race(req: CatalogRaceDeleteRequest):
         result, error = api.api_editor_delete_catalog_race(req.race_name)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2158,7 +2264,7 @@ def editor_update_driver(driver_name: str, req: DriverUpdateRequest):
         result, error = api.api_editor_update_driver(driver_name, req.updates)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2171,7 +2277,7 @@ def editor_update_team(team_name: str, req: TeamUpdateRequest):
         result, error = api.api_editor_update_team(team_name, req.updates)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2184,7 +2290,7 @@ def editor_move_driver(driver_name: str, req: MoveDriverRequest):
         result, error = api.api_editor_move_driver_to_team(driver_name, req.team_name, req.seat_number)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2202,7 +2308,7 @@ def editor_promote_prospect(prospect_name: str, req: PromoteProspectRequest):
         result, error = api.api_editor_promote_prospect_to_team(prospect_name, req.team_name, req.seat_number)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2219,7 +2325,7 @@ def editor_create_team(req: CreateEditorTeamRequest):
         result, error = api.api_editor_create_team(req.team)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2232,7 +2338,7 @@ def editor_close_team(team_name: str):
         ok, error = api.api_editor_close_team(team_name)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return {"ok": ok}
 
 
@@ -2245,7 +2351,7 @@ def editor_reopen_team(team_name: str):
         ok, error = api.api_editor_reopen_team(team_name)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return {"ok": ok}
 
 
@@ -2258,7 +2364,7 @@ def editor_add_car(team_name: str):
         result, error = api.api_editor_add_car_to_team(team_name)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2275,7 +2381,7 @@ def editor_remove_car(team_name: str, req: RemoveCarRequest):
         ok, error = api.api_editor_remove_car_from_team(team_name, req.seat_number)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return {"ok": ok}
 
 
@@ -2314,7 +2420,7 @@ def add_commissioner_constraint(req: CommissionerConstraintRequest):
         result, error = api.api_add_commissioner_constraint(req.type, req.driver, req.team)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2327,7 +2433,7 @@ def remove_commissioner_constraint(req: CommissionerConstraintRequest):
         result, error = api.api_remove_commissioner_constraint(req.type, req.driver, req.team)
         if error:
             raise HTTPException(status_code=404, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2344,7 +2450,7 @@ def update_commissioner_rules(req: CommissionerRulesRequest):
         result, error = api.api_update_commissioner_rules(req.rules)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2389,7 +2495,7 @@ def update_commissioner_format(req: CommissionerFormatRequest):
         )
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2416,7 +2522,7 @@ def update_series(req: SeriesUpdateRequest):
         result, error = api.api_update_series(req.key, name=req.name, enabled=req.enabled)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2435,7 +2541,7 @@ def extra_series_action(action: str, req: ExtraSeriesRequest):
         if error:
             raise HTTPException(status_code=400, detail=error)
         if action != "get":
-            CURRENT_STATE = state.dump_state()
+            CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2468,7 +2574,7 @@ def update_series_settings(key: str, req: SeriesSettingsRequest):
         result, error = api.api_update_series_settings(key, req.data or {})
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 
@@ -2496,7 +2602,7 @@ def update_own_car_schedule(key: str, req: OwnCarScheduleRequest):
         result, error = api.api_own_car_schedule(key, req.weeks or [])
         if error:
             raise HTTPException(status_code=400, detail=error)
-        CURRENT_STATE = state.dump_state()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 

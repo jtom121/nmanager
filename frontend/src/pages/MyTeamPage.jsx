@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox } from '../components/Common';
 import NumberBadge from '../components/NumberBadge';
 import StarRating from '../components/StarRating';
+import { DriverNameLink } from '../components/DriverCardModal';
+import { useNameCardModals } from '../components/useNameCardModals';
 import { numberOr } from '../format';
 
 // A curated subset of the backend's NUMBER_BADGE_PALETTE, offered as
@@ -25,6 +27,18 @@ const NUMBER_COLOR_PRESETS = [
   { bg: '#7a1f9c', border: '#e8c250', text: '#e8c250' },
   { bg: '#1a1a1a', border: '#f5e642', text: '#f5e642' },
 ];
+
+const money = (n) => (n === null || n === undefined ? '—' : `${n < 0 ? '-' : ''}$${Math.abs(Math.round(n)).toLocaleString()}`);
+const moneyShort = (n) => {
+  if (n === null || n === undefined) return '—';
+  const a = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(a >= 1e7 ? 1 : 2).replace(/\.?0+$/, '')}M`;
+  if (a >= 1e3) return `${sign}$${Math.round(a / 1e3)}K`;
+  return `${sign}$${a}`;
+};
+const seasons = (y) => `${y} season${y === 1 ? '' : 's'}`;
+const moraleClass = (m) => (m >= 65 ? 'good' : m >= 50 ? '' : 'bad');
 
 export function NumberColorPicker({ carNumber, colors, onChange }) {
   return (
@@ -58,7 +72,6 @@ export function NumberColorPicker({ carNumber, colors, onChange }) {
 function TeamForm({ mode, onSubmit, onCancel }) {
   const [teamName, setTeamName] = useState('');
   const [carNumber, setCarNumber] = useState('');
-  const [driverName, setDriverName] = useState('');
   const [numberColors, setNumberColors] = useState(null);
   const [numberCheck, setNumberCheck] = useState(null); // null | 'checking' | 'free' | 'taken'
   const [submitting, setSubmitting] = useState(false);
@@ -79,13 +92,13 @@ function TeamForm({ mode, onSubmit, onCancel }) {
     }
   };
 
-  const canSubmit = teamName.trim() && carNumber.trim() && driverName.trim() && numberCheck !== 'taken' && !submitting;
+  const canSubmit = teamName.trim() && carNumber.trim() && numberCheck !== 'taken' && !submitting;
 
   const handleSubmit = async () => {
     setSubmitting(true);
     setError(null);
     try {
-      await onSubmit(teamName.trim(), carNumber.trim(), driverName.trim(), numberColors);
+      await onSubmit(teamName.trim(), carNumber.trim(), numberColors);
     } catch (err) {
       setError(err);
       setSubmitting(false);
@@ -95,12 +108,12 @@ function TeamForm({ mode, onSubmit, onCancel }) {
   return (
     <div className="box">
       <div className="box-title">{mode === 'recreate' ? 'START A NEW TEAM' : 'CREATE YOUR TEAM'}</div>
-      {mode === 'recreate' && (
-        <p className="muted">
-          Your current driver becomes a free agent and your old team's seat opens up for the AI to fill.
-          Your new team starts fresh: $500,000 budget, car rating 70, no charter.
-        </p>
-      )}
+      <p className="muted" style={{ marginTop: 0 }}>
+        {mode === 'recreate'
+          ? 'Your drivers become free agents, your crew chiefs go back on the market, and your old cars open up for the AI. '
+          : 'You run the front office: sign drivers, hire a crew chief for every car, build the pit crews and keep the books. '}
+        A new team starts with $500,000, car rating 70 and no charter. After creating it, sign a driver for your car.
+      </p>
       <div className="section-heading">TEAM NAME</div>
       <input
         type="text"
@@ -113,6 +126,7 @@ function TeamForm({ mode, onSubmit, onCancel }) {
       <div className="section-heading">CAR NUMBER</div>
       <input
         type="text"
+        inputMode="numeric"
         placeholder="Car number"
         value={carNumber}
         onChange={(e) => checkNumber(e.target.value)}
@@ -121,15 +135,6 @@ function TeamForm({ mode, onSubmit, onCancel }) {
       {numberCheck === 'checking' && <p className="muted" style={{ marginTop: 0 }}>Checking...</p>}
       {numberCheck === 'taken' && <p style={{ color: 'var(--red)', marginTop: 0 }}>That number is already in use.</p>}
       {numberCheck === 'free' && <p style={{ color: 'var(--green)', marginTop: 0 }}>Available.</p>}
-
-      <div className="section-heading">DRIVER NAME</div>
-      <input
-        type="text"
-        placeholder="Your name"
-        value={driverName}
-        onChange={(e) => setDriverName(e.target.value)}
-        style={{ width: '100%', marginBottom: '0.75rem' }}
-      />
 
       <NumberColorPicker carNumber={carNumber} colors={numberColors} onChange={setNumberColors} />
 
@@ -144,68 +149,484 @@ function TeamForm({ mode, onSubmit, onCancel }) {
   );
 }
 
-function HireTeammatePanel({ seatNumber, onDone, onCancel }) {
-  const [candidates, setCandidates] = useState(null);
-  const [error, setError] = useState(null);
-  const [hiring, setHiring] = useState(null);
+// ---------------------------------------------------------------------------
+// Popups
+// ---------------------------------------------------------------------------
 
-  React.useEffect(() => {
-    api.teammateCandidates().then(setCandidates).catch(setError);
-  }, []);
-
-  const handleHire = async (name) => {
-    setHiring(name);
-    setError(null);
-    try {
-      await api.hireTeammate(seatNumber, name);
-      await onDone();
-    } catch (err) {
-      setError(err);
-      setHiring(null);
-    }
-  };
-
+function Modal({ title, onClose, children, narrow }) {
   return (
-    <div className="box">
-      <div className="box-title">HIRE A TEAMMATE FOR CAR #{seatNumber}</div>
-      <p className="muted">
-        This car is AI-driven -- you're hiring a teammate to own and manage (upgrades, contract,
-        charter), not a driver you'll personally race.
-      </p>
-      <ErrorBox error={error} />
-      {!candidates ? <Loading /> : (
-        <div className="table-scroll">
-          <table>
-            <thead><tr><th>Driver</th><th>Type</th><th>Skill</th><th>Age</th><th>Cost</th><th></th></tr></thead>
-            <tbody>
-              {[...candidates.free_agents, ...candidates.prospects].map((c) => (
-                <tr key={c.name}>
-                  <td>{c.name}</td>
-                  <td>{c.type === 'prospect' ? 'Prospect' : 'Free Agent'}</td>
-                  <td><StarRating value={c.skill} /></td>
-                  <td>{c.age}</td>
-                  <td>${c.cost.toLocaleString()}</td>
-                  <td>
-                    <button className="cta secondary" onClick={() => handleHire(c.name)} disabled={hiring !== null}>
-                      {hiring === c.name ? 'HIRING...' : 'HIRE'}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <div className="cta-row" style={{ marginTop: '0.625rem' }}>
-        <button className="cta secondary" onClick={onCancel}>CANCEL</button>
+    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal-card people-modal" style={narrow ? { maxWidth: '26rem' } : undefined}>
+        <button className="modal-close" onClick={onClose} aria-label="Close">✕</button>
+        <div className="box-title people-modal-title">{title}</div>
+        {children}
       </div>
     </div>
   );
 }
 
-function CarsPanel({ status, onRefresh }) {
-  const [hiringSeat, setHiringSeat] = useState(null);
-  const [busySeat, setBusySeat] = useState(null);
+/** Offer a contract: salary + seasons; he accepts, counters or turns it down. */
+function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, note, onClose, onSigned }) {
+  const [salary, setSalary] = useState(askSalary || 0);
+  const [years, setYears] = useState(askYears || 2);
+  const [busy, setBusy] = useState(false);
+  const [reply, setReply] = useState(null);
+  const [error, setError] = useState(null);
+
+  // Contracts other than his preferred length cost 5% more per season of difference.
+  const askFor = (y) => Math.round((askSalary * (1 + 0.05 * Math.abs(y - askYears))) / 10000) * 10000;
+
+  const offer = async (amount) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.negotiateDriver(driver, carNumber, amount, years);
+      setReply(res);
+      if (res.result === 'accepted') await onSigned();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const done = reply && (reply.result === 'accepted' || reply.result === 'closed' || reply.result === 'refused'
+    || (reply.result === 'rejected' && /until next week/.test(reply.message)));
+
+  return (
+    <Modal title={extending ? `RE-SIGN ${driver.toUpperCase()}` : `SIGN ${driver.toUpperCase()}`} onClose={onClose} narrow>
+      <p className="muted" style={{ marginTop: 0 }}>
+        For the #{carNumber}. {extending ? 'He' : 'His agent'} is asking about <b className="gold">{money(askFor(years))}</b> a
+        season for {seasons(years)} (prefers {seasons(askYears)}).
+      </p>
+      {note && <p className="muted">{note}</p>}
+      <div className="people-form">
+        <label>
+          <span className="label">SALARY / SEASON</span>
+          <input
+            type="number"
+            inputMode="numeric"
+            step={10000}
+            min={0}
+            value={salary}
+            onChange={(e) => setSalary(Number(e.target.value) || 0)}
+            disabled={busy || done}
+          />
+        </label>
+        <label>
+          <span className="label">SEASONS</span>
+          <select value={years} onChange={(e) => setYears(Number(e.target.value))} disabled={busy || done}>
+            {[1, 2, 3, 4, 5].map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="quick-offers">
+        {[0.85, 0.9, 0.95, 1].map((f) => (
+          <button key={f} className="chip" disabled={busy || done} onClick={() => setSalary(Math.round((askFor(years) * f) / 10000) * 10000)}>
+            {f === 1 ? 'Ask' : `${Math.round(f * 100)}%`}
+          </button>
+        ))}
+      </div>
+      {reply && (
+        <p className={`negotiation-reply ${reply.result}`}>{reply.message}</p>
+      )}
+      <ErrorBox error={error} />
+      <div className="cta-row">
+        {done ? (
+          <button className="cta" onClick={onClose}>{reply.result === 'accepted' ? 'DONE' : 'CLOSE'}</button>
+        ) : (
+          <>
+            {reply && reply.result === 'counter' && (
+              <button className="cta" onClick={() => { setSalary(reply.counter); offer(reply.counter); }} disabled={busy}>
+                ACCEPT {moneyShort(reply.counter)}
+              </button>
+            )}
+            <button className={`cta${reply && reply.result === 'counter' ? ' secondary' : ''}`} onClick={() => offer(salary)} disabled={busy || salary <= 0}>
+              {busy ? 'TALKING...' : 'MAKE OFFER'}
+            </button>
+            <button className="cta secondary" onClick={onClose} disabled={busy}>CANCEL</button>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function DriverMarketModal({ carNumber, onClose, onSigned, openDriver }) {
+  const [market, setMarket] = useState(null);
+  const [error, setError] = useState(null);
+  const [filter, setFilter] = useState('interested');
+  const [talking, setTalking] = useState(null);
+  const signedRef = React.useRef(false);
+
+  const load = () => api.driverMarket().then(setMarket).catch(setError);
+  useEffect(() => { load(); }, []);
+
+  if (talking) {
+    return (
+      <NegotiationModal
+        driver={talking.name}
+        carNumber={carNumber}
+        askSalary={talking.counter || talking.asking_salary}
+        askYears={talking.asking_years}
+        note={talking.note}
+        onClose={() => { setTalking(null); if (signedRef.current) onClose(); else load(); }}
+        onSigned={async () => { signedRef.current = true; await onSigned(); }}
+      />
+    );
+  }
+
+  const rows = market ? market.drivers.filter((d) => (filter === 'all' ? true : filter === 'prospects' ? d.type === 'prospect' : d.interested)) : [];
+
+  return (
+    <Modal title={`SIGN A DRIVER — #${carNumber}`} onClose={onClose}>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Free agents and prospects. Stars only talk to teams that can win{market ? ` (your team appeal: ${market.appeal})` : ''}.
+        Tap a driver to make an offer.
+      </p>
+      <div className="seg-toggle">
+        {[['interested', 'INTERESTED'], ['prospects', 'PROSPECTS'], ['all', 'ALL']].map(([k, label]) => (
+          <button key={k} className={filter === k ? 'active' : ''} onClick={() => setFilter(k)}>{label}</button>
+        ))}
+      </div>
+      <ErrorBox error={error} />
+      {!market ? <Loading /> : (
+        <div className="market-list">
+          {rows.length === 0 && <p className="muted">Nobody here right now.</p>}
+          {rows.map((d) => {
+            const blocked = !d.interested || d.closed_this_week;
+            return (
+              <div key={d.name} className={`market-row${blocked ? ' blocked' : ''}`}>
+                <div className="market-main">
+                  <div className="market-name">
+                    <DriverNameLink name={d.name} onOpen={openDriver} />
+                    {d.type === 'prospect' && <span className="tag small">PROSPECT</span>}
+                    {d.injured && <span className="tag small dnf">HURT</span>}
+                  </div>
+                  <div className="market-sub">
+                    Age {d.age} · <StarRating value={d.skill} size="sm" /> {d.skill}
+                  </div>
+                  {!d.interested && <div className="market-note">{d.note}</div>}
+                  {d.closed_this_week && <div className="market-note">Not taking calls until next week.</div>}
+                </div>
+                <div className="market-side">
+                  {d.interested && (
+                    <div className="market-ask">
+                      {moneyShort(d.counter || d.asking_salary)}<span className="muted"> × {d.asking_years}</span>
+                      {d.counter && <div className="market-note">his counter</div>}
+                    </div>
+                  )}
+                  <button className="cta secondary small" disabled={blocked} onClick={() => setTalking(d)}>OFFER</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function CrewChiefMarketModal({ car, onClose, onHired }) {
+  const [market, setMarket] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);
+
+  useEffect(() => { api.crewChiefMarket().then(setMarket).catch(setError); }, []);
+
+  const hire = async (cc) => {
+    setBusy(cc.id);
+    setError(null);
+    try {
+      await api.hireCrewChief(cc.id, car.number);
+      await onHired();
+      onClose();
+    } catch (err) {
+      setError(err);
+      setBusy(null);
+    }
+  };
+
+  const current = car.crew_chief && !car.crew_chief.interim ? car.crew_chief : null;
+
+  return (
+    <Modal title={`HIRE A CREW CHIEF — #${car.number}`} onClose={onClose}>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Setup helps qualifying and race pace, strategy helps on race day, and leadership keeps the driver happy
+        and builds chemistry faster. Hired at his asking terms.
+        {current && ` ${current.name} would be let go (${money(current.buyout)} buyout).`}
+      </p>
+      <ErrorBox error={error} />
+      {!market ? <Loading /> : (
+        <div className="market-list">
+          {market.crew_chiefs.map((cc) => (
+            <div key={cc.id} className={`market-row${cc.interested ? '' : ' blocked'}`}>
+              <div className="market-main">
+                <div className="market-name">{cc.name} <span className="overall-pill">{cc.overall}</span></div>
+                <div className="market-sub">
+                  Age {cc.age} · SET {cc.setup} · STR {cc.strategy} · LDR {cc.leadership}
+                </div>
+                <div className="market-sub muted">
+                  {cc.experience} yrs exp{cc.cup_wins ? ` · ${cc.cup_wins} Cup win${cc.cup_wins === 1 ? '' : 's'}` : ''}{cc.titles ? ` · ${cc.titles} title${cc.titles === 1 ? '' : 's'}` : ''}
+                </div>
+                {!cc.interested && <div className="market-note">{cc.note}</div>}
+              </div>
+              <div className="market-side">
+                {cc.interested && <div className="market-ask">{moneyShort(cc.asking_salary)}<span className="muted"> × {cc.asking_years}</span></div>}
+                <button className="cta secondary small" disabled={!cc.interested || busy !== null} onClick={() => hire(cc)}>
+                  {busy === cc.id ? '...' : 'HIRE'}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function ConfirmModal({ message, confirmLabel, onConfirm, onClose }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const go = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onConfirm();
+      onClose();
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div className="modal-card" style={{ maxWidth: '22.5rem' }}>
+        <p style={{ marginTop: 0 }}>{message}</p>
+        <ErrorBox error={error} />
+        <div className="cta-row">
+          <button className="cta danger" onClick={go} disabled={busy}>{busy ? '...' : confirmLabel}</button>
+          <button className="cta secondary" onClick={onClose} disabled={busy}>CANCEL</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The team
+// ---------------------------------------------------------------------------
+
+function RatingBar({ label, value }) {
+  const pct = Math.max(0, Math.min(100, value || 0));
+  return (
+    <div className="rating-bar">
+      <span className="rb-label">{label}</span>
+      <span className="rb-track"><span className="rb-fill" style={{ width: `${pct}%` }} /></span>
+      <span className="rb-value">{Math.round(value)}</span>
+    </div>
+  );
+}
+
+function CarCard({ car, status, onAction, openDriver }) {
+  const d = car.driver_info;
+  const cc = car.crew_chief && !car.crew_chief.interim ? car.crew_chief : null;
+  const pit = car.pit_crew;
+  return (
+    <div className="box car-card">
+      <div className="car-card-head">
+        <NumberBadge number={car.number} colors={car.number_colors} driverName={car.driver} size="md" />
+        <div className="car-card-tags">
+          <span className="tag small">{car.is_chartered ? 'CHARTERED' : 'OPEN'}</span>
+          <span className="muted">Car rating {car.effective_rating ?? '—'}</span>
+        </div>
+      </div>
+
+      <div className="person-block">
+        <div className="person-role">DRIVER</div>
+        {car.driver && d ? (
+          <>
+            <div className="person-name">
+              <DriverNameLink name={car.driver} onOpen={openDriver} />
+              <span className="muted"> · {d.age}</span>
+            </div>
+            <div className="person-line"><StarRating value={d.skill} size="sm" /> <span className="muted">{d.skill} overall</span></div>
+            <div className="person-line">
+              {money(d.salary)} / season · {d.starts_next_season ? `${seasons(d.years)} from next season` : `${seasons(d.years)} left`}
+              {d.expiring && <span className="tag small warn">EXPIRING</span>}
+            </div>
+            <div className="person-line">Morale <b className={`morale ${moraleClass(d.morale)}`}>{d.morale_label}</b> <span className="muted">({d.morale})</span></div>
+            <div className="person-actions">
+              <button className="cta secondary small" onClick={() => onAction('extend', car)}>RE-SIGN</button>
+              <button className="cta secondary small" onClick={() => onAction('release', car)}>RELEASE</button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="muted person-empty">No driver. This car sits out races until you sign one.</p>
+            <div className="person-actions">
+              <button className="cta small" onClick={() => onAction('sign', car)}>SIGN A DRIVER</button>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="person-block">
+        <div className="person-role">CREW CHIEF</div>
+        {cc ? (
+          <>
+            <div className="person-name">{cc.name} <span className="overall-pill">{cc.overall}</span> <span className="muted">· {cc.age}</span></div>
+            <RatingBar label="SETUP" value={cc.setup} />
+            <RatingBar label="STRATEGY" value={cc.strategy} />
+            <RatingBar label="LEADERSHIP" value={cc.leadership} />
+            {car.driver && cc.chemistry !== undefined && <RatingBar label="CHEMISTRY" value={cc.chemistry} />}
+            <div className="person-line">{money(cc.salary)} / season · {seasons(cc.years)} left</div>
+            <div className="person-actions">
+              <button className="cta secondary small" onClick={() => onAction('hire_cc', car)}>REPLACE</button>
+              <button className="cta secondary small" onClick={() => onAction('fire_cc', car)}>LET GO</button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="muted person-empty">An interim crew chief (50s across the board) is filling in.</p>
+            <div className="person-actions">
+              <button className="cta small" onClick={() => onAction('hire_cc', car)}>HIRE A CREW CHIEF</button>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="person-block">
+        <div className="person-role">PIT CREW</div>
+        <RatingBar label="RATING" value={pit.rating} />
+        <div className="person-line">{money(pit.upkeep)} / season to keep</div>
+        <div className="person-actions">
+          {pit.upgrade_cost ? (
+            <button className="cta secondary small" onClick={() => onAction('pit', car)} disabled={status.in_debt || status.budget < pit.upgrade_cost}>
+              TRAIN +5 — {moneyShort(pit.upgrade_cost)}
+            </button>
+          ) : <span className="muted">As good as it gets.</span>}
+        </div>
+        {pit.upgrade_cost && <div className="person-line muted small-text">Upkeep after: {money(pit.next_upkeep)} / season</div>}
+      </div>
+    </div>
+  );
+}
+
+function DecisionsBox({ status, onRefresh, onAction }) {
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState(null);
+  const decide = async (name, decision) => {
+    setBusy(name);
+    setError(null);
+    try {
+      await api.offerDecision(name, decision);
+      await onRefresh();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+  if (!status.season_over || (!status.offers.length && !status.expiring.length)) return null;
+  return (
+    <div className="box decisions-box">
+      <div className="box-title">OFFSEASON DECISIONS</div>
+      <p className="muted" style={{ marginTop: 0 }}>Settle these before running Silly Season. Anything left undecided lets the driver go.</p>
+      <ErrorBox error={error} />
+      {status.offers.map((o) => (
+        <div key={o.driver} className="decision-row">
+          <div>
+            <b>{o.driver}</b> has an offer from <b>{o.team}</b>: {money(o.salary)} for {seasons(o.years)}.
+            {o.unhappy && ' He is unhappy and wants out.'}
+            <div className="muted">Match it to keep him at {money(o.match_salary)} a season.</div>
+          </div>
+          <div className="person-actions">
+            <button className={`cta small${o.decision === 'match' ? '' : ' secondary'}`} disabled={busy !== null} onClick={() => decide(o.driver, 'match')}>
+              {o.decision === 'match' ? 'MATCHING ✓' : 'MATCH'}
+            </button>
+            <button className={`cta small${o.decision === 'decline' ? ' danger' : ' secondary'}`} disabled={busy !== null} onClick={() => decide(o.driver, 'decline')}>
+              {o.decision === 'decline' ? 'LETTING GO ✓' : 'LET GO'}
+            </button>
+          </div>
+        </div>
+      ))}
+      {status.expiring.map((name) => {
+        const car = status.cars.find((c) => c.driver === name);
+        return (
+          <div key={name} className="decision-row">
+            <div>
+              <b>{name}</b>'s contract is up. Re-sign him or he leaves at Silly Season.
+              {car && car.driver_info && <div className="muted">He's asking about {money(car.driver_info.extension_salary)} for {seasons(car.driver_info.extension_years)}.</div>}
+            </div>
+            <div className="person-actions">
+              {car && <button className="cta small" onClick={() => onAction('extend', car)}>RE-SIGN</button>}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function MoneyBox({ status }) {
+  const [showLast, setShowLast] = useState(false);
+  const ledger = showLast && status.last_ledger ? status.last_ledger : status.ledger;
+  const c = status.costs;
+  return (
+    <div className="box">
+      <div className="box-title">MONEY</div>
+      <div className="stat-strip">
+        <div><span className="label">PAYROLL / SEASON</span><span className="value">{moneyShort(c.total)}</span></div>
+        <div><span className="label">PER RACE WEEK</span><span className="value">{moneyShort(c.per_week)}</span></div>
+      </div>
+      <div className="money-breakdown muted">
+        Drivers {moneyShort(c.drivers)} · Crew chiefs {moneyShort(c.crew_chiefs)} · Pit crews {moneyShort(c.pit_crews)}
+      </div>
+      <div className="box-title-row" style={{ marginTop: '0.875rem' }}>
+        <div className="section-heading" style={{ margin: 0 }}>{ledger.year} BOOKS</div>
+        {status.last_ledger && (
+          <button className="small-toggle" onClick={() => setShowLast(!showLast)}>{showLast ? 'THIS SEASON' : 'LAST SEASON'}</button>
+        )}
+      </div>
+      {ledger.rows.length === 0 ? <p className="muted">Nothing booked yet.</p> : (
+        <table className="ledger-table">
+          <tbody>
+            {ledger.rows.map((r) => (
+              <tr key={r.key}>
+                <td>{r.label}</td>
+                <td className={r.amount < 0 ? 'neg' : 'pos'}>{money(r.amount)}</td>
+              </tr>
+            ))}
+            <tr className="ledger-total">
+              <td>Net</td>
+              <td className={ledger.net < 0 ? 'neg' : 'pos'}>{money(ledger.net)}</td>
+            </tr>
+          </tbody>
+        </table>
+      )}
+      <p className="muted small-text">Salaries and pit crew upkeep are paid each Cup race week. Prize money is paid for every car; the points fund at season's end.</p>
+    </div>
+  );
+}
+
+function NewsBox({ news }) {
+  if (!news || !news.length) return null;
+  return (
+    <div className="box">
+      <div className="box-title">TEAM NEWS</div>
+      <ul className="team-news">
+        {news.map((n, i) => (
+          <li key={i}><span className="muted">{n.year}{n.race ? ` · Wk ${n.race}` : ''}</span> {n.text}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function TeamStatusView({ status, onRecreateClick, onRefresh }) {
+  const { openDriver, Modals } = useNameCardModals();
+  const [popup, setPopup] = useState(null); // {kind, car}
   const [error, setError] = useState(null);
   const [expanding, setExpanding] = useState(false);
 
@@ -222,110 +643,126 @@ function CarsPanel({ status, onRefresh }) {
     }
   };
 
-  const handleRelease = async (seatNumber) => {
-    setBusySeat(seatNumber);
-    setError(null);
-    try {
-      await api.releaseTeammate(seatNumber);
-      await onRefresh();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusySeat(null);
+  const onAction = async (kind, car) => {
+    if (kind === 'pit') {
+      setError(null);
+      try {
+        await api.upgradePitCrew(car.number);
+        await onRefresh();
+      } catch (err) {
+        setError(err);
+      }
+      return;
     }
+    setPopup({ kind, car });
   };
+  const close = () => setPopup(null);
 
-  if (hiringSeat !== null) {
-    return (
-      <HireTeammatePanel
-        seatNumber={hiringSeat}
-        onCancel={() => setHiringSeat(null)}
-        onDone={async () => { setHiringSeat(null); await onRefresh(); }}
-      />
-    );
-  }
+  const emptyCars = status.cars.filter((c) => !c.driver).length;
 
   return (
-    <div className="box">
-      <div className="box-title">YOUR CARS</div>
-      <ErrorBox error={error} />
-      <div className="table-scroll">
-        <table>
-          <thead><tr><th>Car</th><th>Driver</th><th>Status</th><th>Rating</th><th></th></tr></thead>
-          <tbody>
-            {status.cars.map((car) => (
-              <tr key={car.number}>
-                <td><NumberBadge number={car.number} colors={car.number_colors} driverName={car.driver} size="sm" />{car.is_primary ? ' (Primary)' : ''}</td>
-                <td>{car.driver || <span className="muted">— open —</span>}</td>
-                <td>{car.is_chartered ? 'CHARTERED' : 'OPEN'}</td>
-                <td>{car.effective_rating ?? '—'}</td>
-                <td>
-                  {!car.driver ? (
-                    <button className="cta secondary" onClick={() => setHiringSeat(car.number)}>HIRE DRIVER</button>
-                  ) : !car.is_primary ? (
-                    <button
-                      className="cta secondary"
-                      onClick={() => handleRelease(car.number)}
-                      disabled={busySeat !== null}
-                    >
-                      {busySeat === car.number ? 'RELEASING...' : 'RELEASE'}
-                    </button>
-                  ) : null}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {status.can_expand ? (
-        <div className="cta-row" style={{ marginTop: '0.625rem' }}>
-          <button className="cta" onClick={handleExpand} disabled={expanding || status.budget < status.next_expansion_cost}>
-            {expanding ? 'EXPANDING...' : `ADD A CAR — $${status.next_expansion_cost.toLocaleString()}`}
-          </button>
-        </div>
-      ) : (
-        <p className="muted" style={{ marginTop: '0.625rem' }}>You've reached the maximum of {status.max_cars ?? 4} cars.</p>
-      )}
-    </div>
-  );
-}
-
-function TeamStatusView({ status, onRecreateClick, onRefresh }) {
-  return (
-    <div>
+    <div className="my-team">
       <div className="box">
         <div className="box-title">{status.team_name.toUpperCase()}</div>
         <div className="stat-strip">
-          <div><span className="label">CAR</span><span className="value"><NumberBadge number={status.number} colors={status.number_colors} size="sm" /></span></div>
-          <div><span className="label">DRIVER</span><span className="value">{status.driver}</span></div>
-          <div><span className="label">BUDGET</span><span className="value">${status.budget.toLocaleString()}</span></div>
-          <div><span className="label">RATING</span><span className="value"><StarRating value={status.car_rating} /></span></div>
-          <div><span className="label">STATUS</span><span className="value">{status.is_chartered ? 'CHARTERED' : 'OPEN'}</span></div>
+          <div><span className="label">BUDGET</span><span className="value" style={status.in_debt ? { color: 'var(--red)' } : undefined}>{moneyShort(status.budget)}</span></div>
+          <div><span className="label">CAR RATING</span><span className="value"><StarRating value={status.car_rating} /></span></div>
+          <div><span className="label">APPEAL</span><span className="value">{status.appeal}</span></div>
+          <div><span className="label">CARS</span><span className="value">{status.cars.length}</span></div>
         </div>
-        {!status.is_chartered && (
-          <p className="muted" style={{ marginTop: '0.625rem' }}>
-            Your team doesn't own a charter yet, so you aren't guaranteed a starting spot every week.
-            Visit the Upgrade Shop to buy one.
+        {status.in_debt && (
+          <p style={{ color: 'var(--red)', marginBottom: 0 }}>
+            Your team is in debt. You can't sign anyone or buy anything until prize money brings you back above zero.
           </p>
         )}
+        {emptyCars > 0 && (
+          <p className="gold" style={{ marginBottom: 0 }}>
+            {emptyCars === 1 ? 'One of your cars has' : `${emptyCars} of your cars have`} no driver and will sit out races.
+          </p>
+        )}
+        <p className="muted small-text" style={{ marginBottom: 0 }}>
+          Appeal (0–100) is what drivers and crew chiefs see: car rating, a charter, results and the people you have.
+          The best only talk to teams that can win.
+        </p>
         <div className="cta-row">
-          <Link to="/upgrade-shop" className="cta" style={{ textDecoration: 'none' }}>GO TO UPGRADE SHOP</Link>
-          <Link to="/race-weekend" className="cta secondary" style={{ textDecoration: 'none' }}>GO TO RACE WEEKEND</Link>
+          <Link to="/upgrade-shop" className="cta" style={{ textDecoration: 'none' }}>UPGRADE SHOP</Link>
+          <Link to="/race-weekend" className="cta secondary" style={{ textDecoration: 'none' }}>RACE WEEKEND</Link>
         </div>
       </div>
 
-      <CarsPanel status={status} onRefresh={onRefresh} />
+      <DecisionsBox status={status} onRefresh={onRefresh} onAction={onAction} />
+
+      <ErrorBox error={error} />
+      <div className="car-grid">
+        {status.cars.map((car) => (
+          <CarCard key={car.number} car={car} status={status} onAction={onAction} openDriver={openDriver} />
+        ))}
+      </div>
+
+      <div className="box">
+        {status.can_expand ? (
+          <>
+            <p className="muted" style={{ marginTop: 0 }}>
+              A new car comes with a pit crew; it needs a driver and a crew chief.
+            </p>
+            <button className="cta" onClick={handleExpand} disabled={expanding || status.in_debt || status.budget < status.next_expansion_cost}>
+              {expanding ? 'ADDING...' : `ADD A CAR — ${moneyShort(status.next_expansion_cost)}`}
+            </button>
+          </>
+        ) : (
+          <p className="muted" style={{ margin: 0 }}>You've reached the maximum of {status.max_cars ?? 4} cars.</p>
+        )}
+      </div>
+
+      <MoneyBox status={status} />
+      <NewsBox news={status.news} />
 
       <div className="box">
         <div className="box-title">START A DIFFERENT TEAM</div>
         <p className="muted">
-          Not happy with how things are going? You can start over with a new team and driver.
-          Your current driver will become a free agent and your old team's seat opens up for the AI.
+          Start over with a new team. Your drivers become free agents, your crew chiefs go back on the market,
+          and your old cars open up for the AI.
         </p>
         <div className="cta-row">
           <button className="cta danger" onClick={onRecreateClick}>START A NEW TEAM</button>
         </div>
       </div>
+
+      {popup && popup.kind === 'sign' && (
+        <DriverMarketModal carNumber={popup.car.number} onClose={close} onSigned={onRefresh} openDriver={openDriver} />
+      )}
+      {popup && popup.kind === 'extend' && popup.car.driver_info && (
+        <NegotiationModal
+          driver={popup.car.driver}
+          carNumber={popup.car.number}
+          askSalary={popup.car.driver_info.extension_salary}
+          askYears={popup.car.driver_info.extension_years}
+          extending
+          note={popup.car.driver_info.morale < 35 ? "He's unhappy, and it shows in his price." : null}
+          onClose={close}
+          onSigned={onRefresh}
+        />
+      )}
+      {popup && popup.kind === 'release' && (
+        <ConfirmModal
+          message={`Release ${popup.car.driver}? You pay half of what's left on his contract: ${money(popup.car.driver_info.buyout)}. His teammates won't love it.`}
+          confirmLabel="RELEASE"
+          onConfirm={async () => { await api.releaseDriver(popup.car.number); await onRefresh(); }}
+          onClose={close}
+        />
+      )}
+      {popup && popup.kind === 'hire_cc' && (
+        <CrewChiefMarketModal car={popup.car} onClose={close} onHired={onRefresh} />
+      )}
+      {popup && popup.kind === 'fire_cc' && (
+        <ConfirmModal
+          message={`Let ${popup.car.crew_chief.name} go? The buyout is ${money(popup.car.crew_chief.buyout)}, and an interim crew chief takes over until you hire someone.`}
+          confirmLabel="LET GO"
+          onConfirm={async () => { await api.fireCrewChief(popup.car.number); await onRefresh(); }}
+          onClose={close}
+        />
+      )}
+      <Modals />
     </div>
   );
 }
@@ -334,13 +771,13 @@ export default function MyTeamPage() {
   const { teamStatus, refreshTeamStatus, checking } = useGame();
   const [recreating, setRecreating] = useState(false);
 
-  const handleCreate = async (teamName, carNumber, driverName, numberColors) => {
-    await api.createTeam(teamName, carNumber, driverName, numberColors);
+  const handleCreate = async (teamName, carNumber, numberColors) => {
+    await api.createTeam(teamName, carNumber, numberColors);
     await refreshTeamStatus();
   };
 
-  const handleRecreate = async (teamName, carNumber, driverName, numberColors) => {
-    await api.recreateTeam(teamName, carNumber, driverName, numberColors);
+  const handleRecreate = async (teamName, carNumber, numberColors) => {
+    await api.recreateTeam(teamName, carNumber, numberColors);
     await refreshTeamStatus();
     setRecreating(false);
   };

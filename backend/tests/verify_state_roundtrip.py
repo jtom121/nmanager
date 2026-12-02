@@ -168,10 +168,15 @@ def check_player_prize_money_across_request_boundary():
                 car_number = candidate
                 break
 
-    create_result, create_error = api.api_create_team("Regression Test Racing", car_number, "Test Driver")
+    create_result, create_error = api.api_create_team("Regression Test Racing", car_number)
     if create_error:
         print(f"FAILED: could not create player team for prize-money check: {create_error}")
         return False
+    # Teams start with no driver (NMBeta 0.0.1.5): sign a free agent.
+    test_driver = engine.free_agents[0]
+    _, seat = engine.get_user_primary_seat(engine.team)
+    engine.sign_player_driver(test_driver, seat, 500000, 2)
+    prize_booked = lambda: ((engine.team.get("ledger") or {}).get(str(engine.current_year)) or {}).get("prize_money", 0)
 
     # An uncharted team can legitimately DNQ -- that's correct behavior,
     # not a bug, and earns no prize money either way, so it can't verify
@@ -183,7 +188,7 @@ def check_player_prize_money_across_request_boundary():
     # retry cap that should essentially never be hit in practice.
     max_attempts = 15
     for attempt in range(max_attempts):
-        budget_before = engine.team["budget"]
+        budget_before = prize_booked()
 
         pending = None
         _, pending = api.api_race_weekend_entry_list(pending)
@@ -200,9 +205,9 @@ def check_player_prize_money_across_request_boundary():
         pending = full_state.get(state.PENDING_RACE_SESSION_KEY)
         race_result, pending_after = api.api_race_weekend_run_race(pending)
 
-        budget_after = engine.team["budget"]
+        budget_after = prize_booked()
         finished_position = next(
-            (i + 1 for i, r in enumerate(race_result["race_results"]) if r["driver"] == "Test Driver"),
+            (i + 1 for i, r in enumerate(race_result["race_results"]) if r["driver"] == test_driver),
             None,
         )
 
@@ -216,7 +221,7 @@ def check_player_prize_money_across_request_boundary():
 
         if budget_after <= budget_before:
             print(
-                f"FAILED: player finished P{finished_position} but budget did not increase "
+                f"FAILED: player finished P{finished_position} but no prize money was booked "
                 f"(before=${budget_before:,}, after=${budget_after:,}) -- prize money was not "
                 f"credited across the request boundary."
             )

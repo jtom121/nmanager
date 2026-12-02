@@ -323,6 +323,9 @@ def restore_current():
                 payload = pickle.loads(zlib.decompress(f.read()))
         state.load_state(payload["state"])
         _main.CURRENT_STATE = state.dump_state()
+        # The race weekend / All-Star weekend in progress comes back too.
+        for key in (state.PENDING_RACE_SESSION_KEY, state.PENDING_ALLSTAR_SESSION_KEY):
+            _main.CURRENT_STATE[key] = payload["state"].get(key)
         _main.CURRENT_SLOT_NAME = payload.get("slot_name")
         return True
     except Exception:

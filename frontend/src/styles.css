@@ -1020,6 +1020,32 @@ tr.event-new td{ animation: event-reveal 0.6s ease-out; }
   .race-champ-grid .race-board-car > span:nth-child(2){ transform: none; margin-right: 0; }
   .race-champ-grid .race-board-car > span:first-child{ transform: scale(0.8); transform-origin: left center; margin: -0.18rem -0.4rem -0.18rem 0; }
 }
+/* Short screens (a phone turned sideways): the board can be taller than
+   the screen, which left no room for the events. Here the whole popup
+   scrolls as one, the board is compact, and the events follow it. */
+@media (max-height: 560px){
+  .modal-overlay:has(.race-events-card){ padding: 0.5rem 0.75rem; }
+  .modal-card.race-events-card{
+    display: block; max-height: none; margin-top: 0;
+    padding: 0.9rem 1.1rem 0.75rem;
+  }
+  .race-events-scroll{ overflow: visible; }
+  .race-events-title{ font-size: 1.5rem; }
+  .race-events-lapline{ margin-top: 0.5rem; padding: 0.4rem 0; }
+  .race-events-lap, .race-events-flag{ font-size: 1rem; }
+  .race-board{ padding: 0.4rem 0 0.2rem; }
+  .race-board-grid{ row-gap: 0.15rem; column-gap: 0.6rem; }
+  .race-board-car{ gap: 0.35rem; }
+  .race-board-car > span:nth-child(2){ transform: scale(0.8); transform-origin: left center; margin: -0.18rem -0.4rem -0.18rem 0; }
+  .race-board-pos{ min-width: 1.6rem; font-size: 0.88rem; }
+  .race-board-name, .race-board-heading{ font-size: 0.88rem; }
+  .race-board-divider{ margin: 0.35rem 0; }
+  .race-champ-grid{ row-gap: 0.15rem; column-gap: 0.6rem; }
+  .race-champ-num{ font-size: 0.88rem; }
+  .race-champ-head{ font-size: 0.66rem; }
+  .race-champ-grid .race-board-car > span:nth-child(2){ transform: none; margin-right: 0; }
+  .race-champ-grid .race-board-car > span:first-child{ transform: scale(0.8); transform-origin: left center; margin: -0.18rem -0.4rem -0.18rem 0; }
+}
 .race-events-card tr.event-row{ cursor: pointer; }
 .race-events-card tr.event-row:hover td{ background: rgba(255, 255, 255, 0.03); }
 .race-events-card tr.event-selected td{ background: rgba(212, 175, 55, 0.14); box-shadow: inset 0 1px 0 var(--gold), inset 0 -1px 0 var(--gold); }
@@ -1369,3 +1395,75 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
   margin-top: 0.75rem;
 }
 .country-grid label{ font-size: 0.9rem; display: flex; gap: 0.35rem; align-items: center; }
+
+/* Display Country: no flags on the Season Recap board (Offseason page and
+   the Silly Seasons lookup); popups opened from it still show them. */
+.recap-columns .driver-flag{ display: none; }
+
+/* ---- My Team: people (NMBeta 0.0.1.5) ---- */
+.gold{ color: var(--gold); }
+.small-text{ font-size: 0.82rem; }
+.tag.small{ font-size: 0.72rem; margin-left: 0.4rem; vertical-align: middle; }
+.tag.warn{ background: var(--gold-dim); color: var(--white); }
+.cta.small{ font-size: 0.78rem; padding: 0.4rem 0.7rem; }
+.car-grid{ display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 0 1rem; }
+.car-card-head{ display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.25rem; }
+.car-card-tags{ display: flex; flex-direction: column; gap: 0.2rem; align-items: flex-start; }
+.car-card-tags .tag.small{ margin-left: 0; }
+.person-block{ border-top: 1px solid var(--panel-light); padding-top: 0.7rem; margin-top: 0.7rem; }
+.person-role{ font-size: 0.7rem; letter-spacing: 0.12em; color: var(--gold); font-weight: 600; margin-bottom: 0.3rem; }
+.person-name{ font-weight: 600; font-size: 1.05rem; margin-bottom: 0.2rem; }
+.person-line{ font-size: 0.9rem; margin: 0.2rem 0; }
+.person-empty{ margin: 0.2rem 0 0; font-size: 0.9rem; }
+.person-actions{ display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; align-items: center; }
+.morale.good{ color: var(--green); }
+.morale.bad{ color: var(--red); }
+.overall-pill{ display: inline-block; min-width: 1.9em; text-align: center; font-size: 0.8rem; font-weight: 700; padding: 0.05em 0.4em; border-radius: 0.3em; background: var(--gold); color: var(--navy-deep); vertical-align: middle; }
+.rating-bar{ display: grid; grid-template-columns: 6.2rem 1fr 2rem; align-items: center; gap: 0.5rem; font-size: 0.78rem; margin: 0.25rem 0; }
+.rb-label{ color: var(--blue-text); letter-spacing: 0.06em; }
+.rb-track{ height: 0.45rem; background: var(--navy-deep); border-radius: 0.25rem; overflow: hidden; }
+.rb-fill{ display: block; height: 100%; background: var(--gold); border-radius: 0.25rem; }
+.rb-value{ text-align: right; font-weight: 600; }
+.decisions-box{ border-color: var(--gold-dim); }
+.decision-row{ display: flex; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; align-items: center; padding: 0.6rem 0; border-top: 1px solid var(--panel-light); }
+.decision-row:first-of-type{ border-top: none; }
+.money-breakdown{ font-size: 0.85rem; margin-top: 0.5rem; }
+.ledger-table{ width: 100%; }
+.ledger-table td:last-child{ text-align: right; white-space: nowrap; }
+.ledger-table .pos{ color: var(--green); }
+.ledger-table .neg{ color: var(--red); }
+.ledger-total td{ font-weight: 700; }
+.team-news{ list-style: none; margin: 0; padding: 0; }
+.team-news li{ padding: 0.4rem 0; border-top: 1px solid var(--panel-light); font-size: 0.9rem; }
+.team-news li:first-child{ border-top: none; }
+.people-modal-title{ padding-right: 2.5rem; }
+.people-form{ display: flex; gap: 0.75rem; flex-wrap: wrap; margin: 0.75rem 0 0.5rem; }
+.people-form label{ display: flex; flex-direction: column; gap: 0.25rem; }
+.people-form label:first-child{ flex: 1 1 10rem; }
+.people-form .label{ font-size: 0.7rem; letter-spacing: 0.1em; color: var(--blue-text); }
+.people-form input, .people-form select{ font-size: 1rem; padding: 0.45rem 0.5rem; }
+.quick-offers{ display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.chip{ background: var(--navy); color: var(--white); border: 1px solid var(--panel-light); border-radius: 1rem; padding: 0.25rem 0.75rem; font-size: 0.8rem; cursor: pointer; }
+.chip:disabled{ opacity: 0.5; }
+.negotiation-reply{ padding: 0.55rem 0.7rem; border-radius: 0.4rem; background: var(--navy); border-left: 3px solid var(--panel-light); }
+.negotiation-reply.accepted{ border-left-color: var(--green); }
+.negotiation-reply.counter{ border-left-color: var(--gold); }
+.negotiation-reply.rejected, .negotiation-reply.closed, .negotiation-reply.refused{ border-left-color: var(--red); }
+.seg-toggle{ display: flex; gap: 0; margin-bottom: 0.6rem; }
+.seg-toggle button{ flex: 1; background: var(--navy); color: var(--blue-text); border: 1px solid var(--panel-light); padding: 0.4rem 0.3rem; font-size: 0.75rem; letter-spacing: 0.06em; cursor: pointer; }
+.seg-toggle button:first-child{ border-radius: 0.4rem 0 0 0.4rem; }
+.seg-toggle button:last-child{ border-radius: 0 0.4rem 0.4rem 0; }
+.seg-toggle button.active{ background: var(--gold); color: var(--navy-deep); border-color: var(--gold); font-weight: 700; }
+.market-list{ display: flex; flex-direction: column; }
+.market-row{ display: flex; justify-content: space-between; gap: 0.75rem; align-items: center; padding: 0.6rem 0; border-top: 1px solid var(--panel-light); }
+.market-row:first-child{ border-top: none; }
+.market-row.blocked .market-main{ opacity: 0.6; }
+.market-main{ min-width: 0; flex: 1; }
+.market-name{ font-weight: 600; }
+.market-sub{ font-size: 0.82rem; margin-top: 0.15rem; }
+.market-note{ font-size: 0.78rem; color: var(--blue-text); margin-top: 0.15rem; }
+.market-side{ display: flex; flex-direction: column; align-items: flex-end; gap: 0.3rem; flex-shrink: 0; }
+.market-ask{ font-weight: 600; font-size: 0.9rem; text-align: right; }
+
+.my-team p, .people-modal p{ font-size: 0.92rem; line-height: 1.45; }
+.my-team p.small-text, .people-modal p.small-text{ font-size: 0.82rem; }

@@ -214,11 +214,13 @@ function UpgradeDriverTab() {
   const cars = (teamStatus && teamStatus.cars) || [];
   const driverOptions = cars.filter((c) => c.driver).map((c) => c.driver);
   const [selectedDriver, setSelectedDriver] = useState(null);
-  const activeDriver = selectedDriver || (teamStatus && teamStatus.driver);
+  const activeDriver = selectedDriver || (teamStatus && teamStatus.driver) || driverOptions[0] || null;
 
   const { data, error, loading, refetch } = useApiData(() => api.upgradeDriverStatus(activeDriver), [activeDriver]);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState(null);
+
+  const noDriver = teamStatus && !driverOptions.length;
 
   const handleBuy = async (statKey, points) => {
     setBusy(true);
@@ -234,6 +236,13 @@ function UpgradeDriverTab() {
     }
   };
 
+  if (noDriver) {
+    return (
+      <div className="box">
+        <p className="muted" style={{ margin: 0 }}>None of your cars has a driver yet. Sign one on the My Team page.</p>
+      </div>
+    );
+  }
   if (loading) return <Loading />;
   if (error) {
     if (error.status === 404) return <NoTeamYet />;
