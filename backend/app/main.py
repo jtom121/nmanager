@@ -2439,6 +2439,14 @@ def extra_series_action(action: str, req: ExtraSeriesRequest):
     return result
 
 
+@app.get("/api/driver-countries")
+def driver_countries():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_driver_countries()
+
+
 @app.get("/api/commissioner/series-settings")
 def series_settings():
     require_active_game()

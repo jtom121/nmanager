@@ -9,6 +9,7 @@ import LowerSeriesWinsSections from './LowerSeriesWinsSections';
 import StarRating from './StarRating';
 import { DRIVER_STATS, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField } from '../pages/EditorPage';
 import ConfirmDialog, { isConfirmSkipped } from './ConfirmDialog';
+import { getSettings } from '../settings';
 
 const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
 
@@ -465,13 +466,84 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
 // during a Chase; empty everywhere else).
 export const ChaseDriversContext = React.createContext(null);
 
+// ---- Settings -> Display Country: a flag before driver names -------------
+
+const COUNTRY_CODES = {
+  USA: 'US', Canada: 'CA', Mexico: 'MX', 'México': 'MX', Australia: 'AU', Brazil: 'BR', Brasil: 'BR',
+  'New Zealand': 'NZ', Japan: 'JP', Germany: 'DE', France: 'FR', Italy: 'IT', Spain: 'ES', Netherlands: 'NL',
+  Ireland: 'IE', Belgium: 'BE', Czechia: 'CZ', 'Czech Republic': 'CZ', 'Puerto Rico': 'PR', Argentina: 'AR',
+  'South Africa': 'ZA', Sweden: 'SE', Austria: 'AT', Poland: 'PL', Finland: 'FI', Russia: 'RU', India: 'IN',
+  China: 'CN', 'South Korea': 'KR', Greece: 'GR', Switzerland: 'CH', Denmark: 'DK', Norway: 'NO', Portugal: 'PT',
+  Venezuela: 'VE', Colombia: 'CO', Chile: 'CL', Uruguay: 'UY', Thailand: 'TH', Malaysia: 'MY', Monaco: 'MC',
+};
+// England/Scotland/Wales use the subdivision-flag tag sequences.
+const SUBDIVISION_FLAGS = { England: 'gbeng', Scotland: 'gbsct', Wales: 'gbwls' };
+
+export function countryFlag(country) {
+  if (!country) return null;
+  const sub = SUBDIVISION_FLAGS[country];
+  if (sub) {
+    return String.fromCodePoint(0x1F3F4, ...[...sub].map((c) => 0xE0000 + c.charCodeAt(0)), 0xE007F);
+  }
+  const code = COUNTRY_CODES[country];
+  if (!code) return null;
+  return String.fromCodePoint(...[...code].map((c) => 0x1F1E6 + c.charCodeAt(0) - 65));
+}
+
+// Every driver's country, fetched once and again after moving to another
+// page (new drivers turn up as the game goes on).
+let countryMap = null;
+let countryRequest = null;
+const countryListeners = new Set();
+function loadCountries() {
+  if (countryRequest) return;
+  countryRequest = api.driverCountries()
+    .then((map) => { countryMap = map || {}; countryListeners.forEach((f) => f()); })
+    .catch(() => { countryRequest = null; });
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('hashchange', () => { if (countryRequest) { countryRequest = null; loadCountries(); } });
+}
+
+export function DriverFlag({ name }) {
+  const on = !!getSettings().displayCountry;
+  const [, refresh] = React.useState(0);
+  React.useEffect(() => {
+    if (!on) return undefined;
+    const listener = () => refresh((x) => x + 1);
+    countryListeners.add(listener);
+    loadCountries();
+    return () => { countryListeners.delete(listener); };
+  }, [on]);
+  if (!on || !countryMap || !name) return null;
+  const country = countryMap[name];
+  const flag = countryFlag(country);
+  if (!flag) return null;
+  return <span className="driver-flag" role="img" aria-label={country} title={country}>{flag}</span>;
+}
+
 export function DriverNameLink({ name, onOpen, children }) {
   const chaseDrivers = React.useContext(ChaseDriversContext);
   if (!name) return null;
   const chase = chaseDrivers && chaseDrivers.has(name);
+  // The flag goes right after the name, kept with its last word so a
+  // narrow column never wraps the flag onto a line by itself.
+  let label = children ?? name;
+  if (children == null && getSettings().displayCountry) {
+    const words = String(name).split(' ');
+    const last = words.pop();
+    label = (
+      <>
+        {words.length ? `${words.join(' ')} ` : ''}
+        <span className="driver-name-last">{last}<DriverFlag name={name} /></span>
+      </>
+    );
+  } else {
+    label = <>{label}<DriverFlag name={name} /></>;
+  }
   return (
     <button className={chase ? 'driver-name-link chase-driver' : 'driver-name-link'} onClick={() => onOpen(name)}>
-      {children ?? name}
+      {label}
     </button>
   );
 }

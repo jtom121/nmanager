@@ -387,6 +387,7 @@ export const api = {
   seriesInfo: () => get('/api/series'),
   updateSeries: (body) => post('/api/commissioner/series', body),
   seriesSettings: () => get('/api/commissioner/series-settings'),
+  driverCountries: () => get('/api/driver-countries'),
   updateSeriesSettings: (key, data) => post(`/api/commissioner/series-settings/${key}`, { data }),
   ownCarSchedule: (key) => get(`/api/commissioner/own-car-schedule/${key}`),
   saveOwnCarSchedule: (key, weeks) => post(`/api/commissioner/own-car-schedule/${key}`, { weeks }),

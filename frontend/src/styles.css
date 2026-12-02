@@ -597,6 +597,17 @@ button:focus-visible, a:focus-visible{
 .driver-name-link:hover{ color: var(--gold); text-decoration: underline; text-underline-offset: 3px; }
 /* Chase drivers on race weekend entry lists, qualifying and results. */
 .driver-name-link.chase-driver{ color: var(--yellow); }
+.driver-name-last{ white-space: nowrap; }
+/* Settings -> Display Country: the flag after a driver's name, kept no
+   taller than the text beside it. */
+.driver-flag{
+  display: inline-block;
+  font-size: 0.78em;
+  line-height: 1;
+  margin-left: 0.3em;
+  vertical-align: 0.05em;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
 
 /* When a DriverNameLink/TeamNameLink sits inside a .stat-strip .value, it
    should look like the gold pixel-font stat text it is replacing, not the

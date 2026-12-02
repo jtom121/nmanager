@@ -61,6 +61,23 @@ function WatchRacesPanel() {
   );
 }
 
+function DisplayCountryPanel() {
+  const [enabled, setEnabled] = useState(!!getSettings().displayCountry);
+  const choose = (value) => { saveSettings({ displayCountry: value }); setEnabled(value); };
+  return (
+    <div className="box">
+      <div className="section-heading">DISPLAY COUNTRY</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Shows each driver's country flag to the right of their name in standings, results, rosters and elsewhere.
+      </p>
+      <div className="cta-row">
+        <button className={enabled ? 'nav-btn active' : 'nav-btn'} onClick={() => choose(true)}>On</button>
+        <button className={!enabled ? 'nav-btn active' : 'nav-btn'} onClick={() => choose(false)}>Off</button>
+      </div>
+    </div>
+  );
+}
+
 function AutosavePanel() {
   const [settings, setSettings] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -231,6 +248,7 @@ export default function SettingsPage() {
       </div>
 
       <WatchRacesPanel />
+      <DisplayCountryPanel />
       <AutosavePanel />
 
       <ExportLeaguePanel />

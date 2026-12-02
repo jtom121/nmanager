@@ -8374,6 +8374,36 @@ DEFAULT_AGE_NOTES = {
 }
 
 
+COUNTRY_ALIASES = {"United States": "USA", "U.S.": "USA", "US": "USA", "United Kingdom": "England", "UK": "England"}
+
+
+def _driver_country(source):
+    """A driver's country: their nationality, else the last part of their
+    hometown ("Monterrey, Nuevo León, Mexico" -> Mexico)."""
+    if not isinstance(source, dict):
+        return None
+    country = source.get("nationality")
+    if not country:
+        home = str(source.get("home") or "").strip()
+        country = home.split(",")[-1].strip() if home else None
+    if not country:
+        return None
+    return COUNTRY_ALIASES.get(country, country)
+
+
+def api_driver_countries():
+    """{driver name: country} for everyone the game knows (Settings ->
+    Display Country shows a flag next to driver names)."""
+    out = {}
+    for group in (engine.retired_drivers_history, engine.iroc_outsiders(), engine.prospects, engine.drivers):
+        for source in group or []:
+            name = source.get("name") if isinstance(source, dict) else None
+            country = _driver_country(source)
+            if name and country:
+                out[name] = country
+    return out
+
+
 def api_series_settings():
     return {
         "series": [_series_settings_row(k) for k in engine.SERIES_KEYS],
