@@ -2013,6 +2013,20 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
 
     reg_races = chase["regular_season_races"] if chase else None
     field_size = chase["field_size"] if chase else 0
+    # The same rules as the drivers' Chase/Playoffs (older seasons' stored
+    # settings lack the newer options; today's settings stand in).
+    new_playoffs = bool(chase) and chase.get("format") == "playoffs" and chase.get("rounds") is not None
+    def _opt(name, fallback):
+        return chase.get(name, fallback) if chase else fallback
+    wild_cards = _opt("wild_cards", int(engine.get_series_setting("cup", "wild_cards") or 0))
+    wi_qualify = _opt("win_and_in_qualifies", engine.win_and_in_qualifies("cup"))
+    wi_advance = _opt("win_and_in_advances", engine.win_and_in_advances("cup"))
+    use_pp = _opt("playoff_points", bool(engine.get_series_setting("cup", "playoff_points")))
+    po_win = _opt("po_per_win", int(engine.get_series_setting("cup", "po_per_win") or 0))
+    po_stage = _opt("po_per_stage", int(engine.get_series_setting("cup", "po_per_stage") or 0))
+    qualifiers = _opt("qualifiers", field_size)
+    playoff_pts = {}          # car number -> playoff points (Playoffs format)
+    round_start_idx = None
     chase_started = False
     chase_field = []          # numbers, by seed
     alive = []                # playoffs: numbers still in contention
@@ -2067,6 +2081,14 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
             number = owner_key.get(number, number)
             if number in cars and race.get(key.replace("_number", "")) not in (None, "N/A"):
                 cars[number]["stage_wins"] += 1
+                if new_playoffs and use_pp and po_stage:
+                    playoff_pts[number] = playoff_pts.get(number, 0) + po_stage
+        if new_playoffs and use_pp and po_win:
+            results = race.get("results") or []
+            if results and not results[0].get("disqualified"):
+                n0 = str(results[0].get("number"))
+                n0 = owner_key.get(n0, n0)
+                playoff_pts[n0] = playoff_pts.get(n0, 0) + po_win
 
         if not chase:
             continue
@@ -2078,19 +2100,41 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
             length, cut, rounds = chase["round_length"], chase["eliminations"], chase["rounds"]
             bases = chase.get("round_bases") or [2000 + 1000 * i for i in range(rounds + 1)]
             if playoff_round <= rounds and idx - reg_races == playoff_round * length - 1:
-                target = max(2, field_size - playoff_round * cut)
-                ranked = sorted(alive, key=sort_key)
-                eliminated.update(ranked[target:])
-                alive = ranked[:target]
+                target = max(2, qualifiers - playoff_round * cut)
+                winners = []
+                if wi_advance:
+                    first = reg_races + (playoff_round - 1) * length
+                    for j in range(first, idx + 1):
+                        rr = races[j] if j < len(races) else None
+                        res = (rr or {}).get("results") or []
+                        if res:
+                            w = str(res[0].get("number"))
+                            w = owner_key.get(w, w) if j == idx else w
+                            if w in alive and w not in winners:
+                                winners.append(w)
+                by_points = sorted(alive, key=sort_key)
+                advancing = winners[:target] + [n for n in by_points if n not in winners][:max(0, target - len(winners[:target]))]
+                eliminated.update(n for n in alive if n not in advancing)
                 playoff_round += 1
-                for number in alive:
-                    cars[number]["points"] = bases[min(playoff_round - 1, len(bases) - 1)]
+                final_round = playoff_round > rounds
+                base = bases[min(playoff_round - 1, len(bases) - 1)]
+                for number in advancing:
+                    cars[number]["points"] = base + (playoff_pts.get(number, 0) if use_pp and not final_round else 0)
+                alive = sorted(advancing, key=lambda n: -cars[n]["points"])
             if is_final and playoff_round > rounds and chase.get("final_races", 1) == 1:
-                finish = [str(r.get("number")) for r in race.get("results", []) if str(r.get("number")) in alive]
-                if finish:
-                    champ = finish[0]
-                    highest_other = max((c["points"] for n, c in cars.items() if n != champ), default=0)
-                    cars[champ]["points"] = max(cars[champ]["points"], highest_other + 1)
+                # As the drivers': final-round points plus this race's
+                # finishing points only, always in finishing order.
+                results = race.get("results", [])
+                finish = [owner_key.get(str(r.get("number")), str(r.get("number"))) for r in results]
+                finish = [n for n in finish if n in alive]
+                finish += [n for n in alive if n not in finish]
+                pos = {owner_key.get(str(r.get("number")), str(r.get("number"))): i for i, r in enumerate(results, start=1)}
+                table = engine.series_points_table("cup")
+                base = bases[-1]
+                values = engine.strict_title_order(finish, lambda n: base + (
+                    table[pos[n] - 1] if n in pos and pos[n] <= len(table) else 0))
+                for n, pts in values.items():
+                    cars[n]["points"] = pts
         elif chase_started and chase["format"] == "playoffs":
             # Round cutoffs and reseeds, then the Championship 4 finale.
             r1, r2, r3, _final = _owner_playoff_boundaries(chase["chase_races"])
@@ -2123,11 +2167,22 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
             for position, number in enumerate(ranked, start=1):
                 regular_season[number] = {"position": position, "points": cars[number]["points"]}
             eligible = [n for n in ranked if cars[n]["full_time"]]
-            chase_field = eligible[:field_size]
-            if chase.get("format") == "playoffs" and chase.get("round_bases"):
+            wins = {n: cars[n]["wins"] for n in eligible}
+            if new_playoffs:
+                chase_field = engine.choose_postseason_field(eligible, wins, qualifiers, win_and_in=wi_qualify)
+                if use_pp:
+                    for i, n in enumerate(eligible[:len(engine.PLAYOFF_REGULAR_SEASON_BONUS)]):
+                        playoff_pts[n] = playoff_pts.get(n, 0) + engine.PLAYOFF_REGULAR_SEASON_BONUS[i]
+                rank = {n: i for i, n in enumerate(eligible)}
+                for number in chase_field:
+                    cars[number]["points"] = chase["round_bases"][0] + (playoff_pts.get(number, 0) if use_pp else 0)
+                chase_field = sorted(chase_field, key=lambda n: (-cars[n]["points"], rank[n]))
+            elif chase.get("format") == "playoffs" and chase.get("round_bases"):
+                chase_field = eligible[:field_size]
                 for number in chase_field:
                     cars[number]["points"] = chase["round_bases"][0]
             else:
+                chase_field = engine.choose_postseason_field(eligible, wins, field_size, wild_cards=wild_cards)
                 for seed_points, number in zip(engine.build_seed_points_table(len(chase_field)), chase_field):
                     cars[number]["points"] = seed_points
             alive = list(chase_field)

@@ -9358,11 +9358,17 @@ def get_current_owner_chase_settings():
         "regular_season_races": REGULAR_SEASON_RACES,
         "chase_races": CHASE_RACES,
     }
+    out["wild_cards"] = int(get_series_setting("cup", "wild_cards") or 0)
     if out["format"] == "playoffs":
         shape = playoff_structure("cup")
         out.update({"round_length": shape["round_length"], "eliminations": shape["eliminations"],
                     "rounds": shape["rounds"], "final_races": shape["final_races"],
-                    "round_bases": playoff_round_bases("cup")})
+                    "round_bases": playoff_round_bases("cup"), "qualifiers": shape["qualifiers"],
+                    "win_and_in_qualifies": win_and_in_qualifies("cup"),
+                    "win_and_in_advances": win_and_in_advances("cup"),
+                    "playoff_points": bool(get_series_setting("cup", "playoff_points")),
+                    "po_per_win": int(get_series_setting("cup", "po_per_win") or 0),
+                    "po_per_stage": int(get_series_setting("cup", "po_per_stage") or 0)})
     return out
 
 
@@ -29284,9 +29290,20 @@ def get_owner_race_points(session, result, position):
     if result.get("disqualified"):
         return 0
     points = POINTS_SYSTEM[position - 1] if 1 <= position <= len(POINTS_SYSTEM) else 0
-    points += (session.get("stage_points") or {}).get(result.get("driver"), 0)
+    bonus = (session.get("stage_points") or {}).get(result.get("driver"), 0)
+    # The same bonuses the driver earns (NMBeta-0.0.3.1): the Commissioner's
+    # fastest lap value, leading a lap, leading the most laps, the pole.
     if result.get("fastest_lap"):
-        points += FASTEST_LAP_BONUS_POINTS
+        bonus += int(get_series_setting("cup", "fastest_lap_bonus") or 0)
+    race_results = session.get("race_results") or []
+    pole_name = (get_pole_result(session) or {}).get("driver")
+    most_led = max(race_results, key=lambda r: r.get("laps_led", 0) or 0, default=None)
+    most_laps_name = most_led["driver"] if most_led and (most_led.get("laps_led") or 0) > 0 else None
+    bonus += series_bonus_points("cup", result, pole_name, most_laps_name)
+    if session.get("double_points"):
+        points *= 2
+        bonus *= 2
+    points += bonus
     number = str(result.get("number", "?"))
     for key in ("duel1_results", "duel2_results"):
         for duel_position, duel_row in enumerate(session.get(key) or [], start=1):
@@ -29408,6 +29425,7 @@ def build_saved_race_result(session, race_index):
         "weather_type": session.get("weather_type", "clear"),
         "weather_note": session.get("weather_note", ""),
         "most_laps_led_driver": session.get("most_laps_led", {}).get("driver") if session.get("most_laps_led") else "N/A",
+        "owner_bonus_counted": True,
         "most_laps_led": session.get("most_laps_led", {}).get("laps_led", 0) if session.get("most_laps_led") else 0,
         "fastest_lap": dict(session["fastest_lap"]) if session.get("fastest_lap") else None,
         "standings_after": build_post_race_standings(
@@ -40475,3 +40493,43 @@ def repair_doubleheader_rounds():
         if all(len(g) == per and len(set(g)) == 1 for g in groups):
             continue
         d["rounds"] = [t for t in rounds for _ in range(per)]
+
+
+
+def repair_owner_bonus_points():
+    """Before 0.0.3.1 a car's owner points left out the bonuses its driver
+    earned (the Commissioner's fastest lap value, leading a lap, leading the
+    most laps, the pole) and the double-points finale. This season's saved
+    races get them added once, with today's settings. Earlier seasons keep
+    the owner standings they finished with."""
+    fl = int(get_series_setting("cup", "fastest_lap_bonus") or 0)
+    lead = int(get_series_setting("cup", "lap_leader_bonus") or 0)
+    most = int(get_series_setting("cup", "most_laps_led_bonus") or 0)
+    pole = int(get_series_setting("cup", "pole_bonus") or 0)
+    double_ok = series_postseason("cup")[0] in ("chase", "full_season") and bool(get_series_setting("cup", "double_points_finale"))
+    for idx, race in enumerate(race_history):
+        if not race or race.get("owner_bonus_counted"):
+            continue
+        race["owner_bonus_counted"] = True
+        rows = race.get("results") or []
+        if not any("owner_points" in r for r in rows):
+            continue
+        double = double_ok and idx == len(schedule) - 1
+        for row in rows:
+            if "owner_points" not in row or row.get("disqualified"):
+                continue
+            add = 0
+            fast = race.get("fastest_lap")
+            fast = fast.get("driver") if isinstance(fast, dict) else fast
+            if fl != FASTEST_LAP_BONUS_POINTS and row.get("driver") and row.get("driver") == fast:
+                add += fl - FASTEST_LAP_BONUS_POINTS
+            if lead and (row.get("laps_led") or 0) > 0:
+                add += lead
+            if most and row.get("driver") and row.get("driver") == race.get("most_laps_led_driver"):
+                add += most
+            if pole and row.get("driver") and row.get("driver") == race.get("pole"):
+                add += pole
+            if double:
+                # The finale's finish and stage points were also counted once.
+                add += row.get("owner_points", 0) + add
+            row["owner_points"] = (row.get("owner_points") or 0) + add

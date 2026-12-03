@@ -826,6 +826,7 @@ def load_state(state: dict):
     # seats (and saves from before the people system are converted).
     engine.sync_player_people()
     engine.ensure_prospect_potentials()
+    engine.repair_owner_bonus_points()
     if engine.player_team_exists():
         engine.ensure_crew_chief_market()
     # Caches built from the previous game's history don't carry over (ids
