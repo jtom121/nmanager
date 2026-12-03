@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import React, { useState } from 'react';
 import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
@@ -149,6 +150,35 @@ function SillySeasonResults({ result }) {
   );
 }
 
+/** What Silly Season will do to the player's team, so nobody leaves
+ * without warning. */
+function PlayerTeamPreview({ preview }) {
+  if (!preview) return null;
+  const { leaving = [], staying = [], cc_leaving: ccLeaving = [], dev_ending: devEnding = [], arriving = [] } = preview;
+  const nothing = !leaving.length && !ccLeaving.length && !devEnding.length && !arriving.length && !staying.length && !preview.switching_to;
+  return (
+    <div className="box decisions-box" style={{ marginTop: '0.75rem' }}>
+      <div className="box-title">YOUR TEAM AT SILLY SEASON</div>
+      {nothing && <p className="muted" style={{ margin: 0 }}>Everyone on your team stays.</p>}
+      {leaving.length > 0 && (
+        <p style={{ color: 'var(--gold)' }}>
+          Leaving: {leaving.map((l) => `${l.name} (${l.why})`).join(', ')}.
+        </p>
+      )}
+      {staying.length > 0 && <p className="muted">Staying: {staying.map((l) => `${l.name} (${l.why})`).join(', ')}.</p>}
+      {ccLeaving.length > 0 && <p className="muted">Crew chiefs whose contracts end: {ccLeaving.map((c) => `${c.name} (#${c.car})`).join(', ')}.</p>}
+      {devEnding.length > 0 && <p className="muted">Development deals ending: {devEnding.join(', ')}.</p>}
+      {arriving.length > 0 && <p className="muted">Joining: {arriving.map((a) => `${a.name} from ${a.from_team} (#${a.car})`).join(', ')}.</p>}
+      {preview.switching_to && <p className="muted">Switching manufacturers to {preview.switching_to}.</p>}
+      {(leaving.length > 0 || ccLeaving.length > 0 || devEnding.length > 0) && (
+        <div className="cta-row" style={{ marginTop: '0.5rem' }}>
+          <Link to="/my-team" className="cta secondary" style={{ textDecoration: 'none' }}>RE-SIGN ON MY TEAM</Link>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function OffseasonPage() {
   const { refreshMenuState, refreshTeamStatus } = useGame();
   const { data: status, error: statusError, loading: statusLoading, refetch } = useApiData(
@@ -207,6 +237,7 @@ export default function OffseasonPage() {
           promote prospects, and create/close/edit teams yourself, then advance the league to {status.current_year + 1}.
         </p>
       )}
+      <PlayerTeamPreview preview={status.player_team} />
       <ErrorBox error={runError} onRetry={handleRun} />
       <div className="cta-row">
         <button className="cta" onClick={handleRun} disabled={running}>

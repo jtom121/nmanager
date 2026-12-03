@@ -24038,6 +24038,7 @@ def run_qualifying(session):
             continue
 
         car_rating = get_effective_car_rating(entry["team_data"], entry["seat"])
+        car_rating += player_track_car_delta(entry["team_data"], track_type)
         track_rating_weight = 0.55 if track_type == "road_course" else 0.25
         # Dirt: the short-track rating does most of the work; overall skill
         # and the car count for about half what they do anywhere else.
@@ -24849,6 +24850,7 @@ def create_race_incidents(race_results, track_type, session=None):
 
         wreck_chance = (profile["wreck"] + max(0, aggression - 85) // 3 - max(0, consistency - 85) // 4) * distance
         mechanical_chance = (profile["mechanical"] + max(0, 78 - result.get("car_rating", 75)) // 2) * distance
+        mechanical_chance *= player_reliability_factor(result)
         tire_chance = profile["tire"] * distance
         spin_chance = (profile["spin"] + max(0, aggression - 90) // 2) * distance
 
@@ -38854,7 +38856,8 @@ def driver_asking_terms(name):
     short = need - appeal
     note = ""
     if short > 12:
-        return None, None, f"{name} isn't interested in a team at your level yet (team appeal {appeal}, wants about {round(need)})."
+                return None, None, (f"{name} isn't interested in a team at your level yet (team appeal {appeal}, wants about {round(need)})."
+                            if need <= 100 else f"{name} only talks to contenders (team appeal {appeal}).")
     if short > 0:
         value *= 1 + 0.025 * short
         note = f"{_ln(name)} wants a premium to join a team at your level."
@@ -39128,6 +39131,8 @@ def player_people_after_cup_race(session):
     dev = sum(c.get("salary", 0) for c in (team.get("dev_contracts") or {}).values())
     if dev:
         player_spend(dev / weeks, "development_salaries")
+    car_dev_after_race()
+    pay_manufacturer_support()
     # Morale and chemistry for the drivers who raced.
     expected = _expected_finishes(results)
     by_driver = {r.get("driver"): (i + 1, r) for i, r in enumerate(results)}
@@ -39249,6 +39254,10 @@ def player_people_season_end(completed_year):
                 get_driver_data(name)["contract_years"] = c["years"]
             team.setdefault("morale", {})[name] = min(100, team["morale"].get(name, 60) + 10)
             add_team_news(f"You matched {offer['team']}'s offer: {name} stays at ${offer['match_salary']:,} a season.")
+        elif decisions.get(name) != "decline" and not offer.get("expiring"):
+            # Under contract and the player didn't let him go: he stays.
+            team.setdefault("morale", {})[name] = max(0, team["morale"].get(name, 60) - 5)
+            add_team_news(f"{name} stays under contract after you turned down {offer['team']}'s approach.")
         else:
             release_player_driver(name, reason="signed_elsewhere")
             add_team_news(f"{name} leaves to sign with {offer['team']}.")
@@ -39343,6 +39352,8 @@ def player_people_new_season():
                 cc[key] = max(40, cc.get(key, 60) - rng.choice([0, 1, 2]))
     team["talks"] = {}
     dev_people_new_season()
+    car_dev_new_season()
+    refresh_player_mfr_tier(current_year - 1)
     ensure_crew_chief_market()
     sync_player_people()
 
@@ -39430,6 +39441,9 @@ def sync_player_people():
         add_team_news("Your team now has real people: drivers on contracts, a crew chief and a pit crew for every car. See My Team.")
         team["people_version"] = PEOPLE_VERSION
     sync_dev_program()
+    sync_car_dev()
+    if not team.get("mfr_tier"):
+        refresh_player_mfr_tier(current_year - 1, announce=False)
     sync_player_primary_driver()
 
 
@@ -39652,3 +39666,677 @@ def sync_dev_program():
             contracts.pop(name)
         elif p.get("team") != team.get("team_name"):
             p["team"] = team.get("team_name")
+
+
+# --- Offseason warnings, Skip Ahead keeps, poaching (NMBeta-0.0.1.9) -----------------
+
+POACH_PREMIUM = 1.10   # what it takes to pull a driver away from his team
+
+
+def player_offseason_preview():
+    """Who leaves and who arrives when Silly Season runs, from the
+    decisions made so far. Read-only (shown on My Team and the Offseason
+    page)."""
+    if not player_team_exists():
+        return None
+    offers = {o["driver"]: o for o in rival_offers_for_player_drivers()}
+    decisions = team.get("offer_decisions") or {}
+    leaving, staying = [], []
+    for name in player_team_driver_names():
+        c = signed_contract(name) or {}
+        o = offers.get(name)
+        expiring = c.get("years", 1) <= 1 and not c.get("starts_next_season")
+        if o:
+            d = decisions.get(name)
+            if d == "match":
+                staying.append({"name": name, "why": f"matched {o['team']}'s offer"})
+            elif d == "decline" or expiring:
+                leaving.append({"name": name, "why": f"signs with {o['team']}" + ("" if d else " (no decision made)")})
+            else:
+                staying.append({"name": name, "why": "under contract (offer not accepted)"})
+        elif expiring:
+            leaving.append({"name": name, "why": "contract ends"})
+    cc_leaving = [{"name": cc.get("name"), "car": car} for car, cc in (team.get("crew_chiefs") or {}).items()
+                  if cc.get("years", 1) <= 1 and not cc.get("starts_next_season")]
+    dev_ending = [n for n, c in (team.get("dev_contracts") or {}).items()
+                  if c.get("years", 1) <= 1 and not c.get("starts_next_season")]
+    arriving = [{"name": n, **{k: v for k, v in deal.items() if k in ("car", "from_team", "salary", "years", "fee")}}
+                for n, deal in (team.get("poach_deals") or {}).items()]
+    switch = (team.get("mfr_decision") or {}).get("make") if (team.get("mfr_decision") or {}).get("year") == current_year else None
+    return {"leaving": leaving, "staying": staying, "cc_leaving": cc_leaving,
+            "dev_ending": dev_ending, "arriving": arriving, "switching_to": switch}
+
+
+def auto_keep_player_people():
+    """Skip Ahead runs Silly Season with nobody at the desk: keep the team
+    together where the money allows -- re-sign expiring drivers at their
+    asking price, match rival offers, renew crew chiefs and development
+    deals. Anything unaffordable is let go as usual."""
+    if not player_team_exists():
+        return
+    kept = []
+    offers = {o["driver"]: o for o in rival_offers_for_player_drivers()}
+    decisions = team.setdefault("offer_decisions", {})
+    for name, o in offers.items():
+        if team.get("budget", 0) >= o["match_salary"] // 4:
+            decisions.setdefault(name, "match")
+    for name in list(player_team_driver_names()):
+        c = signed_contract(name) or {}
+        if name in offers or c.get("years", 1) > 1 or c.get("starts_next_season"):
+            continue
+        d = get_driver_data(name) or {}
+        if d.get("age", 30) >= 45:
+            continue  # let the veterans go
+        salary = max(_round_money(driver_market_value(name)), c.get("salary", 0))
+        if team.get("budget", 0) < salary // 4:
+            continue
+        seat = player_seat_for_driver(name)
+        if seat is not None:
+            sign_player_driver(name, seat, salary, _preferred_years(d.get("age", 30)))
+            kept.append(name)
+    for cc in (team.get("crew_chiefs") or {}).values():
+        if cc.get("years", 1) <= 1 and not cc.get("starts_next_season") and cc.get("age", 45) < CC_RETIRE_AGE - 1:
+            cc["years"] = 3  # 2 more seasons once this one comes off
+            kept.append(cc.get("name"))
+    for name, c in (team.get("dev_contracts") or {}).items():
+        if c.get("years", 1) <= 1 and not c.get("starts_next_season"):
+            c["years"] = 3
+            kept.append(name)
+    if kept:
+        add_team_news("Skip Ahead kept your team together: re-signed " + ", ".join(kept) + ".")
+
+
+def _poach_driver_ok(name):
+    """(team_data, seat, reason) for an AI Cup driver the player may try to
+    sign for next season; reason is set when he can't be approached."""
+    team_data, seat = find_team_and_seat(name)
+    if not team_data or not seat or team_data.get("closed") or is_user_team_data(team_data):
+        return None, None, "He isn't driving for another Cup team."
+    if is_driver_announced_final_season(name):
+        return team_data, seat, f"{name} has announced this is his final season."
+    if is_pending_announced_retirement_seat(team_data, seat):
+        return team_data, seat, "That seat's driver is already moving on."
+    d = get_driver_data(name) or {}
+    if d.get("age", 30) >= 44:
+        return team_data, seat, f"{name} is near retirement and staying put."
+    return team_data, seat, None
+
+
+def poach_release_fee(name):
+    """What his team wants to let him out of the rest of his deal (0 when it
+    ends this season)."""
+    d = get_driver_data(name) or {}
+    left_after = max(0, d.get("contract_years", 1) - 1)
+    return _round_money(driver_market_value(name) * left_after * 0.5) if left_after else 0
+
+
+def poach_asking_terms(name):
+    """(salary, years, note) he wants to leave for the player's team next
+    season, or (None, None, why)."""
+    team_data, seat, reason = _poach_driver_ok(name)
+    if reason:
+        return None, None, reason
+    ask, years, note = driver_asking_terms(name)
+    if ask is None:
+        return None, None, note
+    gap = get_effective_car_rating(team_data, seat) - (get_effective_car_rating(player_team_data(), player_active_seats()[0]) if player_active_seats() else 70)
+    premium = POACH_PREMIUM * (1 + 0.02 * max(0, gap))
+    note = f"He'd be leaving {team_data.get('name')}" + (", a better ride" if gap > 2 else "") + "."
+    return _round_money(ask * premium), years, note
+
+
+def player_car_free_next_season(seat):
+    """A player car has room for a new driver next season: no driver, or
+    one whose contract ends (and who hasn't been re-signed)."""
+    name = seat.get("driver")
+    if not name:
+        return True
+    c = signed_contract(name) or {}
+    return c.get("years", 1) <= 1 and not c.get("starts_next_season")
+
+
+def resolve_poach_deals():
+    """Silly Season, after the player's own expirations and before the AI's
+    offseason: drivers who agreed to join the player for next season move
+    over (his old car opens up for the AI)."""
+    if not player_team_exists():
+        return
+    deals = team.get("poach_deals") or {}
+    for name, deal in list(deals.items()):
+        seats = player_active_seats()
+        seat = next((s for s in seats if str(s.get("number")) == str(deal.get("car")) and not s.get("driver")), None) \
+            or next((s for s in seats if not s.get("driver")), None)
+        if seat is None:
+            add_team_news(f"{name}'s move falls through: none of your cars is free for him.")
+            continue
+        if not get_driver_data(name):
+            add_team_news(f"{name}'s move falls through: he's no longer racing.")
+            continue
+        fee = deal.get("fee", 0)
+        if fee and team.get("budget", 0) < fee:
+            add_team_news(f"{name}'s move falls through: you couldn't pay {deal.get('from_team')}'s ${fee:,} release fee.")
+            continue
+        if fee:
+            player_spend(fee, "transfer_fees")
+        old_team, old_seat = find_team_and_seat(name)
+        if old_seat is not None and not is_user_team_data(old_team):
+            old_seat["driver"] = ""
+        if name in free_agents:
+            free_agents.remove(name)
+        sign_player_driver(name, seat, deal["salary"], deal["years"])
+        add_team_news(f"{name} joins {team['team_name']} from {deal.get('from_team')} in the #{seat.get('number')}.")
+    team["poach_deals"] = {}
+
+
+# --- Car development (NMBeta-0.0.2.0): player team only ----------------------------
+# Four areas (engine, aero, chassis, suspension) make up a rating for each
+# kind of track; the overall car rating (team_data["car_rating"], used
+# everywhere else) is their average. Parts are quick, small gains (each once
+# per rules season); R&D projects take race weeks and can come out better
+# or worse than planned. Reliability scales mechanical failures. Facilities
+# make projects better and protect gains at the offseason rules reset.
+
+CAR_AREAS = ("engine", "aero", "chassis", "suspension")
+CAR_AREA_LABELS = {"engine": "Engine", "aero": "Aero", "chassis": "Chassis", "suspension": "Suspension", "reliability": "Reliability"}
+CAR_TRACK_WEIGHTS = {
+    "intermediate": {"engine": 0.30, "aero": 0.40, "chassis": 0.15, "suspension": 0.15},
+    "superspeedway": {"engine": 0.45, "aero": 0.45, "chassis": 0.05, "suspension": 0.05},
+    "short_track": {"engine": 0.15, "aero": 0.10, "chassis": 0.40, "suspension": 0.35},
+    "road_course": {"engine": 0.20, "aero": 0.15, "chassis": 0.30, "suspension": 0.35},
+}
+CAR_TRACK_LABELS = {"intermediate": "Intermediates", "superspeedway": "Superspeedways", "short_track": "Short tracks", "road_course": "Road courses"}
+CAR_RULES_BASELINE = 70
+CAR_RULES_RESET_SHARE = 0.25      # of the gain above the baseline, lost each offseason
+RELIABILITY_NEUTRAL = 70
+
+CAR_PARTS = {
+    # key: (area, label, gain, base cost, reliability change, description)
+    "intake_exhaust": ("engine", "Intake & exhaust tuning", 1.5, 128000, -1, "More air in, more out."),
+    "cylinder_heads": ("engine", "Cylinder head program", 3.0, 304000, -3, "Big power, harder on the engine."),
+    "cooling_oil": ("engine", "Cooling & oil system", 0.5, 96000, 4, "Runs cooler and lasts longer."),
+    "splitter_skirts": ("aero", "Splitter & side skirts", 1.5, 128000, 0, "More front downforce."),
+    "body_shape": ("aero", "Body shape refinement", 3.0, 320000, 0, "Less drag and more downforce, within the rules."),
+    "rear_deck": ("aero", "Rear deck & spoiler work", 1.0, 88000, 0, "Balance in traffic."),
+    "light_components": ("chassis", "Lightweight components", 2.0, 176000, -2, "Weight off where it matters."),
+    "frame_rails": ("chassis", "Stiffer frame rails", 2.5, 240000, 0, "A more consistent platform."),
+    "brake_package": ("chassis", "Brake package", 1.0, 96000, 2, "Better stopping, fewer brake failures."),
+    "shock_program": ("suspension", "Shock program", 2.0, 160000, 0, "Grip over bumps and curbs."),
+    "springs_bars": ("suspension", "Springs & sway bars", 1.5, 120000, 0, "Tunes the balance for each track."),
+    "geometry": ("suspension", "Suspension geometry rework", 3.0, 336000, -1, "A new way to put the tires on the track."),
+    "durability_testing": ("reliability", "Durability testing", 4.0, 200000, 0, "Find the weak parts before a race does."),
+    "quality_control": ("reliability", "Quality control upgrade", 3.0, 120000, 0, "Fewer bad parts reach the car."),
+}
+CAR_PROJECT_SIZES = {
+    # size: (label, weeks, base cost, target gain on an area; reliability projects gain x2)
+    "small": ("Small", 4, 240000, 3.0),
+    "medium": ("Medium", 8, 600000, 6.0),
+    "major": ("Major", 14, 1450000, 11.0),
+}
+CAR_FACILITIES = {
+    # key: (label, areas it helps, description)
+    "wind_tunnel": ("Wind tunnel", ("aero",), "Better aero projects and parts; keeps more aero gains at rules resets."),
+    "engine_shop": ("Engine shop", ("engine", "reliability"), "Better engine and reliability projects; keeps more engine gains."),
+    "simulator": ("Simulator", ("chassis", "suspension"), "Better chassis and suspension projects; keeps more of those gains."),
+    "fab_shop": ("Fabrication shop", tuple(CAR_AREAS) + ("reliability",), "Every project finishes a week sooner per level; a third project slot at level 2."),
+}
+FACILITY_COSTS = [1500000, 3000000, 5000000]   # to reach level 1, 2, 3
+FACILITY_UPKEEP_PER_LEVEL = 100000              # per season
+
+
+def car_dev():
+    """The player's car development record (created from the car rating
+    for teams and saves from before it)."""
+    if not player_team_exists():
+        return None
+    cd = team.get("car_dev")
+    if not isinstance(cd, dict):
+        start = float((player_team_data() or {}).get("car_rating", team.get("car_rating", 70)))
+        cd = team["car_dev"] = {
+            "areas": {a: start for a in CAR_AREAS},
+            "reliability": float(RELIABILITY_NEUTRAL),
+            "facilities": {k: 0 for k in CAR_FACILITIES},
+            "parts": {},
+            "projects": [],
+            "last_rating": round(start),
+        }
+    for k in CAR_FACILITIES:
+        cd.setdefault("facilities", {}).setdefault(k, 0)
+    cd.setdefault("projects", [])
+    cd.setdefault("parts", {})
+    return cd
+
+
+def car_track_ratings(cd=None):
+    cd = cd or car_dev()
+    if not cd:
+        return {}
+    return {t: round(sum(cd["areas"][a] * w for a, w in weights.items()), 1) for t, weights in CAR_TRACK_WEIGHTS.items()}
+
+
+def car_overall_rating(cd=None):
+    ratings = car_track_ratings(cd)
+    return sum(ratings.values()) / len(ratings) if ratings else 70
+
+
+def sync_car_dev():
+    """Keep the overall car rating (what the rest of the game reads) equal to
+    the areas' average. If something else changed the rating (an inspection
+    penalty, the Editor), the areas move by the same amount."""
+    cd = car_dev()
+    if not cd:
+        return
+    td = player_team_data()
+    if not td:
+        return
+    stored = td.get("car_rating", cd.get("last_rating"))
+    if stored is not None and cd.get("last_rating") is not None and stored != cd["last_rating"]:
+        shift = stored - cd["last_rating"]
+        for a in CAR_AREAS:
+            cd["areas"][a] = max(40.0, min(99.0, cd["areas"][a] + shift))
+    rating = int(max(40, min(99, round(car_overall_rating(cd)))))
+    td["car_rating"] = rating
+    team["car_rating"] = rating
+    cd["last_rating"] = rating
+
+
+def player_track_car_delta(team_data, track_type):
+    """Added to a player car's rating at this kind of track (its track
+    rating minus the overall)."""
+    if not player_team_exists() or not team_data or team_data.get("name") != team.get("team_name"):
+        return 0
+    cd = car_dev()
+    kind = "short_track" if track_type == "dirt_track" else track_type
+    ratings = car_track_ratings(cd)
+    if kind not in ratings:
+        return 0
+    return ratings[kind] - car_overall_rating(cd) + player_mfr_race_bonus()
+
+
+def player_reliability_factor(result):
+    """Multiplier on a player car's mechanical failure chance."""
+    if not player_team_exists() or result.get("team") != team.get("team_name"):
+        return 1.0
+    rel = (car_dev() or {}).get("reliability", RELIABILITY_NEUTRAL)
+    return max(0.35, min(2.0, 1 + (RELIABILITY_NEUTRAL - rel) / 50))
+
+
+def _area_cost_factor(area):
+    cd = car_dev()
+    if area == "reliability" or not cd:
+        return 1.0
+    return 1.06 ** max(0.0, cd["areas"][area] - CAR_RULES_BASELINE)
+
+
+def _facility_level_for(area):
+    cd = car_dev() or {}
+    levels = [lvl for k, lvl in (cd.get("facilities") or {}).items()
+              if k != "fab_shop" and area in CAR_FACILITIES[k][1]]
+    return max(levels) if levels else 0
+
+
+def car_part_cost(key):
+    area, _, _, base, _, _ = CAR_PARTS[key]
+    return _round_money(base * _area_cost_factor(area) * (1 - player_mfr_discount()))
+
+
+def _apply_area_gain(area, gain):
+    cd = car_dev()
+    if area == "reliability":
+        cd["reliability"] = max(10.0, min(99.0, cd["reliability"] + gain))
+    else:
+        cd["areas"][area] = max(40.0, min(99.0, cd["areas"][area] + gain))
+
+
+def buy_car_part(key):
+    cd = car_dev()
+    area, label, gain, _, rel, _ = CAR_PARTS[key]
+    cost = car_part_cost(key)
+    player_spend(cost, "car_parts")
+    gain = gain * (1 + 0.05 * _facility_level_for(area))
+    _apply_area_gain(area, gain)
+    if rel:
+        _apply_area_gain("reliability", rel)
+    cd["parts"].setdefault(str(current_year), []).append(key)
+    sync_car_dev()
+    return cost, gain
+
+
+def car_project_slots():
+    return 3 if (car_dev() or {}).get("facilities", {}).get("fab_shop", 0) >= 2 else 2
+
+
+def car_project_quote(area, size, aggressive=False):
+    label, weeks, base, target = CAR_PROJECT_SIZES[size]
+    if area == "reliability":
+        target *= 2
+        base *= 0.6
+    fab = (car_dev() or {}).get("facilities", {}).get("fab_shop", 0)
+    lvl = _facility_level_for(area)
+    cost = _round_money(base * _area_cost_factor(area) * (1.25 if aggressive else 1) * (1 - player_mfr_discount()))
+    target = target * (1.4 if aggressive and area != "reliability" else 1)
+    spread = max(0.1, 0.3 - 0.04 * lvl + (0.1 if aggressive else 0))
+    mean = 1 + 0.08 * lvl
+    return {
+        "area": area, "size": size, "aggressive": bool(aggressive and area != "reliability"),
+        "weeks": max(2, weeks - fab), "cost": cost, "target": round(target, 1),
+        "expected_low": round(target * max(0.2, mean - spread), 1),
+        "expected_high": round(target * min(1.7, mean + spread), 1),
+        "reliability_cost": round(target * 0.6, 1) if aggressive and area != "reliability" else 0,
+        "mean": mean, "spread": spread,
+    }
+
+
+def start_car_project(area, size, aggressive=False):
+    cd = car_dev()
+    q = car_project_quote(area, size, aggressive)
+    player_spend(q["cost"], "car_rnd")
+    pid = f"p{current_year}{current_race}{len(cd['projects'])}{random.randint(100, 999)}"
+    cd["projects"].append({
+        "id": pid, "area": area, "size": size, "aggressive": q["aggressive"],
+        "weeks_total": q["weeks"], "weeks_left": q["weeks"], "cost": q["cost"], "target": q["target"],
+        "mean": q["mean"], "spread": q["spread"], "reliability_cost": q["reliability_cost"],
+        "started": [current_year, current_race],
+    })
+    return q
+
+
+def _finish_car_project(p):
+    roll = random.gauss(p["mean"], p["spread"])
+    roll = max(0.15, min(1.8, roll))
+    gain = p["target"] * roll
+    _apply_area_gain(p["area"], gain)
+    if p.get("reliability_cost"):
+        _apply_area_gain("reliability", -p["reliability_cost"] * random.uniform(0.6, 1.2))
+    if roll >= 1.3:
+        verdict = "a breakthrough"
+    elif roll >= 0.85:
+        verdict = "on target"
+    elif roll >= 0.5:
+        verdict = "disappointing"
+    else:
+        verdict = "mostly a miss"
+    label = CAR_AREA_LABELS[p["area"]]
+    unit = "reliability" if p["area"] == "reliability" else label.lower()
+    add_team_news(f"{CAR_PROJECT_SIZES[p['size']][0]} {label.lower()} project finished: {verdict} (+{gain:.1f} {unit}).")
+    return gain
+
+
+def advance_car_projects(weeks=1):
+    cd = car_dev()
+    if not cd:
+        return
+    still = []
+    for p in cd["projects"]:
+        p["weeks_left"] = p.get("weeks_left", 0) - weeks
+        if p["weeks_left"] <= 0:
+            _finish_car_project(p)
+        else:
+            still.append(p)
+    cd["projects"] = still
+    sync_car_dev()
+
+
+def cancel_car_project(pid):
+    cd = car_dev()
+    p = next((x for x in cd["projects"] if x["id"] == pid), None)
+    if p is None:
+        return None
+    cd["projects"].remove(p)
+    refund = _round_money(p["cost"] * 0.25 * max(0, p["weeks_left"]) / max(1, p["weeks_total"])) if p["weeks_left"] > 0 else 0
+    if refund:
+        player_earn(refund, "car_rnd")
+    return refund
+
+
+def facility_upgrade_cost(key):
+    lvl = (car_dev() or {}).get("facilities", {}).get(key, 0)
+    return FACILITY_COSTS[lvl] if lvl < len(FACILITY_COSTS) else None
+
+
+def build_facility(key):
+    cd = car_dev()
+    cost = facility_upgrade_cost(key)
+    player_spend(cost, "facilities")
+    cd["facilities"][key] += 1
+    return cost
+
+
+def car_dev_after_race():
+    """Each Cup race week: projects move a week, and facilities cost upkeep."""
+    cd = car_dev()
+    if not cd:
+        return
+    upkeep = sum(cd["facilities"].values()) * FACILITY_UPKEEP_PER_LEVEL
+    if upkeep:
+        player_spend(upkeep / max(1, len(schedule)), "facility_upkeep")
+    advance_car_projects(1)
+
+
+def car_dev_new_season():
+    """Offseason: the rules change. Part of each area's gain above the
+    baseline is lost (less with the area's facility), reliability settles
+    back a little, parts can be fitted again, and projects get 8 weeks of
+    winter work."""
+    cd = car_dev()
+    if not cd:
+        return
+    lost = 0.0
+    for a in CAR_AREAS:
+        above = cd["areas"][a] - CAR_RULES_BASELINE
+        if above > 0:
+            share = max(0.05, CAR_RULES_RESET_SHARE - 0.05 * _facility_level_for(a))
+            cd["areas"][a] -= above * share
+            lost += above * share
+    cd["reliability"] += (RELIABILITY_NEUTRAL - cd["reliability"]) * 0.25
+    cd["parts"] = {k: v for k, v in cd["parts"].items() if k == str(current_year)}
+    before = round(car_overall_rating(cd), 1)
+    sync_car_dev()
+    if lost > 0.5:
+        add_team_news(f"New rules for {current_year}: your car lost some of its edge (overall now {round(car_overall_rating(cd))}).")
+    pending = cd.pop("pending_switch", None)
+    if pending:
+        _apply_area_gain("engine", pending.get("engine", 0))
+        if pending.get("parts"):
+            _apply_area_gain(pending["parts"]["area"], pending["parts"]["gain"])
+        sync_car_dev()
+    advance_car_projects(8)
+
+
+# --- Manufacturer hierarchy, support and offers (NMBeta-0.0.2.1) -------------------
+# Each make ranks its teams (car, charters, last season's wins and owner
+# finish). Where the player's team sits decides what the make gives it:
+# money every race week, a discount on parts and projects, and factory data
+# worth a little on race day. At season's end other makes sometimes offer a
+# deal to switch: cash, a facility level and/or a parts package, and a
+# promised place in their hierarchy for two seasons.
+
+MFR_TIERS = {
+    1: {"label": "Factory team", "support": 1200000, "discount": 0.25, "race_bonus": 1.0},
+    2: {"label": "Key partner", "support": 600000, "discount": 0.15, "race_bonus": 0.5},
+    3: {"label": "Customer team", "support": 200000, "discount": 0.05, "race_bonus": 0.0},
+}
+MFR_SWITCH_ENGINE_COST = 3.0   # engine area lost learning a new make's engine
+
+
+def _team_hierarchy_score(t, year):
+    seats = [s for s in t.get("seats", []) if not is_inactive_seat(s)]
+    score = t.get("car_rating", 70) + 3 * sum(1 for s in seats if is_chartered_seat(s))
+    numbers = {str(s.get("number")) for s in seats}
+    races = race_history if year == current_year else race_winner_history.get(year) or []
+    wins = sum(1 for r in races if r and (r.get("results") or [{}])[0].get("team") == t.get("name"))
+    score += 2 * wins
+    best = None
+    for row in _owner_rows_cached(year):
+        if row.get("team") == t.get("name"):
+            best = row["position"] if best is None else min(best, row["position"])
+    if best:
+        score += max(0, 30 - best) * 0.3
+    return score
+
+
+_OWNER_ROWS_CACHE = {}
+
+
+def _owner_rows_cached(year):
+    """Owner ranks for a finished season are fixed, so they're cached; the
+    season in progress is recomputed (keyed by races run)."""
+    key = (league_start_year, year, current_race if year == current_year else None, id(race_winner_history.get(year)))
+    if key not in _OWNER_ROWS_CACHE:
+        if len(_OWNER_ROWS_CACHE) > 20:
+            _OWNER_ROWS_CACHE.clear()
+        _OWNER_ROWS_CACHE[key] = owner_points_rank_rows(year)
+    return _OWNER_ROWS_CACHE[key]
+
+
+def owner_points_rank_rows(year):
+    """[{number, team, position}] of a season's owner points (from saved
+    results; cheap version for the hierarchy)."""
+    races = race_history if year == current_year else race_winner_history.get(year)
+    pts = owner_points_by_car(races) if races else {}
+    team_of = {}
+    for race in races or []:
+        for row in (race or {}).get("results") or []:
+            team_of[str(row.get("number"))] = row.get("team")
+    ranked = sorted(pts.items(), key=lambda kv: -kv[1])
+    return [{"number": n, "team": team_of.get(n), "position": i + 1} for i, (n, _) in enumerate(ranked)]
+
+
+def manufacturer_hierarchy(make, year=None, extra_team=None):
+    """[(team_name, score, tier)] for a make, best first. extra_team: a
+    team dict scored as if it ran this make (for offers)."""
+    year = year if year is not None else current_year
+    pool = [t for t in teams if not t.get("closed") and t.get("manufacturer") == make and get_race_eligible_seats(t)]
+    if extra_team is not None and extra_team not in pool:
+        pool.append(extra_team)
+    ranked = sorted(pool, key=lambda t: -_team_hierarchy_score(t, year))
+    out = []
+    for i, t in enumerate(ranked):
+        tier = 1 if i == 0 else 2 if i <= 2 and len(ranked) > 3 or i == 1 else 3
+        out.append((t.get("name"), round(_team_hierarchy_score(t, year), 1), tier))
+    return out
+
+
+def player_mfr_tier():
+    """The player's tier with his make: the stored one (set at creation and
+    each offseason), or a promised one while a switch deal's promise holds."""
+    if not player_team_exists():
+        return 3
+    tier = team.get("mfr_tier") or 3
+    lock = team.get("mfr_tier_lock") or {}
+    if lock.get("until", 0) >= current_year:
+        tier = min(tier, lock.get("tier", 3))
+    return tier
+
+
+def refresh_player_mfr_tier(year=None, announce=True):
+    if not player_team_exists():
+        return
+    td = player_team_data()
+    if not td:
+        return
+    old = team.get("mfr_tier")
+    tier = next((tr for name, _, tr in manufacturer_hierarchy(td.get("manufacturer"), year) if name == td.get("name")), 3)
+    team["mfr_tier"] = tier
+    shown = player_mfr_tier()
+    if announce and old and shown != old:
+        word = "moves you up to" if shown < old else "drops you to"
+        add_team_news(f"{td.get('manufacturer')} {word} {MFR_TIERS[shown]['label'].lower()} status.")
+
+
+def player_mfr_discount():
+    return MFR_TIERS[player_mfr_tier()]["discount"] if player_team_exists() else 0
+
+
+def player_mfr_race_bonus():
+    return MFR_TIERS[player_mfr_tier()]["race_bonus"] if player_team_exists() else 0
+
+
+def pay_manufacturer_support():
+    """A race week's share of the make's support."""
+    if not player_team_exists():
+        return
+    amount = MFR_TIERS[player_mfr_tier()]["support"] / max(1, len(schedule))
+    player_earn(amount, "manufacturer_support")
+
+
+def manufacturer_offers():
+    """Season over: other makes' offers to switch (seeded, so the same
+    every time they're looked at and when Silly Season applies one)."""
+    if not player_team_exists() or current_race < len(schedule):
+        return []
+    td = player_team_data()
+    current = td.get("manufacturer")
+    makes = [m for m in get_active_manufacturers() if m != current and m not in manufacturers_left_nascar]
+    if not makes:
+        return []
+    counts = {m: sum(1 for t in teams if not t.get("closed") and t.get("manufacturer") == m and get_race_eligible_seats(t)) for m in makes}
+    avg = sum(counts.values()) / len(counts)
+    appeal = player_team_appeal()
+    wins = sum(1 for r in race_winner_history.get(current_year, []) if r and r.get("winner") in player_team_driver_names())
+    offers = []
+    for m in makes:
+        rng = _people_rng("mfroffer", current_year, m)
+        eager = 1 + max(0, (avg - counts[m]) / max(1, avg))
+        chance = (0.18 + appeal / 400 + 0.04 * min(wins, 5)) * eager
+        if rng.random() > chance:
+            continue
+        hierarchy = manufacturer_hierarchy(m, extra_team=td)
+        projected = next((tr for name, _, tr in hierarchy if name == td.get("name")), 3)
+        promised = max(1, projected - (1 if eager > 1.2 or appeal >= 55 else 0))
+        offer = {"make": m, "tier": promised, "tier_label": MFR_TIERS[promised]["label"],
+                 "cash": _round_money(rng.uniform(0.4, 1.6) * 1000000 * eager * (1.3 if promised == 1 else 1)),
+                 "facility": None, "parts": None, "years": 2,
+                 "engine_cost": MFR_SWITCH_ENGINE_COST}
+        cd = car_dev() or {}
+        if rng.random() < 0.5:
+            options = [k for k in ("wind_tunnel", "engine_shop", "simulator") if (cd.get("facilities") or {}).get(k, 0) < len(FACILITY_COSTS)]
+            if options:
+                k = rng.choice(options)
+                offer["facility"] = {"key": k, "label": CAR_FACILITIES[k][0]}
+        if rng.random() < 0.6:
+            area = rng.choice(("engine", "engine", "aero", "chassis", "suspension"))
+            offer["parts"] = {"area": area, "label": CAR_AREA_LABELS[area], "gain": round(rng.uniform(2.0, 4.5), 1)}
+        offers.append(offer)
+    offers.sort(key=lambda o: (o["tier"], -o["cash"]))
+    return offers[:2]
+
+
+def resolve_manufacturer_switch():
+    """Silly Season: switch to the make whose offer the player accepted."""
+    if not player_team_exists():
+        return
+    choice = team.pop("mfr_decision", None)
+    if not choice or choice.get("year") != current_year:
+        return
+    offer = next((o for o in manufacturer_offers() if o["make"] == choice.get("make")), None)
+    if not offer:
+        return
+    td = player_team_data()
+    old = td.get("manufacturer")
+    td["manufacturer"] = offer["make"]
+    for name in player_team_driver_names():
+        d = get_driver_data(name)
+        if d:
+            d["manufacturer"] = offer["make"]
+    if offer.get("cash"):
+        player_earn(offer["cash"], "manufacturer_deal")
+    cd = car_dev()
+    if cd:
+        if offer.get("facility"):
+            k = offer["facility"]["key"]
+            cd["facilities"][k] = min(len(FACILITY_COSTS), cd["facilities"].get(k, 0) + 1)
+        # The car changes land after the new rules reset (car_dev_new_season).
+        cd["pending_switch"] = {"engine": -offer.get("engine_cost", MFR_SWITCH_ENGINE_COST),
+                                "parts": offer.get("parts")}
+    team["mfr_tier_lock"] = {"tier": offer["tier"], "until": current_year + offer.get("years", 2)}
+    extras = [f"${offer['cash']:,}"] if offer.get("cash") else []
+    if offer.get("facility"):
+        extras.append(f"a {offer['facility']['label'].lower()} level")
+    if offer.get("parts"):
+        word = offer['parts']['label'].lower()
+        extras.append(f"{'an' if word[0] in 'aeiou' else 'a'} {word} package")
+    add_team_news(f"{team['team_name']} leaves {old} for {offer['make']} as a {offer['tier_label'].lower()} ({', '.join(extras)}).")
+    try:
+        record_offseason_event("manufacturer", f"{team['team_name']} switches from {old} to {offer['make']}.")
+    except Exception:
+        pass

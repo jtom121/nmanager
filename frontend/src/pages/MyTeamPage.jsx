@@ -73,7 +73,15 @@ function TeamForm({ mode, onSubmit, onCancel }) {
   const [teamName, setTeamName] = useState('');
   const [carNumber, setCarNumber] = useState('');
   const [numberColors, setNumberColors] = useState(null);
+  const [makes, setMakes] = useState(null);
+  const [make, setMake] = useState(null);
   const [numberCheck, setNumberCheck] = useState(null); // null | 'checking' | 'free' | 'taken'
+  useEffect(() => {
+    api.teamManufacturers().then((r) => {
+      setMakes(r.manufacturers);
+      setMake((r.manufacturers.find((m) => m.name === 'Chevrolet') || r.manufacturers[0] || {}).name || null);
+    }).catch(() => setMakes([]));
+  }, []);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
@@ -98,7 +106,7 @@ function TeamForm({ mode, onSubmit, onCancel }) {
     setSubmitting(true);
     setError(null);
     try {
-      await onSubmit(teamName.trim(), carNumber.trim(), numberColors);
+      await onSubmit(teamName.trim(), carNumber.trim(), numberColors, make);
     } catch (err) {
       setError(err);
       setSubmitting(false);
@@ -136,6 +144,26 @@ function TeamForm({ mode, onSubmit, onCancel }) {
       {numberCheck === 'taken' && <p style={{ color: 'var(--red)', marginTop: 0 }}>That number is already in use.</p>}
       {numberCheck === 'free' && <p style={{ color: 'var(--green)', marginTop: 0 }}>Available.</p>}
 
+      <div className="section-heading">MANUFACTURER</div>
+      {makes === null ? <Loading /> : (
+        <>
+          <div className="seg-toggle">
+            {makes.map((m) => (
+              <button key={m.name} className={make === m.name ? 'active' : ''} onClick={() => setMake(m.name)}>{m.name.toUpperCase()}</button>
+            ))}
+          </div>
+          {make && (
+            <p className="muted small-text" style={{ marginTop: 0 }}>
+              {(() => {
+                const m = makes.find((x) => x.name === make);
+                const n = m ? m.teams : 0;
+                return `${n} other team${n === 1 ? '' : 's'} run ${make}. Each make ranks its teams: the higher you sit, the more money, cheaper parts and factory data you get. A make with fewer teams is easier to climb.`;
+              })()}
+            </p>
+          )}
+        </>
+      )}
+
       <NumberColorPicker carNumber={carNumber} colors={numberColors} onChange={setNumberColors} />
 
       <ErrorBox error={error} />
@@ -166,7 +194,7 @@ function Modal({ title, onClose, children, narrow }) {
 }
 
 /** Offer a contract: salary + seasons; he accepts, counters or turns it down. */
-function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, note, onClose, onSigned }) {
+function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, note, onClose, onSigned, nextSeason, submit }) {
   const [salary, setSalary] = useState(askSalary || 0);
   const [years, setYears] = useState(askYears || 2);
   const [busy, setBusy] = useState(false);
@@ -180,7 +208,7 @@ function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, n
     setBusy(true);
     setError(null);
     try {
-      const res = await api.negotiateDriver(driver, carNumber, amount, years);
+      const res = await (submit || api.negotiateDriver)(driver, carNumber, amount, years);
       setReply(res);
       if (res.result === 'accepted') await onSigned();
     } catch (err) {
@@ -196,7 +224,7 @@ function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, n
   return (
     <Modal title={extending ? `RE-SIGN ${driver.toUpperCase()}` : `SIGN ${driver.toUpperCase()}`} onClose={onClose} narrow>
       <p className="muted" style={{ marginTop: 0 }}>
-        For the #{carNumber}. {extending ? 'He' : 'His agent'} is asking about <b className="gold">{money(askFor(years))}</b> a
+        For the #{carNumber}{nextSeason ? ' next season' : ''}. {extending ? 'He' : 'His agent'} is asking about <b className="gold">{money(askFor(years))}</b> a
         season for {seasons(years)} (prefers {seasons(askYears)}).
       </p>
       {note && <p className="muted">{note}</p>}
@@ -490,6 +518,82 @@ function DevelopmentBox({ status, onRefresh, openDriver, onAction }) {
   );
 }
 
+function PoachMarketModal({ car, onClose, onSigned, openDriver }) {
+  const [market, setMarket] = useState(null);
+  const [error, setError] = useState(null);
+  const [filter, setFilter] = useState('interested');
+  const [talking, setTalking] = useState(null);
+  const signedRef = React.useRef(false);
+  const load = () => api.poachMarket(car.number).then(setMarket).catch(setError);
+  useEffect(() => { load(); }, []);
+
+  if (talking) {
+    return (
+      <NegotiationModal
+        driver={talking.name}
+        carNumber={car.number}
+        askSalary={talking.counter || talking.asking_salary}
+        askYears={talking.asking_years}
+        note={[talking.note, talking.fee ? `His team wants a ${money(talking.fee)} release fee, paid at Silly Season.` : 'His contract ends this season: no release fee.'].join(' ')}
+        nextSeason
+        submit={api.poachOffer}
+        onClose={() => { setTalking(null); if (signedRef.current) onClose(); else load(); }}
+        onSigned={async () => { signedRef.current = true; await onSigned(); }}
+      />
+    );
+  }
+  const rows = market ? market.drivers.filter((d) => (filter === 'expiring' ? d.contract_years <= 1 : filter === 'interested' ? d.interested : true)) : [];
+  return (
+    <Modal title={`NEXT SEASON — #${car.number}`} onClose={onClose}>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Drivers on other Cup teams. A deal you agree now is binding: he finishes this season with his team and joins you
+        at Silly Season. Drivers still under contract cost a release fee. Leaving a better ride costs extra.
+      </p>
+      <div className="seg-toggle">
+        {[['interested', 'INTERESTED'], ['expiring', 'CONTRACT ENDING'], ['all', 'ALL']].map(([k, label]) => (
+          <button key={k} className={filter === k ? 'active' : ''} onClick={() => setFilter(k)}>{label}</button>
+        ))}
+      </div>
+      <ErrorBox error={error} />
+      {!market ? <Loading /> : (
+        <div className="market-list">
+          {rows.length === 0 && <p className="muted">Nobody here right now.</p>}
+          {rows.map((d) => {
+            const blocked = !d.interested || d.closed_this_week;
+            return (
+              <div key={d.name} className={`market-row${blocked ? ' blocked' : ''}`}>
+                <div className="market-main">
+                  <div className="market-name">
+                    <DriverNameLink name={d.name} onOpen={openDriver} />
+                  </div>
+                  <div className="market-sub">
+                    <NumberBadge number={d.number} colors={d.number_colors} driverName={d.name} size="sm" /> {d.team}
+                  </div>
+                  <div className="market-sub">
+                    Age {d.age} · <StarRating value={d.skill} size="sm" /> {d.skill} ·{' '}
+                    {d.contract_years <= 1 ? 'contract ends this season' : `${d.contract_years - 1} more season${d.contract_years - 1 === 1 ? '' : 's'} · fee ${moneyShort(d.fee)}`}
+                  </div>
+                  {!d.interested && <div className="market-note">{d.note}</div>}
+                  {d.closed_this_week && <div className="market-note">Not taking calls until next week.</div>}
+                </div>
+                <div className="market-side">
+                  {d.interested && (
+                    <div className="market-ask">
+                      {moneyShort(d.counter || d.asking_salary)}<span className="muted"> × {d.asking_years}</span>
+                      {d.counter && <div className="market-note">his counter</div>}
+                    </div>
+                  )}
+                  <button className="cta secondary small" disabled={blocked} onClick={() => setTalking(d)}>OFFER</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 function CrewChiefMarketModal({ car, onClose, onHired }) {
   const [market, setMarket] = useState(null);
   const [error, setError] = useState(null);
@@ -619,6 +723,7 @@ function CarCard({ car, status, onAction, openDriver }) {
               {d.expiring && <span className="tag small warn">EXPIRING</span>}
             </div>
             <div className="person-line">Morale <b className={`morale ${moraleClass(d.morale)}`}>{d.morale_label}</b> <span className="muted">({d.morale})</span></div>
+            {d.expiring && <div className="market-note warn-text">Leaves after this season unless you re-sign him.</div>}
             <div className="person-actions">
               <button className="cta secondary small" onClick={() => onAction('extend', car)}>RE-SIGN</button>
               <button className="cta secondary small" onClick={() => onAction('release', car)}>RELEASE</button>
@@ -631,6 +736,22 @@ function CarCard({ car, status, onAction, openDriver }) {
               <button className="cta small" onClick={() => onAction('sign', car)}>SIGN A DRIVER</button>
             </div>
           </>
+        )}
+        {car.next_season_deal ? (
+          <div className="next-season">
+            <div className="person-role">NEXT SEASON</div>
+            <div className="person-line">
+              <b>{car.next_season_deal.name}</b> joins from {car.next_season_deal.from_team}: {money(car.next_season_deal.salary)} × {car.next_season_deal.years}
+              {car.next_season_deal.fee ? ` + ${moneyShort(car.next_season_deal.fee)} release fee` : ''}
+            </div>
+            <div className="person-actions">
+              <button className="cta secondary small" onClick={() => onAction('cancel_poach', car)}>BACK OUT</button>
+            </div>
+          </div>
+        ) : car.free_next_season && (
+          <div className="person-actions">
+            <button className="cta secondary small" onClick={() => onAction('poach', car)}>SIGN FROM ANOTHER TEAM FOR NEXT SEASON</button>
+          </div>
         )}
       </div>
 
@@ -691,18 +812,30 @@ function DecisionsBox({ status, onRefresh, onAction }) {
       setBusy(null);
     }
   };
-  if (!status.season_over || (!status.offers.length && !status.expiring.length)) return null;
+  const pv = status.preview || {};
+  const leaving = pv.leaving || [];
+  const arriving = pv.arriving || [];
+  const ccLeaving = pv.cc_leaving || [];
+  const devEnding = pv.dev_ending || [];
+  if (!status.offers.length && !status.expiring.length && !leaving.length && !arriving.length && !ccLeaving.length && !devEnding.length) return null;
   return (
     <div className="box decisions-box">
-      <div className="box-title">OFFSEASON DECISIONS</div>
-      <p className="muted" style={{ marginTop: 0 }}>Settle these before running Silly Season. Anything left undecided lets the driver go.</p>
+      <div className="box-title">{status.season_over ? 'OFFSEASON DECISIONS' : 'CONTRACTS ENDING THIS SEASON'}</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {status.season_over
+          ? 'This is what happens to your team when Silly Season runs. Settle anything you want to change first.'
+          : 'These people leave when Silly Season runs unless you re-sign them. You can do it any time this season.'}
+      </p>
       <ErrorBox error={error} />
       {status.offers.map((o) => (
         <div key={o.driver} className="decision-row">
           <div>
             <b>{o.driver}</b> has an offer from <b>{o.team}</b>: {money(o.salary)} for {seasons(o.years)}.
             {o.unhappy && ' He is unhappy and wants out.'}
-            <div className="muted">Match it to keep him at {money(o.match_salary)} a season.</div>
+            <div className="muted">
+              Match it to keep him at {money(o.match_salary)} a season.
+              {o.expiring ? ' His contract is up, so if you don\'t match, he goes.' : ' He\'s under contract: if you do nothing he stays, unhappier.'}
+            </div>
           </div>
           <div className="person-actions">
             <button className={`cta small${o.decision === 'match' ? '' : ' secondary'}`} disabled={busy !== null} onClick={() => decide(o.driver, 'match')}>
@@ -719,7 +852,7 @@ function DecisionsBox({ status, onRefresh, onAction }) {
         return (
           <div key={name} className="decision-row">
             <div>
-              <b>{name}</b>'s contract is up. Re-sign him or he leaves at Silly Season.
+              <b>{name}</b>'s contract ends {status.season_over ? 'now' : 'after this season'}. Re-sign him or he leaves at Silly Season.
               {car && car.driver_info && <div className="muted">He's asking about {money(car.driver_info.extension_salary)} for {seasons(car.driver_info.extension_years)}.</div>}
             </div>
             <div className="person-actions">
@@ -728,6 +861,106 @@ function DecisionsBox({ status, onRefresh, onAction }) {
           </div>
         );
       })}
+      {ccLeaving.map((c) => (
+        <div key={c.name} className="decision-row">
+          <div>Crew chief <b>{c.name}</b> (#{c.car})'s contract ends. Hire him again from the market, or someone new, after Silly Season.</div>
+        </div>
+      ))}
+      {devEnding.map((n) => (
+        <div key={n} className="decision-row">
+          <div><b>{n}</b>'s development deal ends. Re-sign him in the Development Program box.</div>
+        </div>
+      ))}
+      {arriving.map((a) => (
+        <div key={a.name} className="decision-row">
+          <div><b>{a.name}</b> joins from {a.from_team} in the #{a.car} next season{a.fee ? ` (${money(a.fee)} release fee at Silly Season)` : ''}.</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ManufacturerBox({ status }) {
+  const m = status.mfr;
+  if (!m) return null;
+  return (
+    <div className="box">
+      <div className="box-title-row">
+        <div className="box-title" style={{ marginBottom: 0 }}>{m.make.toUpperCase()}</div>
+        <span className="tag small">{m.label.toUpperCase()}</span>
+      </div>
+      <div className="stat-strip">
+        <div><span className="label">SUPPORT / SEASON</span><span className="value">{moneyShort(m.support)}</span></div>
+        <div><span className="label">PARTS &amp; R&amp;D</span><span className="value">−{Math.round(m.discount * 100)}%</span></div>
+        <div><span className="label">RACE DAY</span><span className="value">+{m.race_bonus}</span></div>
+      </div>
+      {m.promise_until && <p className="muted small-text">Promised {m.label.toLowerCase()} status through {m.promise_until} by your deal.</p>}
+      <div className="section-heading">{m.make.toUpperCase()} HIERARCHY</div>
+      <ol className="hierarchy">
+        {m.hierarchy.map((h) => (
+          <li key={h.team} className={h.is_you ? 'you' : ''}>
+            <span>{h.team}{h.is_you ? ' (you)' : ''}</span>
+            <span className="muted">{h.label}</span>
+          </li>
+        ))}
+      </ol>
+      <p className="muted small-text">
+        Teams are ranked by car rating, charters, wins and owner points, and the ranking is redone each offseason.
+        The top team is the factory team; the next two are key partners; the rest are customers.
+        {' '}{m.tiers.map((t) => `${t.label}: ${moneyShort(t.support)}, ${Math.round(t.discount * 100)}% off, +${t.race_bonus} on race day`).join(' · ')}.
+      </p>
+    </div>
+  );
+}
+
+function ManufacturerOffersBox({ status, onRefresh }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const offers = status.mfr_offers || [];
+  if (!status.season_over || !offers.length) return null;
+  const decide = async (make) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.manufacturerDecision(make);
+      await onRefresh();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="box decisions-box">
+      <div className="box-title">MANUFACTURER OFFERS</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Other makes want you. Accept one and you switch at Silly Season. A new make's engine takes time to learn
+        (about −3 engine).
+      </p>
+      <ErrorBox error={error} />
+      {offers.map((o) => {
+        const chosen = status.mfr_decision === o.make;
+        return (
+          <div key={o.make} className="decision-row">
+            <div>
+              <b>{o.make}</b>: {o.tier_label.toLowerCase()} status promised for {o.years} seasons
+              <div className="muted">
+                {[o.cash ? `${money(o.cash)} investment` : null,
+                  o.facility ? `a free ${o.facility.label.toLowerCase()} level` : null,
+                  o.parts ? `+${o.parts.gain} ${o.parts.label.toLowerCase()} package` : null].filter(Boolean).join(' · ')}
+              </div>
+            </div>
+            <div className="person-actions">
+              <button className={`cta small${chosen ? '' : ' secondary'}`} disabled={busy} onClick={() => decide(chosen ? null : o.make)}>
+                {chosen ? 'ACCEPTED ✓' : 'ACCEPT'}
+              </button>
+            </div>
+          </div>
+        );
+      })}
+      <p className="muted small-text" style={{ marginBottom: 0 }}>
+        {status.mfr_decision ? `You switch to ${status.mfr_decision} at Silly Season. Tap it again to stay with ${status.mfr.make}.` : `Do nothing to stay with ${status.mfr.make}.`}
+      </p>
     </div>
   );
 }
@@ -854,6 +1087,7 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
       </div>
 
       <DecisionsBox status={status} onRefresh={onRefresh} onAction={onAction} />
+      <ManufacturerOffersBox status={status} onRefresh={onRefresh} />
 
       <ErrorBox error={error} />
       <div className="car-grid">
@@ -877,6 +1111,8 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
         )}
       </div>
 
+      <ManufacturerBox status={status} />
+
       <DevelopmentBox status={status} onRefresh={onRefresh} openDriver={openDriver} onAction={onAction} />
 
       <MoneyBox status={status} />
@@ -895,6 +1131,17 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
 
       {popup && popup.kind === 'sign' && (
         <DriverMarketModal carNumber={popup.car.number} year={status.year} onClose={close} onSigned={onRefresh} openDriver={openDriver} />
+      )}
+      {popup && popup.kind === 'poach' && (
+        <PoachMarketModal car={popup.car} onClose={close} onSigned={onRefresh} openDriver={openDriver} />
+      )}
+      {popup && popup.kind === 'cancel_poach' && popup.car.next_season_deal && (
+        <ConfirmModal
+          message={`Back out of ${popup.car.next_season_deal.name}'s move? He stays with ${popup.car.next_season_deal.from_team}, and the #${popup.car.number} is open for next season again.`}
+          confirmLabel="BACK OUT"
+          onConfirm={async () => { await api.cancelPoach(popup.car.next_season_deal.name); await onRefresh(); }}
+          onClose={close}
+        />
       )}
       {popup && popup.kind === 'dev_market' && (
         <DriverMarketModal mode="dev" year={status.year} onClose={close} onSigned={onRefresh} openDriver={openDriver} />
@@ -950,13 +1197,13 @@ export default function MyTeamPage() {
   const { teamStatus, refreshTeamStatus, checking } = useGame();
   const [recreating, setRecreating] = useState(false);
 
-  const handleCreate = async (teamName, carNumber, numberColors) => {
-    await api.createTeam(teamName, carNumber, numberColors);
+  const handleCreate = async (teamName, carNumber, numberColors, make) => {
+    await api.createTeam(teamName, carNumber, numberColors, make);
     await refreshTeamStatus();
   };
 
-  const handleRecreate = async (teamName, carNumber, numberColors) => {
-    await api.recreateTeam(teamName, carNumber, numberColors);
+  const handleRecreate = async (teamName, carNumber, numberColors, make) => {
+    await api.recreateTeam(teamName, carNumber, numberColors, make);
     await refreshTeamStatus();
     setRecreating(false);
   };

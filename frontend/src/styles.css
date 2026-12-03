@@ -1471,3 +1471,23 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
 .scout-line{ color: var(--blue-text); }
 .scout-line .potential{ color: var(--gold); font-weight: 600; }
 .dev-row .market-main{ width: 100%; }
+
+.warn-text{ color: var(--gold); }
+.next-season{ margin-top: 0.6rem; padding-top: 0.5rem; border-top: 1px dashed var(--panel-light); }
+
+.good-text{ color: var(--green); }
+.project-row{ padding: 0.5rem 0; border-top: 1px solid var(--panel-light); }
+.project-row:first-of-type{ border-top: none; }
+.project-head{ margin-bottom: 0.2rem; }
+.project-quote{ margin: 0.6rem 0; }
+.check-line{ display: flex; gap: 0.45rem; align-items: flex-start; font-size: 0.88rem; margin: 0.3rem 0 0.2rem; }
+.level-dots{ color: var(--gold); letter-spacing: 0.1em; font-size: 0.85rem; }
+.rating-bar .rb-note{ grid-column: 1 / -1; font-size: 0.75rem; }
+
+.rating-bar.car-bar{ grid-template-columns: 8.6rem 1fr 4.2rem; }
+
+.hierarchy{ margin: 0; padding-left: 1.4rem; }
+.hierarchy li{ padding: 0.3rem 0; border-top: 1px solid var(--panel-light); }
+.hierarchy li:first-child{ border-top: none; }
+.hierarchy li > span:first-child{ margin-right: 0.5rem; }
+.hierarchy li.you > span:first-child{ color: var(--gold); font-weight: 600; }

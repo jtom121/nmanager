@@ -400,6 +400,7 @@ class CreateTeamRequest(BaseModel):
     car_number: str
     driver_name: Optional[str] = None
     number_colors: Optional[dict] = None
+    manufacturer: Optional[str] = None
 
 
 @app.get("/api/team-status")
@@ -427,7 +428,7 @@ def create_team(req: CreateTeamRequest):
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        result, error = api.api_create_team(req.team_name, req.car_number, req.driver_name, req.number_colors)
+        result, error = api.api_create_team(req.team_name, req.car_number, req.driver_name, req.number_colors, req.manufacturer)
         if error:
             raise HTTPException(status_code=409, detail=error)
         CURRENT_STATE = dump_state_keeping_race_weekend()
@@ -440,7 +441,7 @@ def recreate_team(req: CreateTeamRequest):
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        result, error = api.api_recreate_team(req.team_name, req.car_number, req.driver_name, req.number_colors)
+        result, error = api.api_recreate_team(req.team_name, req.car_number, req.driver_name, req.number_colors, req.manufacturer)
         if error:
             raise HTTPException(status_code=409, detail=error)
         CURRENT_STATE = dump_state_keeping_race_weekend()
@@ -603,6 +604,72 @@ def team_sign_dev_prospect(req: DriverNameRequest):
 @app.post("/api/team/release-dev-prospect")
 def team_release_dev_prospect(req: DriverNameRequest):
     return _team_action(api.api_release_dev_prospect, req.driver_name)
+
+
+@app.get("/api/team/poach-market")
+def team_poach_market(car_number: str):
+    return _team_view(lambda: api.api_poach_market(car_number))
+
+
+@app.post("/api/team/poach-offer")
+def team_poach_offer(req: NegotiateDriverRequest):
+    return _team_action(api.api_poach_offer, req.driver_name, req.car_number, req.salary, req.years)
+
+
+@app.post("/api/team/cancel-poach")
+def team_cancel_poach(req: DriverNameRequest):
+    return _team_action(api.api_cancel_poach, req.driver_name)
+
+
+class CarPartRequest(BaseModel):
+    key: str
+
+
+@app.post("/api/upgrade-shop/buy-part")
+def shop_buy_part(req: CarPartRequest):
+    return _team_action(api.api_buy_car_part, req.key)
+
+
+class CarProjectRequest(BaseModel):
+    area: str
+    size: str
+    aggressive: Optional[bool] = False
+
+
+@app.post("/api/upgrade-shop/start-project")
+def shop_start_project(req: CarProjectRequest):
+    return _team_action(api.api_start_car_project, req.area, req.size, bool(req.aggressive))
+
+
+class CarProjectIdRequest(BaseModel):
+    project_id: str
+
+
+@app.post("/api/upgrade-shop/cancel-project")
+def shop_cancel_project(req: CarProjectIdRequest):
+    return _team_action(api.api_cancel_car_project, req.project_id)
+
+
+@app.post("/api/upgrade-shop/build-facility")
+def shop_build_facility(req: CarPartRequest):
+    return _team_action(api.api_build_facility, req.key)
+
+
+@app.get("/api/team/manufacturers")
+def team_manufacturers():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_team_manufacturers()
+
+
+class ManufacturerDecisionRequest(BaseModel):
+    make: Optional[str] = None
+
+
+@app.post("/api/team/manufacturer-decision")
+def team_manufacturer_decision(req: ManufacturerDecisionRequest):
+    return _team_action(api.api_manufacturer_decision, req.make)
 
 
 @app.get("/api/upgrade-shop")

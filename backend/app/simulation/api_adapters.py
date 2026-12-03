@@ -3048,6 +3048,7 @@ def api_offseason_status():
         "is_offseason_running": engine.is_offseason_running,
         "current_year": engine.current_year,
         "silly_season_enabled": engine.silly_season_enabled,
+        "player_team": engine.player_offseason_preview() if engine.team and engine.current_race >= len(engine.schedule) else None,
     }
 
 
@@ -3066,6 +3067,8 @@ def api_run_silly_season():
     # so drivers who leave are on the market for it.
     engine.crew_chief_season_results(completed_year)
     engine.player_people_season_end(completed_year)
+    engine.resolve_poach_deals()
+    engine.resolve_manufacturer_switch()
     player_seats = engine.snapshot_player_seats()
     engine.offseason()
     engine.restore_player_seats(player_seats)
@@ -3280,6 +3283,9 @@ def _skip_new_session(mode, **target):
 
 def _skip_run_offseason(session):
     year_completed = engine.current_year
+    # Nobody's at the desk during Skip Ahead: keep the player's team
+    # together where the money allows.
+    engine.auto_keep_player_people()
     result = api_run_silly_season()
     session["season_recaps"].append({"year": year_completed, "recap": result["season_recap"]})
 
@@ -7082,7 +7088,23 @@ def api_team_number_taken(car_number: str):
     return False
 
 
-def _build_player_team(team_name: str, car_number: str, number_colors: dict = None):
+def api_team_manufacturers():
+    """Makes a new team can run: the active ones, with how many teams run each."""
+    rows = []
+    for m in engine.get_active_manufacturers():
+        n = sum(1 for t in engine.teams if not t.get("closed") and t.get("manufacturer") == m and engine.get_race_eligible_seats(t))
+        rows.append({"name": m, "teams": n})
+    return {"manufacturers": rows}
+
+
+def _pick_manufacturer(manufacturer):
+    active = engine.get_active_manufacturers()
+    if manufacturer and manufacturer in active:
+        return manufacturer
+    return "Chevrolet" if "Chevrolet" in active else active[0]
+
+
+def _build_player_team(team_name: str, car_number: str, number_colors: dict = None, manufacturer: str = None):
     """Shared by new-team creation and recreation: the team and its first
     car, with no driver -- the player signs drivers (My Team). The car sits
     out races until someone is signed."""
@@ -7110,7 +7132,7 @@ def _build_player_team(team_name: str, car_number: str, number_colors: dict = No
         seat["_number_colors_player"] = True
     engine.teams.append({
         "name": team_name,
-        "manufacturer": "Chevrolet",
+        "manufacturer": _pick_manufacturer(manufacturer),
         "player_team": True,
         "contract_years": 3,
         "car_rating": 70,
@@ -7121,7 +7143,7 @@ def _build_player_team(team_name: str, car_number: str, number_colors: dict = No
     return player_team
 
 
-def api_create_team(team_name: str, car_number: str, driver_name: str = None, number_colors: dict = None):
+def api_create_team(team_name: str, car_number: str, driver_name: str = None, number_colors: dict = None, manufacturer: str = None):
     """First-time team creation (team name, car number, colors). Drivers
     are signed afterwards. driver_name is ignored (older clients)."""
     if engine.team is not None:
@@ -7132,14 +7154,15 @@ def api_create_team(team_name: str, car_number: str, driver_name: str = None, nu
         return None, f"Car number {car_number} is already in use."
     if any(t.get("name", "").lower() == team_name.strip().lower() for t in engine.teams if not t.get("closed")):
         return None, "Another team already has that name."
-    engine.team = _build_player_team(team_name.strip(), str(car_number).strip(), number_colors)
+    engine.team = _build_player_team(team_name.strip(), str(car_number).strip(), number_colors, manufacturer)
     engine.sync_player_people()
+    engine.refresh_player_mfr_tier(engine.current_year - 1, announce=False)
     engine.ensure_crew_chief_market()
     engine.add_team_news(f"{engine.team['team_name']} is open for business. Sign a driver and hire a crew chief for the #{car_number}.")
     return api_team_status(), None
 
 
-def api_recreate_team(team_name: str, car_number: str, driver_name: str = None, number_colors: dict = None):
+def api_recreate_team(team_name: str, car_number: str, driver_name: str = None, number_colors: dict = None, manufacturer: str = None):
     """Start over with a new team. The old team's drivers become free
     agents, its crew chiefs go back to the market, and its cars open up for
     the AI. The new team starts fresh ($500,000, car rating 70, no charter)."""
@@ -7166,10 +7189,11 @@ def api_recreate_team(team_name: str, car_number: str, driver_name: str = None, 
             return None, f"Car number {car_number} is already in use."
     elif api_team_number_taken(car_number):
         return None, f"Car number {car_number} is already in use."
-    engine.team = _build_player_team(team_name.strip(), str(car_number).strip(), number_colors)
+    engine.team = _build_player_team(team_name.strip(), str(car_number).strip(), number_colors, manufacturer)
     engine.team["cc_market"] = market
     engine.team["cc_market_year"] = engine.current_year
     engine.sync_player_people()
+    engine.refresh_player_mfr_tier(engine.current_year - 1, announce=False)
     engine.add_team_news(f"{engine.team['team_name']} is open for business. Sign a driver and hire a crew chief for the #{car_number}.")
     return api_team_status(), None
 
@@ -7249,6 +7273,9 @@ def _car_summary(team_data, seat, primary_number):
         "is_open": engine.is_open_seat(seat),
         "effective_rating": engine.get_effective_car_rating(team_data, seat),
         "number_colors": seat.get("number_colors"),
+        "free_next_season": engine.player_car_free_next_season(seat),
+        "next_season_deal": next(({"name": n, **d} for n, d in (engine.team.get("poach_deals") or {}).items()
+                                  if str(d.get("car")) == str(seat.get("number"))), None),
         "crew_chief": _cc_summary(cc, driver_name),
         "pit_crew": {
             "rating": pit_rating,
@@ -7279,7 +7306,9 @@ LEDGER_LABELS = {
     "pit_crews": "Pit crews", "pit_crew_upgrades": "Pit crew training",
     "buyouts": "Contract buyouts", "upgrades": "Car upgrades", "charters": "Charters",
     "expansion": "New cars", "driver_development": "Driver development", "signing": "Signing costs",
-    "development_salaries": "Development program",
+    "development_salaries": "Development program", "transfer_fees": "Release fees",
+    "manufacturer_support": "Manufacturer support", "manufacturer_deal": "Manufacturer deal",
+    "car_parts": "Car parts", "car_rnd": "R&D projects", "facilities": "Facilities", "facility_upkeep": "Facility upkeep",
 }
 
 
@@ -7348,6 +7377,11 @@ def api_team_status():
         "in_debt": engine.team.get("budget", 0) < 0,
         "development": _dev_rows(),
         "dev_max": engine.DEV_PROGRAM_MAX,
+        "preview": engine.player_offseason_preview(),
+        "mfr": _mfr_status(team_data),
+        "mfr_offers": engine.manufacturer_offers() if season_over else [],
+        "mfr_decision": (engine.team.get("mfr_decision") or {}).get("make") if (engine.team.get("mfr_decision") or {}).get("year") == engine.current_year else None,
+        "poach_deals": engine.team.get("poach_deals") or {},
     }
 
 
@@ -7437,6 +7471,143 @@ def api_driver_market():
     return {"drivers": sorted(free + prospects, key=lambda r: (-(r["skill"] or 0), r["name"])),
             "appeal": engine.player_team_appeal(), "budget": engine.team.get("budget"),
             "dev_count": len(engine.team.get("dev_contracts") or {}), "dev_max": engine.DEV_PROGRAM_MAX}
+
+
+def api_poach_market(car_number):
+    """Drivers on other Cup teams the player can try to sign for next
+    season, for one of his cars that's free next season. Read-only."""
+    if engine.team is None:
+        return None
+    rows = []
+    taken = set((engine.team.get("poach_deals") or {}).keys())
+    for t in engine.teams:
+        if t.get("closed") or engine.is_user_team_data(t):
+            continue
+        for seat in t.get("seats", []):
+            name = seat.get("driver")
+            if not name or engine.is_inactive_seat(seat) or name in taken:
+                continue
+            if not (engine.is_chartered_seat(seat) or seat.get("open_full_time")):
+                continue
+            d = engine.get_driver_data(name)
+            if not d:
+                continue
+            salary, years, note = engine.poach_asking_terms(name)
+            talk = (engine.team.get("talks") or {}).get(name) or {}
+            this_week = talk.get("week") == [engine.current_year, engine.current_race]
+            rows.append({
+                "name": name, "team": t.get("name"), "number": seat.get("number"),
+                "number_colors": seat.get("number_colors"), "age": d.get("age"), "skill": d.get("skill"),
+                "contract_years": d.get("contract_years", 1), "fee": engine.poach_release_fee(name),
+                "asking_salary": salary, "asking_years": years, "interested": salary is not None, "note": note,
+                "counter": talk.get("counter") if this_week else None,
+                "closed_this_week": this_week and talk.get("rejections", 0) >= 2,
+            })
+    rows.sort(key=lambda r: (-(r["skill"] or 0), r["name"]))
+    return {"drivers": rows, "appeal": engine.player_team_appeal(), "budget": engine.team.get("budget"), "car": car_number}
+
+
+def api_poach_offer(driver_name, car_number, salary, years):
+    """Offer a driver on another team a deal to join the player next season
+    in car_number (which must be free next season). He accepts, counters or
+    turns it down, like any negotiation; an accepted deal is binding and
+    takes effect at Silly Season (with his team's release fee, if any)."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    team_data, seat = _find_player_seat(car_number)
+    if not seat:
+        return None, f"Car #{car_number} isn't one of your cars."
+    deals = engine.team.setdefault("poach_deals", {})
+    if any(str(d.get("car")) == str(car_number) for d in deals.values()):
+        return None, f"Someone is already signed for the #{car_number} next season."
+    if not engine.player_car_free_next_season(seat):
+        return None, f"The #{car_number}'s driver is under contract next season. Release him first, or pick another car."
+    try:
+        salary = int(salary)
+        years = int(years)
+    except (TypeError, ValueError):
+        return None, "Salary and years must be numbers."
+    if not (1 <= years <= 5):
+        return None, "Contracts run 1 to 5 seasons."
+    if engine.team.get("budget", 0) < 0:
+        return None, "Your team is in debt. Clear it before signing anyone."
+    talks = engine.team.setdefault("talks", {})
+    week = [engine.current_year, engine.current_race]
+    talk = talks.get(driver_name) or {}
+    if talk.get("week") != week:
+        talk = {"week": week, "rejections": 0}
+    if talk.get("rejections", 0) >= 2:
+        return {"result": "closed", "message": f"{driver_name} isn't taking calls from you again this week."}, None
+    ask, pref_years, note = engine.poach_asking_terms(driver_name)
+    if ask is None:
+        return {"result": "refused", "message": note}, None
+    ask = engine._round_money(ask * engine._years_premium(years, pref_years))
+    floor = talk.get("counter") or ask
+    if salary >= floor or salary >= ask:
+        fee = engine.poach_release_fee(driver_name)
+        if engine.team.get("budget", 0) < salary // 4 + fee // 2:
+            return None, f"You need ${salary // 4 + fee // 2:,} in the bank (a quarter of his salary and half the release fee) to agree this deal."
+        from_team, _ = engine.find_team_and_seat(driver_name)
+        deals[driver_name] = {"car": str(car_number), "salary": salary, "years": years, "fee": fee,
+                              "from_team": (from_team or {}).get("name"), "year": engine.current_year}
+        talks.pop(driver_name, None)
+        fee_text = f", plus a ${fee:,} release fee to {deals[driver_name]['from_team']}" if fee else ""
+        engine.add_team_news(f"{driver_name} agrees to join {engine.team['team_name']} next season in the #{car_number}: "
+                             f"{years} season{'s' if years != 1 else ''} at ${salary:,}{fee_text}.")
+        return {"result": "accepted", "message": f"{driver_name} agrees to join you next season: {years} season{'s' if years != 1 else ''} at ${salary:,}.",
+                "team": api_team_status()}, None
+    if salary >= ask * 0.85 and not talk.get("counter"):
+        counter = engine._round_money((salary + ask) / 2)
+        talk["counter"] = counter
+        talks[driver_name] = talk
+        return {"result": "counter", "counter": counter,
+                "message": f"{driver_name} counters at ${counter:,} a season for {years} season{'s' if years != 1 else ''}."}, None
+    talk["rejections"] = talk.get("rejections", 0) + 1
+    talks[driver_name] = talk
+    left = 2 - talk["rejections"]
+    pron = engine.get_pronoun(driver_name, "subject").capitalize()
+    msg = f"{driver_name} turns it down." + (" One more try this week." if left == 1 else f" {pron}'s done talking until next week.")
+    return {"result": "rejected", "message": msg}, None
+
+
+def api_cancel_poach(driver_name):
+    if engine.team is None:
+        return None, "No player team exists yet."
+    deal = (engine.team.get("poach_deals") or {}).pop(driver_name, None)
+    if not deal:
+        return None, "There's no deal with that driver."
+    engine.add_team_news(f"You backed out of {driver_name}'s move to the #{deal.get('car')}.")
+    return api_team_status(), None
+
+
+def _mfr_status(team_data):
+    if not team_data:
+        return None
+    make = team_data.get("manufacturer")
+    tier = engine.player_mfr_tier()
+    info = engine.MFR_TIERS[tier]
+    lock = engine.team.get("mfr_tier_lock") or {}
+    return {
+        "make": make, "tier": tier, "label": info["label"], "support": info["support"],
+        "discount": info["discount"], "race_bonus": info["race_bonus"],
+        "promise_until": lock.get("until") if lock.get("until", 0) >= engine.current_year else None,
+        "hierarchy": [{"team": n, "score": sc, "tier": tr, "label": engine.MFR_TIERS[tr]["label"], "is_you": n == team_data.get("name")}
+                      for n, sc, tr in engine.manufacturer_hierarchy(make, engine.current_year - 1)],
+        "tiers": [{"tier": k, **v} for k, v in engine.MFR_TIERS.items()],
+    }
+
+
+def api_manufacturer_decision(make):
+    """Season over: accept a make's offer to switch (or None to stay)."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    if not make:
+        engine.team.pop("mfr_decision", None)
+        return api_team_status(), None
+    if make not in {o["make"] for o in engine.manufacturer_offers()}:
+        return None, "There's no offer from that manufacturer."
+    engine.team["mfr_decision"] = {"make": make, "year": engine.current_year}
+    return api_team_status(), None
 
 
 def api_sign_dev_prospect(driver_name):
@@ -7735,64 +7906,127 @@ def api_upgrade_pit_crew(car_number):
     return api_team_status(), None
 
 
-UPGRADE_OPTIONS = {
-    # Costs rebalanced from the original CLI's $1,000,000 / $2,750,000 /
-    # $9,000,000 (and the original $50,000,000 charter), which were far too
-    # steep for a new uncharted team -- a realistic uncharted-team season
-    # earns roughly $1.0-1.15M total in prize money (confirmed by directly
-    # simulating several full seasons), so the original Engine upgrade
-    # alone cost more than a whole season's earnings, and the charter was
-    # essentially unreachable. Rebalanced so the cheapest upgrade (Aero) is
-    # affordable by roughly the halfway point of a realistic first season
-    # (~$295-450k earned by then, simulated directly), while Engine and
-    # Headquarters still require real saving across a season or more, and
-    # the charter remains a genuine multi-season goal -- not trivial, but
-    # not effectively locked out either. Preserves the original's
-    # per-rating-point efficiency curve (bigger upgrades cost slightly LESS
-    # per rating point, rewarding saving toward them) rather than just
-    # scaling every price down by the same factor.
-    "aero": {"label": "Aero Upgrade", "cost": 450000, "rating_gain": 1},
-    "engine": {"label": "Engine Upgrade", "cost": 1250000, "rating_gain": 3},
-    "headquarters": {"label": "New Headquarters", "cost": 3700000, "rating_gain": 10},
-}
 
 
-def api_upgrade_shop_status():
-    """What the Upgrade Shop screen needs: current status plus the menu of
-    available upgrades (so the frontend doesn't hardcode prices)."""
-    status = api_team_status()
-    if status is None:
-        return None
+def _car_dev_view():
+    cd = engine.car_dev()
+    year = str(engine.current_year)
+    fitted = set((cd.get("parts") or {}).get(year, []))
+    parts = []
+    for key, (area, label, gain, _, rel, desc) in engine.CAR_PARTS.items():
+        parts.append({"key": key, "area": area, "label": label, "gain": round(gain * (1 + 0.05 * engine._facility_level_for(area)), 1),
+                      "reliability": rel, "description": desc, "cost": engine.car_part_cost(key), "fitted": key in fitted})
+    quotes = {}
+    for area in tuple(engine.CAR_AREAS) + ("reliability",):
+        for size in engine.CAR_PROJECT_SIZES:
+            for aggressive in (False, True):
+                if aggressive and area == "reliability":
+                    continue
+                q = engine.car_project_quote(area, size, aggressive)
+                quotes[f"{area}:{size}:{int(aggressive)}"] = {k: q[k] for k in ("weeks", "cost", "target", "expected_low", "expected_high", "reliability_cost")}
+    projects = [{"id": p["id"], "area": p["area"], "area_label": engine.CAR_AREA_LABELS[p["area"]],
+                 "size": p["size"], "size_label": engine.CAR_PROJECT_SIZES[p["size"]][0], "aggressive": p.get("aggressive"),
+                 "weeks_total": p["weeks_total"], "weeks_left": p["weeks_left"], "target": p["target"],
+                 "refund": engine._round_money(p["cost"] * 0.25 * max(0, p["weeks_left"]) / max(1, p["weeks_total"]))}
+                for p in cd["projects"]]
+    facilities = []
+    for key, (label, areas, desc) in engine.CAR_FACILITIES.items():
+        lvl = cd["facilities"].get(key, 0)
+        facilities.append({"key": key, "label": label, "level": lvl, "max_level": len(engine.FACILITY_COSTS),
+                           "description": desc, "next_cost": engine.facility_upgrade_cost(key),
+                           "upkeep": lvl * engine.FACILITY_UPKEEP_PER_LEVEL})
+    ratings = engine.car_track_ratings(cd)
     return {
-        "team": status,
-        "upgrades": [
-            {"key": key, "label": opt["label"], "cost": opt["cost"], "rating_gain": opt["rating_gain"]}
-            for key, opt in UPGRADE_OPTIONS.items()
-        ],
-        "charter_cost": engine.USER_CHARTER_PURCHASE_COST,
+        "areas": [{"key": a, "label": engine.CAR_AREA_LABELS[a], "value": round(cd["areas"][a], 1)} for a in engine.CAR_AREAS],
+        "tracks": [{"key": t, "label": engine.CAR_TRACK_LABELS[t], "value": ratings[t]} for t in engine.CAR_TRACK_WEIGHTS],
+        "overall": round(engine.car_overall_rating(cd), 1),
+        "reliability": round(cd["reliability"], 1),
+        "reliability_factor": round(max(0.35, min(2.0, 1 + (engine.RELIABILITY_NEUTRAL - cd["reliability"]) / 50)), 2),
+        "parts": parts, "projects": projects, "project_slots": engine.car_project_slots(),
+        "quotes": quotes, "sizes": [{"key": k, "label": v[0]} for k, v in engine.CAR_PROJECT_SIZES.items()],
+        "facilities": facilities,
+        "rules_reset_share": engine.CAR_RULES_RESET_SHARE, "baseline": engine.CAR_RULES_BASELINE,
+        "weights": engine.CAR_TRACK_WEIGHTS,
     }
 
 
-def api_buy_upgrade(upgrade_key: str):
-    """Mirrors upgrade_shop()'s options 1-3 (engine/aero/headquarters)."""
+def api_upgrade_shop_status():
+    """What the Upgrade Shop needs: the team, the car's development (areas,
+    track ratings, reliability, parts, projects, facilities) and the
+    charter price."""
+    status = api_team_status()
+    if status is None:
+        return None
+    engine.sync_car_dev()
+    return {"team": api_team_status(), "car": _car_dev_view(), "charter_cost": engine.USER_CHARTER_PURCHASE_COST}
+
+
+def _shop_result():
+    return api_upgrade_shop_status(), None
+
+
+def api_buy_car_part(key):
     if engine.team is None:
         return None, "No player team exists yet."
-    option = UPGRADE_OPTIONS.get(upgrade_key)
-    if not option:
-        return None, "Unknown upgrade."
-    err = _require_money(option["cost"])
+    if key not in engine.CAR_PARTS:
+        return None, "Unknown part."
+    cd = engine.car_dev()
+    if key in (cd["parts"].get(str(engine.current_year)) or []):
+        return None, "That part is already on the car for this rules season."
+    err = _require_money(engine.car_part_cost(key))
     if err:
         return None, err
+    engine.buy_car_part(key)
+    return _shop_result()
 
-    engine.player_spend(option["cost"], "upgrades")
-    engine.team["car_rating"] = min(99, engine.team["car_rating"] + option["rating_gain"])
 
-    for team_data in engine.teams:
-        if team_data["name"] == engine.team["team_name"]:
-            team_data["car_rating"] = engine.team["car_rating"]
-            break
+def api_start_car_project(area, size, aggressive=False):
+    if engine.team is None:
+        return None, "No player team exists yet."
+    if area not in tuple(engine.CAR_AREAS) + ("reliability",) or size not in engine.CAR_PROJECT_SIZES:
+        return None, "Unknown project."
+    cd = engine.car_dev()
+    if len(cd["projects"]) >= engine.car_project_slots():
+        return None, f"Your shop can run {engine.car_project_slots()} projects at once. Wait for one to finish, or cancel one."
+    q = engine.car_project_quote(area, size, aggressive)
+    err = _require_money(q["cost"])
+    if err:
+        return None, err
+    engine.start_car_project(area, size, aggressive)
+    engine.add_team_news(f"Started a {engine.CAR_PROJECT_SIZES[size][0].lower()} {engine.CAR_AREA_LABELS[area].lower()} project"
+                         f"{' (aggressive)' if q['aggressive'] else ''}: {q['weeks']} weeks, ${q['cost']:,}.")
+    return _shop_result()
 
-    return api_team_status(), None
+
+def api_cancel_car_project(pid):
+    if engine.team is None:
+        return None, "No player team exists yet."
+    refund = engine.cancel_car_project(pid)
+    if refund is None:
+        return None, "No such project."
+    return _shop_result()
+
+
+def api_build_facility(key):
+    if engine.team is None:
+        return None, "No player team exists yet."
+    if key not in engine.CAR_FACILITIES:
+        return None, "Unknown facility."
+    cost = engine.facility_upgrade_cost(key)
+    if cost is None:
+        return None, "That facility is already at its top level."
+    err = _require_money(cost)
+    if err:
+        return None, err
+    engine.build_facility(key)
+    lvl = engine.car_dev()["facilities"][key]
+    engine.add_team_news(f"{engine.CAR_FACILITIES[key][0]} upgraded to level {lvl} (${cost:,}).")
+    return _shop_result()
+
+
+def api_buy_upgrade(upgrade_key: str):
+    """Older clients: the three flat upgrades are gone (NMBeta-0.0.2.0)."""
+    return None, "The Upgrade Shop has changed: use parts, R&D projects and facilities."
 
 
 def api_buy_charter(car_number=None):

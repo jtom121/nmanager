@@ -245,10 +245,12 @@ export const api = {
   // Player team
   teamStatus: () => get('/api/team-status'),
   teamNumberTaken: (number) => get(`/api/team-number-taken?number=${encodeURIComponent(number)}`),
-  createTeam: (teamName, carNumber, numberColors) =>
-    post('/api/team/create', { team_name: teamName, car_number: carNumber, number_colors: numberColors }),
-  recreateTeam: (teamName, carNumber, numberColors) =>
-    post('/api/team/recreate', { team_name: teamName, car_number: carNumber, number_colors: numberColors }),
+  createTeam: (teamName, carNumber, numberColors, manufacturer) =>
+    post('/api/team/create', { team_name: teamName, car_number: carNumber, number_colors: numberColors, manufacturer }),
+  recreateTeam: (teamName, carNumber, numberColors, manufacturer) =>
+    post('/api/team/recreate', { team_name: teamName, car_number: carNumber, number_colors: numberColors, manufacturer }),
+  teamManufacturers: () => get('/api/team/manufacturers'),
+  manufacturerDecision: (make) => post('/api/team/manufacturer-decision', { make }),
   driverMarket: () => get('/api/team/driver-market'),
   negotiateDriver: (driverName, carNumber, salary, years) =>
     post('/api/team/negotiate-driver', { driver_name: driverName, car_number: String(carNumber), salary: Math.round(salary), years }),
@@ -257,6 +259,10 @@ export const api = {
   crewChiefMarket: () => get('/api/team/crew-chief-market'),
   hireCrewChief: (ccId, carNumber) => post('/api/team/hire-crew-chief', { cc_id: ccId, car_number: String(carNumber) }),
   fireCrewChief: (carNumber) => post('/api/team/fire-crew-chief', { car_number: String(carNumber) }),
+  poachMarket: (carNumber) => get(`/api/team/poach-market?car_number=${encodeURIComponent(carNumber)}`),
+  poachOffer: (driverName, carNumber, salary, years) =>
+    post('/api/team/poach-offer', { driver_name: driverName, car_number: String(carNumber), salary: Math.round(salary), years }),
+  cancelPoach: (driverName) => post('/api/team/cancel-poach', { driver_name: driverName }),
   signDevProspect: (driverName) => post('/api/team/sign-dev-prospect', { driver_name: driverName }),
   releaseDevProspect: (driverName) => post('/api/team/release-dev-prospect', { driver_name: driverName }),
   upgradePitCrew: (carNumber) => post('/api/team/upgrade-pit-crew', { car_number: String(carNumber) }),
@@ -266,6 +272,10 @@ export const api = {
   releaseTeammate: (seatNumber) => post('/api/team/release-teammate', { seat_number: String(seatNumber) }),
   upgradeShopStatus: () => get('/api/upgrade-shop'),
   buyUpgrade: (upgradeKey) => post('/api/upgrade-shop/buy', { upgrade_key: upgradeKey }),
+  buyCarPart: (key) => post('/api/upgrade-shop/buy-part', { key }),
+  startCarProject: (area, size, aggressive) => post('/api/upgrade-shop/start-project', { area, size, aggressive: !!aggressive }),
+  cancelCarProject: (projectId) => post('/api/upgrade-shop/cancel-project', { project_id: projectId }),
+  buildFacility: (key) => post('/api/upgrade-shop/build-facility', { key }),
   buyCharter: (carNumber) => post('/api/upgrade-shop/buy-charter', (carNumber !== undefined && carNumber !== null && carNumber !== '') ? { car_number: String(carNumber) } : {}),
   upgradeDriverStatus: (driverName) => get(`/api/upgrade-driver${driverName ? `?driver_name=${encodeURIComponent(driverName)}` : ''}`),
   quoteDriverUpgrade: (statKey, points, driverName) => post('/api/upgrade-driver/quote', { stat_key: statKey, points, driver_name: driverName }),
