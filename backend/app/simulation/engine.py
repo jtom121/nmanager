@@ -28267,7 +28267,7 @@ def attach_running_orders(session, events, leader_on):
 
     for ev, lap, order, _pinned in timeline:
         snap = {"top": order[:RUNNING_ORDER_TOP],
-                "user": [[order.index(d) + 1, d] for d in user_cars if d in order]}
+                "user": sorted([order.index(d) + 1, d] for d in user_cars if d in order)}
         if watch:
             snap["champ"] = live_standings_snapshot(session, watch, order, lap)
             snap["champ_mode"] = watch["mode"]
@@ -31241,6 +31241,8 @@ def can_replace_current_driver(current_driver, replacement_driver, team_data=Non
     a genuine upgrade. Driver-owners and user drivers remain protected by
     their existing rules.
     """
+    if current_driver and current_driver.get("name") in player_rival_protected:
+        return False  # just signed away from the player's team: the deal stands
     if not current_driver or not replacement_driver:
         return True
     current_name = current_driver.get("name", "")
@@ -34405,6 +34407,7 @@ def offseason():
     # what let a scripted successor occasionally get swept up by an
     # unrelated move before their own scripted swap ever happened.
     lock_pending_announced_retirement_moves()
+    lock_player_rival_signings()
     promote_driver_owner_to_declared_team_seat()
     lock_declared_driver_owner_seats()
     print("\n=== OFFSEASON ===")
@@ -36524,6 +36527,7 @@ def ensure_extra_series():
     for key in list(extra_series_state):
         if key not in extra_series_defs:
             extra_series_state.pop(key, None)
+    repair_doubleheader_rounds()
     refresh_series_keys()
     for key in EXTRA_SERIES_KEYS:
         if is_series_enabled(key):
@@ -39195,6 +39199,51 @@ def _offer_rng(name):
     return _people_rng("offer", current_year, name)
 
 
+def _rival_suitor(name, ai_teams, rng, unhappy=False):
+    """A rival that would really want this driver: a team of about his
+    standing (its car rating's rank among teams close to his skill's rank
+    among full-time drivers), with room for him -- an empty full-time seat,
+    a driver whose deal is ending and who isn't clearly better, or a driver
+    he clearly beats -- and, unless he's unhappy, a ride at least about as
+    good as the player's. None if nobody fits."""
+    d = get_driver_data(name) or {}
+    skill = d.get("skill", 65)
+    ft_skills = sorted((get_driver_data(n) or {}).get("skill", 0) for n in get_full_time_driver_names())
+    p = sum(1 for x in ft_skills if x < skill) / max(1, len(ft_skills))
+    ft_teams = [t for t in ai_teams if any(is_full_time_seat(s) and not is_inactive_seat(s) for s in t.get("seats", []))]
+    ratings = sorted(t.get("car_rating", 70) for t in ft_teams)
+    player_rating = (player_team_data() or {}).get("car_rating", 70)
+    candidates = []
+    for t in ft_teams:
+        seats = [s for s in t.get("seats", []) if is_full_time_seat(s) and not is_inactive_seat(s)
+                 and not is_driver_announced_final_season(s.get("driver")) and not is_pending_announced_retirement_seat(t, s)
+                 and not is_protected_driver_owner(s.get("driver")) and not seat_has_protected_driver_owner(s, t)]
+        if not seats:
+            continue
+        room = False
+        for s in seats:
+            other = get_driver_data(s.get("driver"))
+            if not other:
+                room = True
+            elif other.get("contract_years", 1) <= 1 and other.get("skill", 0) <= skill + 2:
+                room = True
+            elif other.get("skill", 0) <= skill - 2:
+                room = True
+        if not room:
+            continue
+        if not unhappy and t.get("car_rating", 70) < player_rating - 4:
+            continue  # he won't leave for a worse ride
+        q = sum(1 for x in ratings if x < t.get("car_rating", 70)) / max(1, len(ratings))
+        candidates.append((abs(q - p), t))
+    if not candidates:
+        return None
+    close = [t for gap, t in candidates if gap <= 0.2] or [t for gap, t in candidates if gap <= 0.35]
+    if not close:
+        return None
+    close.sort(key=lambda t: t.get("name", ""))
+    return rng.choice(close)
+
+
 def rival_offers_for_player_drivers():
     """Season over: rival teams' offers for the player's drivers (whose
     contracts run out, or who are unhappy). Computed from fixed season-end
@@ -39218,8 +39267,9 @@ def rival_offers_for_player_drivers():
             interest -= 20 if morale >= 35 else 0  # under contract: only a buyout for an unhappy driver
         if rng.uniform(0, 100) > interest or not ai_teams:
             continue
-        suitors = sorted(ai_teams, key=lambda t: -(t.get("car_rating", 70) + rng.uniform(-8, 8)))[:4]
-        suitor = rng.choice(suitors)
+        suitor = _rival_suitor(name, ai_teams, rng, unhappy=morale < 35)
+        if suitor is None:
+            continue
         value = driver_market_value(name)
         salary = _round_money(value * rng.uniform(1.0, 1.3))
         offers.append({
@@ -39260,10 +39310,7 @@ def player_people_season_end(completed_year):
             add_team_news(f"{name} stays under contract after you turned down {offer['team']}'s approach.")
         else:
             release_player_driver(name, reason="signed_elsewhere")
-            add_team_news(f"{name} leaves to sign with {offer['team']}.")
-            # The AI team takes him in its own offseason as a free agent.
-            if name not in free_agents and any(d.get("name") == name for d in drivers):
-                free_agents.append(name)
+            place_driver_with_rival(name, offer)
     for name in list(player_team_driver_names()):
         c = signed_contract(name) or {}
         if c.get("years", 1) <= 1 and name not in offers and not c.get("starts_next_season"):
@@ -40340,3 +40387,91 @@ def resolve_manufacturer_switch():
         record_offseason_event("manufacturer", f"{team['team_name']} switches from {old} to {offer['make']}.")
     except Exception:
         pass
+
+
+
+# --- Drivers who leave the player for a rival really sign there (0.0.2.2) ----------
+_player_rival_signings = []   # (team, seat number, driver, from team, displaced) this Silly Season
+player_rival_protected = set()  # those drivers, kept in their new seat until the offseason ends
+
+
+def place_driver_with_rival(name, offer):
+    """A driver who takes a rival's offer joins that team: an empty
+    full-time seat if it has one, otherwise he replaces its weakest
+    full-time driver (who becomes a free agent). The move is locked in
+    when the AI's offseason starts (lock_player_rival_signings)."""
+    rival = get_team_by_name(offer.get("team"))
+    d = get_driver_data(name)
+
+    def to_market():
+        if d and name not in free_agents:
+            free_agents.append(name)
+        add_team_news(f"{name} leaves the team.")
+
+    if not rival or rival.get("closed") or not d:
+        return to_market()
+    seats = [s for s in rival.get("seats", []) if is_full_time_seat(s) and not is_inactive_seat(s)
+             and not is_driver_announced_final_season(s.get("driver")) and not is_pending_announced_retirement_seat(rival, s)
+             and not is_protected_driver_owner(s.get("driver")) and not seat_has_protected_driver_owner(s, rival)]
+    seat = next((s for s in seats if not s.get("driver") or not get_driver_data(s.get("driver"))), None)
+    if seat is None and seats:
+        # Make room where a contract is ending (and that driver isn't clearly
+        # better), otherwise only over a driver he clearly beats.
+        skill = d.get("skill", 65)
+        def fits(s):
+            other = get_driver_data(s.get("driver")) or {}
+            return (other.get("contract_years", 1) <= 1 and other.get("skill", 0) <= skill + 2) or other.get("skill", 0) <= skill - 2
+        options = [s for s in seats if fits(s)]
+        if options:
+            seat = min(options, key=lambda s: ((get_driver_data(s.get("driver")) or {}).get("contract_years", 1) > 1,
+                                               (get_driver_data(s.get("driver")) or {}).get("skill", 0)))
+    if seat is None:
+        return to_market()
+    displaced = seat.get("driver")
+    if displaced and displaced != name:
+        seat["driver"] = ""
+        move_driver_to_free_agent_or_prospect(displaced, rival.get("name", ""), reason="replaced")
+    if name in free_agents:
+        free_agents.remove(name)
+    seat["driver"] = name
+    d["contract_years"] = int(offer.get("years", 2)) + 1   # a season comes off in the offseason
+    d["manufacturer"] = rival.get("manufacturer", d.get("manufacturer"))
+    ensure_driver_records(name)
+    _player_rival_signings.append((rival.get("name"), seat.get("number"), name, team.get("team_name"), displaced))
+    add_team_news(f"{name} leaves to drive the #{seat.get('number')} for {rival.get('name')}.")
+
+
+def lock_player_rival_signings():
+    """Inside offseason(), after its locks reset: hold those moves, and
+    list them with the Silly Season signings."""
+    for team_name, number, name, from_team, displaced in _player_rival_signings:
+        rival = get_team_by_name(team_name)
+        seat = next((s for s in (rival or {}).get("seats", []) if str(s.get("number")) == str(number)), None)
+        if not seat or seat.get("driver") != name:
+            continue
+        lock_offseason_move(rival, seat, name)
+        player_rival_protected.add(name)
+        text = f"{rival.get('name')} signs {format_driver_name(name)} from {from_team} to drive the #{number}."
+        if displaced:
+            text += f" {format_driver_name(displaced)} is out of the car."
+        record_offseason_event("signing", text, driver=name)
+    _player_rival_signings.clear()
+
+
+
+def repair_doubleheader_rounds():
+    """A series switched to two races per weekend before 0.0.2.6 had its
+    one-race-per-weekend rounds paired up as they were, so a weekend could
+    mix two tracks and a track's races fell on different weekends. Each of
+    those rounds becomes a weekend of its own with two races at its track
+    (from the next plan on; a season already laid out keeps its races)."""
+    for key, d in (extra_series_defs or {}).items():
+        if d.get("category") != "international" or int(d.get("races_per_weekend") or 1) < 2 or d.get("doubleheaders_checked"):
+            continue
+        d["doubleheaders_checked"] = True
+        rounds = [t for t in d.get("rounds") or []]
+        per = int(d.get("races_per_weekend") or 1)
+        groups = [rounds[i:i + per] for i in range(0, len(rounds), per)]
+        if all(len(g) == per and len(set(g)) == 1 for g in groups):
+            continue
+        d["rounds"] = [t for t in rounds for _ in range(per)]

@@ -194,7 +194,7 @@ function Modal({ title, onClose, children, narrow }) {
 }
 
 /** Offer a contract: salary + seasons; he accepts, counters or turns it down. */
-function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, note, onClose, onSigned, nextSeason, submit }) {
+function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, note, onClose, onSigned, nextSeason, submit, maxYears = 5 }) {
   const [salary, setSalary] = useState(askSalary || 0);
   const [years, setYears] = useState(askYears || 2);
   const [busy, setBusy] = useState(false);
@@ -244,7 +244,7 @@ function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, n
         <label>
           <span className="label">SEASONS</span>
           <select value={years} onChange={(e) => setYears(Number(e.target.value))} disabled={busy || done}>
-            {[1, 2, 3, 4, 5].map((y) => <option key={y} value={y}>{y}</option>)}
+            {[1, 2, 3, 4, 5].filter((y) => y <= maxYears).map((y) => <option key={y} value={y}>{y}</option>)}
           </select>
         </label>
       </div>
@@ -764,8 +764,13 @@ function CarCard({ car, status, onAction, openDriver }) {
             <RatingBar label="STRATEGY" value={cc.strategy} />
             <RatingBar label="LEADERSHIP" value={cc.leadership} />
             {car.driver && cc.chemistry !== undefined && <RatingBar label="CHEMISTRY" value={cc.chemistry} />}
-            <div className="person-line">{money(cc.salary)} / season · {seasons(cc.years)} left</div>
+            <div className="person-line">
+              {money(cc.salary)} / season · {cc.starts_next_season ? `${seasons(cc.years)} from next season` : `${seasons(cc.years)} left`}
+              {cc.expiring && <span className="tag small warn">EXPIRING</span>}
+            </div>
+            {cc.expiring && <div className="market-note warn-text">Leaves after this season unless you re-sign him.</div>}
             <div className="person-actions">
+              <button className="cta secondary small" onClick={() => onAction('resign_cc', car)}>RE-SIGN</button>
               <button className="cta secondary small" onClick={() => onAction('hire_cc', car)}>REPLACE</button>
               <button className="cta secondary small" onClick={() => onAction('fire_cc', car)}>LET GO</button>
             </div>
@@ -863,7 +868,13 @@ function DecisionsBox({ status, onRefresh, onAction }) {
       })}
       {ccLeaving.map((c) => (
         <div key={c.name} className="decision-row">
-          <div>Crew chief <b>{c.name}</b> (#{c.car})'s contract ends. Hire him again from the market, or someone new, after Silly Season.</div>
+          <div>
+            Crew chief <b>{c.name}</b> (#{c.car})'s contract ends {status.season_over ? 'now' : 'after this season'}. Re-sign him or he goes back on the market.
+            {(() => { const car = status.cars.find((x) => String(x.number) === String(c.car)); const cc = car && car.crew_chief; return cc && cc.resign_salary ? <div className="muted">He's asking about {money(cc.resign_salary)} for {seasons(cc.resign_years)}.</div> : null; })()}
+          </div>
+          <div className="person-actions">
+            {(() => { const car = status.cars.find((x) => String(x.number) === String(c.car)); return car ? <button className="cta small" onClick={() => onAction('resign_cc', car)}>RE-SIGN</button> : null; })()}
+          </div>
         </div>
       ))}
       {devEnding.map((n) => (
@@ -1175,6 +1186,20 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
           confirmLabel="RELEASE"
           onConfirm={async () => { await api.releaseDriver(popup.car.number); await onRefresh(); }}
           onClose={close}
+        />
+      )}
+      {popup && popup.kind === 'resign_cc' && popup.car.crew_chief && (
+        <NegotiationModal
+          driver={popup.car.crew_chief.name}
+          carNumber={popup.car.number}
+          askSalary={popup.car.crew_chief.resign_salary}
+          askYears={popup.car.crew_chief.resign_years}
+          extending
+          maxYears={4}
+          note={popup.car.crew_chief.chemistry !== undefined && popup.car.driver ? `Chemistry with ${popup.car.driver}: ${popup.car.crew_chief.chemistry}. A new crew chief starts from scratch.` : null}
+          submit={(name, carNumber, amount, years) => api.resignCrewChief(carNumber, amount, years)}
+          onClose={close}
+          onSigned={onRefresh}
         />
       )}
       {popup && popup.kind === 'hire_cc' && (

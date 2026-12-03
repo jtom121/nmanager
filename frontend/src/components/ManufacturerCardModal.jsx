@@ -88,10 +88,15 @@ export default function ManufacturerCardModal({ manufacturer, onClose, onOpenDri
             {mfr.current_teams.length > 0 && (
               <div>
                 <div className="section-heading">CURRENT TEAMS</div>
+                <p className="muted small-text" style={{ marginTop: 0 }}>
+                  In the make's pecking order: the factory team first, then its key partners, then customer teams.
+                </p>
                 <ul className="list-clean">
                   {mfr.current_teams.map((t, i) => (
                     <li key={i}>
-                      <TeamNameLink name={t.team} onOpen={onOpenTeam} />
+                      {t.rank && <span className="muted">{t.rank}. </span>}
+                      <TeamNameLink name={t.team} onOpen={onOpenTeam} />{t.is_player && <span className="gold"> (you)</span>}
+                      {t.tier_label && <span className={`tag small${t.rank === 1 ? ' win' : ''}`}>{t.tier_label.toUpperCase()}</span>}
                       {' '}<StarRating value={t.car_rating} />
                       {t.cars.length > 0 && (
                         <>

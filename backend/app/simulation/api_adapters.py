@@ -586,7 +586,10 @@ def api_view_drivers():
 
 
 def api_view_prospects():
-    visible_prospects = [p for p in engine.prospects if p.get("age", 99) >= 17]
+    # Prospects are 17-25. The W Series', International Series' and the
+    # Commissioner's series' drivers live in the same pool at any age (they
+    # aren't graduated at 25), so the older ones aren't listed here.
+    visible_prospects = [p for p in engine.prospects if 17 <= p.get("age", 99) <= 25]
     visible_prospects.sort(
         key=lambda p: (p.get("skill", 0), p.get("age", 99), p.get("name", "")),
         reverse=True,
@@ -597,7 +600,7 @@ def api_view_prospects():
             "skill": p.get("skill"),
             "age": p.get("age"),
             "team": p.get("team", "None"),
-            "series": engine.get_lower_series_name(p.get("skill", 0)),
+            "series": _prospect_series_label(p),
             "intermediate": p.get("intermediate"),
             "short_track": p.get("short_track"),
             "superspeedway": p.get("superspeedway"),
@@ -605,6 +608,16 @@ def api_view_prospects():
         }
         for p in visible_prospects
     ]
+
+
+def _prospect_series_label(p):
+    """The series a prospect races in: his own series for a W Series /
+    International / Commissioner-series driver, else the usual one for his
+    rating."""
+    key = p.get("series_only")
+    if key:
+        return engine.get_series_name(key)
+    return engine.get_lower_series_name(p.get("skill", 0))
 
 
 def api_view_free_agents():
@@ -3072,6 +3085,7 @@ def api_run_silly_season():
     player_seats = engine.snapshot_player_seats()
     engine.offseason()
     engine.restore_player_seats(player_seats)
+    engine.player_rival_protected.clear()
     engine.sync_number_colors()
     engine.maybe_refresh_number_colors_offseason(completed_year)
 
@@ -3534,6 +3548,18 @@ def api_manufacturer_lookup(manufacturer: str):
 
     # Best-rated team first.
     current_teams.sort(key=lambda t: (-(t["car_rating"] or 0), t["team"]))
+    # The make's hierarchy (same ranking as My Team): factory team first.
+    try:
+        ranks = {name: (i, tier) for i, (name, _, tier) in enumerate(engine.manufacturer_hierarchy(manufacturer, engine.current_year - 1))}
+    except Exception:
+        ranks = {}
+    player_name = (engine.team or {}).get("team_name")
+    for t in current_teams:
+        rank, tier = ranks.get(t["team"], (None, None))
+        t["rank"] = rank + 1 if rank is not None else None
+        t["tier_label"] = engine.MFR_TIERS[tier]["label"] if tier else None
+        t["is_player"] = t["team"] == player_name
+    current_teams.sort(key=lambda t: (t["rank"] is None, t["rank"] or 0, -(t["car_rating"] or 0), t["team"]))
     # The make's car rating: its teams' ratings weighted by how many cars
     # each fields.
     weighted = [(t["car_rating"], len(t["cars"])) for t in current_teams if t["car_rating"] is not None]
@@ -6959,6 +6985,31 @@ def api_all_time_records():
             merged_o[row["driver"]] = row
     oldest_winners = sorted(merged_o.values(), key=lambda x: x["age"], reverse=True)[:10]
 
+    # Most championships in every other series (National, Truck, ARCA, EV,
+    # International, W, Senior, IROC, Commissioner-made...).
+    champ_years = {}
+    for name, by_series in engine.series_champions_by_driver().items():
+        for key, years in by_series.items():
+            champ_years.setdefault(key, {}).setdefault(name, set()).update(years)
+    # ARCA's real-life champions (kept apart from the other series' lists).
+    for year, champs in engine.REAL_LIFE_ARCA_CHAMPIONS.items():
+        if engine.is_real_life_history_year(year):
+            for champ in champs:
+                champ_years.setdefault("arca", {}).setdefault(champ[1], set()).add(int(year))
+    champ_counts = {key: {name: len(years) for name, years in by_name.items()} for key, by_name in champ_years.items()}
+    most_champ_other = []
+    for key in engine.ALL_LOWER_SERIES_KEYS:
+        counts = champ_counts.get(key) or {}
+        rows = sorted(({"driver": n, "championships": c} for n, c in counts.items()),
+                      key=lambda r: (-r["championships"], r["driver"]))[:15]
+        if rows or engine.is_series_enabled(key):
+            most_champ_other.append({"key": key, "rows": rows})
+    most_starts_all = []
+    for key in ("cup",) + tuple(engine.ALL_LOWER_SERIES_KEYS):
+        rows = get_most_starts(key)
+        if rows or key == "cup" or engine.is_series_enabled(key):
+            most_starts_all.append({"key": key, "rows": rows})
+
     return {
         "most_wins_season": most_wins_season,
         "most_wins_career": most_wins_career,
@@ -6967,6 +7018,8 @@ def api_all_time_records():
         "most_wins_arca": most_wins_arca,
         "most_wins_other": most_wins_other,
         "most_starts": {key: get_most_starts(key) for key in ("cup", "national", "truck")},
+        "most_starts_all": most_starts_all,
+        "most_champ_other": most_champ_other,
         "most_champ_driver": most_champ_driver,
         "most_champ_team": most_champ_team,
         "youngest_winners": youngest_winners,
@@ -7242,7 +7295,73 @@ def _cc_summary(cc, driver=None):
         out["chemistry"] = round(engine.crew_chief_chemistry(cc, driver))
     if not cc.get("interim") and cc.get("salary"):
         out["buyout"] = engine.crew_chief_buyout_cost(cc)
+        out["expiring"] = cc.get("years", 1) <= 1 and not cc.get("starts_next_season")
+        out["starts_next_season"] = bool(cc.get("starts_next_season"))
+        out["resign_salary"], out["resign_years"] = _cc_resign_terms(cc)
     return out
+
+
+def _cc_resign_terms(cc):
+    """(salary, years) a crew chief on the team asks to stay: his market
+    value or current pay, whichever is more; a winner asks a bit more."""
+    base = max(engine.crew_chief_market_value(cc), cc.get("salary", 0))
+    if cc.get("cup_wins", 0) >= 5:
+        base *= 1.05
+    years = 1 if cc.get("age", 45) >= 60 else 2
+    return engine._round_money(base), years
+
+
+def api_resign_crew_chief(car_number, salary, years):
+    """Offer the car's crew chief a new deal (replaces his current one).
+    He accepts, counters or turns it down, like a driver."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    team_data, seat = _find_player_seat(car_number)
+    cc = (engine.team.get("crew_chiefs") or {}).get(engine._car_key(seat)) if seat else None
+    if not cc or cc.get("interim"):
+        return None, f"The #{car_number} has no crew chief to re-sign."
+    try:
+        salary = int(salary)
+        years = int(years)
+    except (TypeError, ValueError):
+        return None, "Salary and years must be numbers."
+    if not (1 <= years <= 4):
+        return None, "Crew chief deals run 1 to 4 seasons."
+    if engine.team.get("budget", 0) < 0:
+        return None, "Your team is in debt. Clear it before signing anyone."
+    talks = engine.team.setdefault("talks", {})
+    key = f"cc:{cc.get('id')}"
+    week = [engine.current_year, engine.current_race]
+    talk = talks.get(key) or {}
+    if talk.get("week") != week:
+        talk = {"week": week, "rejections": 0}
+    name = cc.get("name")
+    if talk.get("rejections", 0) >= 2:
+        return {"result": "closed", "message": f"{name} isn't talking again this week."}, None
+    ask, pref = _cc_resign_terms(cc)
+    ask = engine._round_money(ask * engine._years_premium(years, pref))
+    floor = talk.get("counter") or ask
+    if salary >= floor or salary >= ask:
+        cc["salary"] = salary
+        cc["years"] = years
+        if engine.current_race >= len(engine.schedule):
+            cc["starts_next_season"] = True
+        else:
+            cc.pop("starts_next_season", None)
+        talks.pop(key, None)
+        engine.add_team_news(f"Crew chief {name} re-signs: {years} season{'s' if years != 1 else ''} at ${salary:,} a season.")
+        return {"result": "accepted", "message": f"{name} accepts: {years} season{'s' if years != 1 else ''} at ${salary:,}.",
+                "team": api_team_status()}, None
+    if salary >= ask * 0.85 and not talk.get("counter"):
+        counter = engine._round_money((salary + ask) / 2)
+        talk["counter"] = counter
+        talks[key] = talk
+        return {"result": "counter", "counter": counter,
+                "message": f"{name} counters at ${counter:,} a season for {years} season{'s' if years != 1 else ''}."}, None
+    talk["rejections"] = talk.get("rejections", 0) + 1
+    talks[key] = talk
+    msg = f"{name} turns it down." + (" One more try this week." if talk["rejections"] == 1 else " He's done talking until next week.")
+    return {"result": "rejected", "message": msg}, None
 
 
 def _morale_label(value):
@@ -8423,8 +8542,14 @@ def api_extra_series_action(action, key=None, data=None):
                 d["weeks"] = [w for w in weeks if 0 <= w < 52]
                 changed.append("schedule")
             if "races_per_weekend" in data:
-                d["races_per_weekend"] = 2 if int(data.get("races_per_weekend") or 1) >= 2 else 1
-                changed.append("races per weekend")
+                new_per = 2 if int(data.get("races_per_weekend") or 1) >= 2 else 1
+                if new_per != int(d.get("races_per_weekend") or 1):
+                    # Keep the weekends: each one now runs new_per races at its track.
+                    weekends = engine.extra_series_weekends(key)
+                    d["races_per_weekend"] = new_per
+                    d["rounds"] = [g[0] for g in weekends for _ in range(new_per)]
+                    d["doubleheaders_checked"] = True
+                    changed.append("races per weekend")
             for field, low, high in (("race_miles", 25, 600), ("short_track_laps", 25, 600)):
                 if field in data:
                     try:

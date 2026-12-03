@@ -257,6 +257,8 @@ export const api = {
   releaseDriver: (carNumber) => post('/api/team/release-driver', { car_number: String(carNumber) }),
   offerDecision: (driverName, decision) => post('/api/team/offer-decision', { driver_name: driverName, decision }),
   crewChiefMarket: () => get('/api/team/crew-chief-market'),
+  resignCrewChief: (carNumber, salary, years) =>
+    post('/api/team/resign-crew-chief', { car_number: String(carNumber), salary: Math.round(salary), years }),
   hireCrewChief: (ccId, carNumber) => post('/api/team/hire-crew-chief', { cc_id: ccId, car_number: String(carNumber) }),
   fireCrewChief: (carNumber) => post('/api/team/fire-crew-chief', { car_number: String(carNumber) }),
   poachMarket: (carNumber) => get(`/api/team/poach-market?car_number=${encodeURIComponent(carNumber)}`),

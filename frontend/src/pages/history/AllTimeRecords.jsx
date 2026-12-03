@@ -6,16 +6,14 @@ import { DriverNameLink } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
 
 const SUB_TABS = [
-  'Most Wins (Season)',
   'Most Wins (Career)',
   'Most Championships',
   'Most Starts',
-  'Age Records',
 ];
 
 export default function AllTimeRecords() {
   const seriesInfo = useSeriesInfo();
-  const [subTab, setSubTab] = useState('Most Wins (Season)');
+  const [subTab, setSubTab] = useState('Most Wins (Career)');
   const { data, error, loading, refetch } = useApiData(() => api.allTimeRecords(), []);
   const { openDriver, Modals } = useNameCardModals();
 
@@ -37,29 +35,6 @@ export default function AllTimeRecords() {
           </button>
         ))}
       </div>
-
-      {subTab === 'Most Wins (Season)' && (
-        <div className="box">
-          <div className="box-title">MOST WINS IN A SINGLE SEASON</div>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr><th>#</th><th>Driver</th><th>Year</th><th>Wins</th></tr>
-              </thead>
-              <tbody>
-                {data.most_wins_season.map((row, i) => (
-                  <tr key={i}>
-                    <td className="pos-num">{i + 1}</td>
-                    <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
-                    <td>{row.year}</td>
-                    <td>{row.wins}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
 
       {subTab === 'Most Wins (Career)' && (
         <div>
@@ -97,54 +72,44 @@ export default function AllTimeRecords() {
 
       {subTab === 'Most Championships' && (
         <div>
-          <div className="box">
-            <div className="box-title">MOST CHAMPIONSHIPS — DRIVER</div>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr><th>#</th><th>Driver</th><th>Championships</th></tr>
-                </thead>
-                <tbody>
-                  {data.most_champ_driver.map((row, i) => (
-                    <tr key={i}>
-                      <td className="pos-num">{i + 1}</td>
-                      <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
-                      <td>{row.championships}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {[
+            { title: 'MOST CUP SERIES CHAMPIONSHIPS', rows: data.most_champ_driver },
+            ...(data.most_champ_other || []).map((entry) => ({
+              title: `MOST ${seriesInfo.name(entry.key).toUpperCase()} CHAMPIONSHIPS`, rows: entry.rows,
+            })),
+          ].map(({ title, rows }) => (
+            <div className="box" key={title}>
+              <div className="box-title">{title}</div>
+              {rows.length === 0 ? (
+                <p className="muted">No champions yet.</p>
+              ) : (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr><th>#</th><th>Driver</th><th>Championships</th></tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row, i) => (
+                        <tr key={i}>
+                          <td className="pos-num">{i + 1}</td>
+                          <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
+                          <td>{row.championships}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-          </div>
-          <div className="box">
-            <div className="box-title">MOST CHAMPIONSHIPS — TEAM</div>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr><th>#</th><th>Team</th><th>Championships</th></tr>
-                </thead>
-                <tbody>
-                  {data.most_champ_team.map((row, i) => (
-                    <tr key={i}>
-                      <td className="pos-num">{i + 1}</td>
-                      <td>{row.team}</td>
-                      <td>{row.championships}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          ))}
         </div>
       )}
 
       {subTab === 'Most Starts' && (
         <div>
-          {[
-            { title: 'MOST CUP SERIES STARTS', rows: data.most_starts?.cup || [] },
-            { title: 'MOST NATIONAL SERIES STARTS', rows: data.most_starts?.national || [] },
-            { title: 'MOST TRUCK SERIES STARTS', rows: data.most_starts?.truck || [] },
-          ].map(({ title, rows }) => (
+          {(data.most_starts_all || []).map((entry) => ({
+            title: `MOST ${seriesInfo.name(entry.key).toUpperCase()} STARTS`, rows: entry.rows,
+          })).map(({ title, rows }) => (
             <div className="box" key={title}>
               <div className="box-title">{title}</div>
               {rows.length === 0 ? (
@@ -172,52 +137,6 @@ export default function AllTimeRecords() {
         </div>
       )}
 
-      {subTab === 'Age Records' && (
-        <div>
-          <div className="box">
-            <div className="box-title">YOUNGEST RACE WINNERS</div>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr><th>#</th><th>Driver</th><th>Age</th><th>Year</th><th>Race</th></tr>
-                </thead>
-                <tbody>
-                  {data.youngest_winners.map((row, i) => (
-                    <tr key={i}>
-                      <td className="pos-num">{i + 1}</td>
-                      <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
-                      <td>{row.age}</td>
-                      <td>{row.year}</td>
-                      <td>{row.race}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-          <div className="box">
-            <div className="box-title">OLDEST RACE WINNERS</div>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr><th>#</th><th>Driver</th><th>Age</th><th>Year</th><th>Race</th></tr>
-                </thead>
-                <tbody>
-                  {data.oldest_winners.map((row, i) => (
-                    <tr key={i}>
-                      <td className="pos-num">{i + 1}</td>
-                      <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
-                      <td>{row.age}</td>
-                      <td>{row.year}</td>
-                      <td>{row.race}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

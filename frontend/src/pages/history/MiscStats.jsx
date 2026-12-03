@@ -14,9 +14,11 @@ import { LowerRaceResultBox } from './RaceWinnerLookup';
 
 const MISC_TABS = [
   // Win-related records
+  'Most Wins (Season)',
   'First-Time Winners',
   'Win Streaks',
   'Winless Streaks',
+  'Youngest/Oldest Winners',
   'Iron Man Streaks',
   'Crown Jewels',
   'Grand Slams',
@@ -536,6 +538,69 @@ function Transfers() {
         </div>
       ))}
       <Modals />
+    </div>
+  );
+}
+
+function MostWinsSeason() {
+  const { data, error, loading, refetch } = useApiData(() => api.allTimeRecords(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data) return null;
+  return (
+    <div>
+      <Modals />
+      <div className="section-heading">MOST WINS IN A SINGLE CUP SEASON</div>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>#</th><th>Driver</th><th>Year</th><th>Wins</th></tr></thead>
+          <tbody>
+            {data.most_wins_season.map((row, i) => (
+              <tr key={i}>
+                <td className="pos-num">{i + 1}</td>
+                <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
+                <td>{row.year}</td>
+                <td>{row.wins}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function YoungestOldestWinners() {
+  const { data, error, loading, refetch } = useApiData(() => api.allTimeRecords(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data) return null;
+  return (
+    <div>
+      <Modals />
+      {[['YOUNGEST CUP RACE WINNERS', data.youngest_winners], ['OLDEST CUP RACE WINNERS', data.oldest_winners]].map(([title, rows]) => (
+        <div key={title} style={{ marginBottom: '1rem' }}>
+          <div className="section-heading">{title}</div>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>#</th><th>Driver</th><th>Age</th><th>Year</th><th>Race</th></tr></thead>
+              <tbody>
+                {rows.map((row, i) => (
+                  <tr key={i}>
+                    <td className="pos-num">{i + 1}</td>
+                    <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
+                    <td>{row.age}</td>
+                    <td>{row.year}</td>
+                    <td>{row.race}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -1462,6 +1527,8 @@ const MISC_COMPONENTS = {
   'Rookie of the Year': RookiesOfTheYear,
   'Transfers': Transfers,
   'First-Time Winners': FirstTimeWinners,
+  'Most Wins (Season)': MostWinsSeason,
+  'Youngest/Oldest Winners': YoungestOldestWinners,
   'Grand Slams': GrandSlams,
   'Weekend Sweeps': WeekendSweeps,
   '1-2 Finishes': OneTwoFinishes,

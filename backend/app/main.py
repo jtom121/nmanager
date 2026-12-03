@@ -672,6 +672,17 @@ def team_manufacturer_decision(req: ManufacturerDecisionRequest):
     return _team_action(api.api_manufacturer_decision, req.make)
 
 
+class ResignCrewChiefRequest(BaseModel):
+    car_number: str
+    salary: int
+    years: int
+
+
+@app.post("/api/team/resign-crew-chief")
+def team_resign_crew_chief(req: ResignCrewChiefRequest):
+    return _team_action(api.api_resign_crew_chief, req.car_number, req.salary, req.years)
+
+
 @app.get("/api/upgrade-shop")
 def upgrade_shop_status():
     require_active_game()
