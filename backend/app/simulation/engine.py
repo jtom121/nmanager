@@ -1397,7 +1397,9 @@ def is_offseason_driver_locked(driver_name):
         return False
     if driver_name in offseason_locked_drivers:
         return True
-    # Drivers under contract with the player's team stay put.
+    # Drivers (and development drivers) under contract with the player's team stay put.
+    if driver_name in player_dev_prospect_names():
+        return True
     return "player_team_driver_names" in globals() and driver_name in player_team_driver_names()
 
 
@@ -1630,7 +1632,7 @@ def maybe_prospects_change_development_affiliations():
     announced_successors = {move.get("successor") for move in pending_announced_retirement_moves if move.get("successor")}
 
     changes = []
-    for prospect in prospects:
+    for prospect in ai_prospects():
         prospect_name = prospect.get("name", "")
         if not prospect_name or not can_prospect_switch_team_association(prospect):
             continue
@@ -1678,7 +1680,7 @@ def maybe_top_prospects_switch_team_associations():
     changes = []
 
     top_unsigned = sorted(
-        [p for p in prospects if p.get("skill", 0) >= 82 and p.get("age", 99) < 25 and can_prospect_switch_team_association(p)],
+        [p for p in ai_prospects() if p.get("skill", 0) >= 82 and p.get("age", 99) < 25 and can_prospect_switch_team_association(p)],
         key=lambda p: (p.get("skill", 0), p.get("consistency", 70), -p.get("age", 99)),
         reverse=True
     )[:10]
@@ -3901,7 +3903,7 @@ def refresh_prospect_team_affiliations():
     announced_successors = {move.get("successor") for move in pending_announced_retirement_moves if move.get("successor")}
 
     changes = []
-    for prospect in prospects:
+    for prospect in ai_prospects():
         prospect_name = prospect.get("name", "Unknown Prospect")
         if extra_series_of(prospect):
             continue  # International drivers aren't in the Cup teams' pipelines
@@ -4660,6 +4662,21 @@ LOWER_SERIES_BASELINE_SKILL = {
 # How many skill points above their own starting point a native Truck
 # driver needs to have genuinely gained before advancing to National.
 LOWER_SERIES_ADVANCEMENT_MARGIN = 10
+
+
+def player_dev_prospect_names():
+    """Prospects under development contract with the player's team."""
+    t = globals().get("team")
+    if not isinstance(t, dict):
+        return set()
+    return set((t.get("dev_contracts") or {}).keys())
+
+
+def ai_prospects():
+    """The prospect pool the AI may sign, sub in or retire from: everyone
+    except the player's development drivers."""
+    mine = player_dev_prospect_names()
+    return [p for p in prospects if p.get("name") not in mine] if mine else list(prospects)
 
 
 def get_driver_lower_series(name):
@@ -5596,7 +5613,7 @@ def retire_surplus_arca_prospects():
     protected = set(opening_lower_series_tags()) | set(get_active_driver_names())
     user_teams = {t.get("name") for t in teams if is_user_team_data(t)}
     quit = []
-    for prospect in list(prospects):
+    for prospect in ai_prospects():
         name = prospect.get("name")
         if name not in overflow or name in protected or prospect.get("is_player"):
             continue
@@ -5622,7 +5639,7 @@ def retire_sidelined_lower_series_prospects():
     protected = set(opening_lower_series_tags()) | set(get_active_driver_names())
     user_teams = {t.get("name") for t in teams if is_user_team_data(t)}
     quit = []
-    for prospect in list(prospects):
+    for prospect in ai_prospects():
         name = prospect.get("name")
         if name not in sidelined or name in protected or prospect.get("is_player"):
             continue
@@ -8855,7 +8872,7 @@ def graduate_prospects_to_free_agents_age_25():
     graduated = []
     driver_names = {driver.get("name") for driver in drivers}
 
-    for prospect in list(prospects):
+    for prospect in ai_prospects():
         if extra_series_of(prospect):
             continue  # International drivers keep racing at home (see process_extra_series_drivers_offseason())
         if prospect.get("age", 0) >= 25:
@@ -13222,8 +13239,8 @@ def should_seat_enter_race(seat, track):
     return False
 
 
-OPEN_SEAT_CAR_RATING_PENALTY = 8
-FULL_TIME_OPEN_SEAT_CAR_RATING_PENALTY = 4
+OPEN_SEAT_CAR_RATING_PENALTY = 5  # was 8 (NMBeta 0.0.1.7)
+FULL_TIME_OPEN_SEAT_CAR_RATING_PENALTY = 2  # was 4 (NMBeta 0.0.1.7)
 
 
 def get_effective_car_rating(team_data, seat):
@@ -14922,7 +14939,7 @@ def seat_sibling_drivers_at_new_team(new_team, founder, siblings, record_events=
 
     for sibling in siblings:
         driver = get_driver_data(sibling)
-        prospect = None if driver else next((p for p in prospects if p.get("name") == sibling), None)
+        prospect = None if driver else next((p for p in ai_prospects() if p.get("name") == sibling), None)
         source = driver or prospect
         if not source or source.get("is_player") or is_offseason_driver_locked(sibling):
             continue
@@ -20748,28 +20765,34 @@ def get_season_points_fund_payout(position):
     return SEASON_POINTS_FUND_FLOOR
 
 
-def pay_player_season_points_fund(team, completed_year):
-    """Credit the player's season-end points fund: one payout per car, by
-    the final standings position of the driver who raced it (only drivers
-    who actually started races that season). Must run AFTER
-    save_completed_season_history() and BEFORE offseason() resets the
-    standings. Returns {"payout", "cars": [...]} for display, or None."""
-    if not team:
+def pay_player_season_points_fund(team, completed_year, owner_rows=None):
+    """Credit the player's season-end points fund: one payout for each of
+    the team's cars, by that car's final position in the OWNER standings
+    (owner_rows: the Owner Standings page's rows for the completed season,
+    so the order matches it, Chase/Playoffs included). A car pays out no
+    matter who drove it; a car that never started a race earns nothing.
+    Must run AFTER save_completed_season_history() and BEFORE offseason()
+    resets the season. Returns {"payout", "cars": [...]} for display, or
+    None."""
+    if not team or not owner_rows:
         return None
-    season_entries = standings_history.get(completed_year, [])
+    team_name = team.get("team_name")
+    numbers = {str(s.get("number")) for s in (player_team_data() or {}).get("seats", [])}
     paid = []
-    for name in player_team_driver_names():
-        entry = next((e for e in season_entries if e.get("driver") == name), None)
-        if not entry or entry.get("starts", 0) <= 0:
+    for row in owner_rows:
+        if row.get("team") != team_name or str(row.get("number")) not in numbers:
             continue
-        payout = get_season_points_fund_payout(entry.get("position"))
+        if (row.get("starts") or 0) <= 0:
+            continue
+        payout = get_season_points_fund_payout(row.get("position"))
         if payout > 0:
             player_earn(payout, "points_fund", year=completed_year)
-            paid.append({"driver": name, "position": entry.get("position"), "payout": payout,
-                         "points": entry.get("points")})
+            paid.append({"number": row.get("number"), "position": row.get("position"),
+                         "payout": payout, "points": row.get("points")})
     if not paid:
         return None
-    best = min(paid, key=lambda p: p["position"])
+    paid.sort(key=lambda p: p["position"])
+    best = paid[0]
     return {"position": best["position"], "payout": sum(p["payout"] for p in paid),
             "points": best["points"], "year": completed_year, "cars": paid}
 
@@ -22558,7 +22581,7 @@ def choose_best_existing_injury_substitute(team_data, injured_driver, already_us
     # from effectively creating/generating a surprise prospect call-up before
     # available free agents are used.
     any_existing_prospect = [
-        prospect for prospect in prospects
+        prospect for prospect in ai_prospects()
         if prospect.get("name") not in unavailable
         and is_driver_eligible_for_cup_relief(prospect)
         and not is_driver_injured(prospect.get("name"))
@@ -22634,7 +22657,7 @@ def find_replacement_driver_for_injured_seat(team_data, seat, already_used_drive
             )
 
     team_prospects = [
-        prospect for prospect in prospects
+        prospect for prospect in ai_prospects()
         if prospect_team_matches(prospect, team_data)
         and is_driver_eligible_for_cup_relief(prospect)
         and prospect.get("name") not in already_used_drivers
@@ -22924,7 +22947,7 @@ def find_permanent_replacement_for_retired_driver(team_data, seat):
             return candidate, "open_car_driver"
 
     team_prospects = [
-        prospect for prospect in prospects
+        prospect for prospect in ai_prospects()
         if prospect_team_matches(prospect, team_data)
         and is_driver_eligible_for_cup_relief(prospect)
         and not is_driver_injured(prospect.get("name"))
@@ -22958,7 +22981,7 @@ def find_permanent_replacement_for_retired_driver(team_data, seat):
     # at the exact moment of the injury), but leaving the seat silently
     # empty forever is worse than a less narratively-ideal emergency signing.
     any_eligible_prospect = [
-        prospect for prospect in prospects
+        prospect for prospect in ai_prospects()
         if is_driver_eligible_for_cup_relief(prospect)
         and not is_driver_injured(prospect.get("name"))
         and not is_driver_suspended(prospect.get("name"))
@@ -23346,7 +23369,7 @@ def get_affiliated_prospect_priority_pool(team_data, min_skill=0, cup_only=True)
     its own prospect for another organization's prospect.
     """
     pool = []
-    for prospect in prospects:
+    for prospect in ai_prospects():
         if not prospect_team_matches(prospect, team_data):
             continue
         if prospect.get("skill", 0) < min_skill:
@@ -23476,7 +23499,7 @@ def sign_driver_to_open_seat(team_data, seat, already_used_drivers=None):
         })
 
     affiliated_prospect_candidates = []
-    for prospect in prospects:
+    for prospect in ai_prospects():
         if prospect.get("name") in already_used_drivers:
             continue
 
@@ -23658,7 +23681,7 @@ def sign_driver_to_empty_chartered_seat(team_data, seat, already_used_drivers=No
     # Free agents/unsigned drivers get first priority. Only use prospects if the
     # regular market cannot cover the empty charter.
     if not candidates:
-        for prospect in prospects:
+        for prospect in ai_prospects():
             prospect_name = prospect.get("name")
             if not prospect_name or prospect_name in already_used_drivers:
                 continue
@@ -30761,10 +30784,10 @@ def promote_elite_prospects_to_chartered_seats():
     announced_successors = {move.get("successor") for move in pending_announced_retirement_moves if move.get("successor")}
 
     candidate_pool = []  # (source dict, effective-rating view, resume bonus, is_prospect)
-    for p in prospects:
+    for p in ai_prospects():
         bonus = get_lower_series_resume_bonus(p.get("name"))
         candidate_pool.append((p, dict(p, skill=min(99, p.get("skill", 65) + bonus)), bonus, True))
-    prospect_names = {p.get("name") for p in prospects}
+    prospect_names = {p.get("name") for p in ai_prospects()}
     for name in list(dict.fromkeys(free_agents)):
         driver_data = driver_lookup.get(name)
         if not driver_data or name in prospect_names or driver_data.get("is_player"):
@@ -32033,7 +32056,7 @@ def ensure_top_rated_drivers_are_full_time_cup_drivers(limit=25):
     global free_agents, prospects, drivers
 
     driver_lookup = {driver.get("name"): driver for driver in drivers if driver.get("name")}
-    prospect_lookup = {prospect.get("name"): prospect for prospect in prospects if prospect.get("name")}
+    prospect_lookup = {prospect.get("name"): prospect for prospect in ai_prospects() if prospect.get("name")}
 
     # Build a unified talent pool: current Cup drivers/free agents plus legal
     # Cup-age prospects. Prospects under 18 and non-elite under-21 prospects are
@@ -32047,7 +32070,7 @@ def ensure_top_rated_drivers_are_full_time_cup_drivers(limit=25):
             continue
         talent_by_name[name] = driver
 
-    for prospect in prospects:
+    for prospect in ai_prospects():
         name = prospect.get("name")
         if not name or name in talent_by_name:
             continue
@@ -34247,7 +34270,7 @@ def choose_successor_prospect_for_team(team_data, retiring_driver_name):
     if not team_data:
         return None
     candidates = []
-    for prospect in prospects:
+    for prospect in ai_prospects():
         if prospect.get("age", 0) < 18:
             continue
         if prospect.get("name") == retiring_driver_name:
@@ -34421,10 +34444,8 @@ def offseason():
 		#PROSPECT DEVELOPMENT
     for prospect in prospects:
         prospect["age"] += 1
-        old_skill = prospect["skill"]
-        prospect["skill"] += random.randint(-3, 5) if prospect["age"] <= 23 else random.randint(-2, 2)
-        if old_skill < LOWER_SERIES_DEVELOPMENT_CAP:
-            prospect["skill"] += get_lower_series_development_bonus(prospect.get("name"))
+        # Growth toward the prospect's potential (NMBeta-0.0.1.8).
+        old_skill = develop_prospect(prospect)
         floor = development_rating_floor(old_skill)
         prospect["skill"] = max(floor, min(99, prospect["skill"]))
         skill_delta = prospect["skill"] - old_skill
@@ -34434,6 +34455,8 @@ def offseason():
             category_cap = 150 if category == "road_course" else 120
             prospect[category] = max(floor, min(category_cap, current + get_age_category_change(prospect, skill_delta, gap)))
 
+    for prospect in prospects:
+        record_prospect_skill(prospect)
     graduate_prospects_to_free_agents_age_25()
     retire_unsigned_prospects_age_30()
     retire_surplus_arca_prospects()
@@ -38748,7 +38771,7 @@ def _round_money(value, step=10000):
 def driver_market_value(name, year=None):
     """What a driver's season salary is worth on the open market: rating
     first, then age, last season's results and titles."""
-    d = get_driver_data(name) or {}
+    d = get_driver_data(name) or next((p for p in prospects if p.get("name") == name), None) or {}
     skill = d.get("skill", 65)
     value = 250000 * (1.1 ** (skill - 60))
     age = d.get("age", 30)
@@ -38820,8 +38843,12 @@ def _preferred_years(age):
 def driver_asking_terms(name):
     """(salary, years, note) the driver asks of the player's team, or
     (None, None, reason) when he won't sign at all."""
-    d = get_driver_data(name) or {}
+    d = get_driver_data(name) or next((p for p in prospects if p.get("name") == name), None) or {}
     value = driver_market_value(name)
+    if dev_contract(name):
+        # One of the player's own development drivers: no appeal test, and a
+        # loyalty discount.
+        return _round_money(value * 0.9), _preferred_years(d.get("age", 22)), "From your development program: 10% off."
     appeal = player_team_appeal()
     need = required_appeal(d.get("skill", 65))
     short = need - appeal
@@ -38952,6 +38979,7 @@ def _ensure_driver_is_cup_driver(name):
 
 def sign_player_driver(name, seat, salary, years):
     """Put a driver in one of the player's cars on a contract."""
+    (team.get("dev_contracts") or {}).pop(name, None)  # promoted from the program
     _ensure_driver_is_cup_driver(name)
     seat["driver"] = name
     d = get_driver_data(name)
@@ -39097,6 +39125,9 @@ def player_people_after_cup_race(session):
         player_spend(staff / weeks, "crew_chief_salaries")
     if upkeep:
         player_spend(upkeep / weeks, "pit_crews")
+    dev = sum(c.get("salary", 0) for c in (team.get("dev_contracts") or {}).values())
+    if dev:
+        player_spend(dev / weeks, "development_salaries")
     # Morale and chemistry for the drivers who raced.
     expected = _expected_finishes(results)
     by_driver = {r.get("driver"): (i + 1, r) for i, r in enumerate(results)}
@@ -39236,6 +39267,7 @@ def player_people_season_end(completed_year):
             team.setdefault("cc_market", []).append(back)
             add_team_news(f"Crew chief {cc['name']}'s contract ran out; he's back on the market.")
     team["offer_decisions"] = {}
+    dev_people_season_end()
 
 
 def snapshot_player_seats():
@@ -39310,6 +39342,7 @@ def player_people_new_season():
             elif cc["age"] > 58:
                 cc[key] = max(40, cc.get(key, 60) - rng.choice([0, 1, 2]))
     team["talks"] = {}
+    dev_people_new_season()
     ensure_crew_chief_market()
     sync_player_people()
 
@@ -39396,4 +39429,226 @@ def sync_player_people():
             team["crew_chiefs"][key] = cc
         add_team_news("Your team now has real people: drivers on contracts, a crew chief and a pit crew for every car. See My Team.")
         team["people_version"] = PEOPLE_VERSION
+    sync_dev_program()
     sync_player_primary_driver()
+
+
+# --- Prospects: potential, scouting, development contracts (NMBeta-0.0.1.8) ---------
+# Every prospect has a hidden ceiling ("potential"), fixed once, that shapes
+# his growth. The player sees it as a scouted range that narrows as the
+# prospect ages (and for his own development drivers). The player can sign
+# prospects to development contracts: they run his team's development car
+# in the lower series, the AI can't take them (ai_prospects()), they get a
+# coaching bonus each offseason, and he can promote them to a Cup car at a
+# discount.
+
+DEV_PROGRAM_MAX = 4
+
+
+def _initial_potential(p):
+    rng = random.Random(f"potential:{league_start_year}:{p.get('name')}")
+    skill = p.get("skill", 60)
+    years_left = max(0, 24 - p.get("age", 22))
+    headroom = years_left * rng.uniform(0.6, 3.0) + rng.uniform(-1, 4)
+    return int(max(skill, min(97, round(skill + headroom))))
+
+
+def prospect_potential(p):
+    """The prospect's hidden ceiling (stored once; computed the same way
+    when it isn't stored yet, so viewing never changes anything)."""
+    if not p:
+        return None
+    return p.get("potential") if p.get("potential") is not None else _initial_potential(p)
+
+
+def ensure_prospect_potentials():
+    for p in prospects:
+        if p.get("potential") is None:
+            p["potential"] = _initial_potential(p)
+
+
+def scouted_potential_range(p):
+    """(low, high) the player's scouts report: centered near the real
+    ceiling, wider for younger prospects, tighter for his own."""
+    true = prospect_potential(p)
+    if true is None:
+        return None
+    age = p.get("age", 22)
+    width = 8 if age <= 19 else 6 if age <= 21 else 4 if age <= 23 else 2
+    if p.get("name") in player_dev_prospect_names():
+        width = max(2, width // 2)
+    rng = random.Random(f"scout:{league_start_year}:{p.get('name')}:{age}")
+    center = true + rng.uniform(-width / 2, width / 2)
+    low = int(max(p.get("skill", 0), round(center - width / 2)))
+    high = int(max(low, min(99, round(center + width / 2))))
+    return low, high
+
+
+def develop_prospect(prospect):
+    """One offseason of growth for a prospect (aging done by the caller).
+    Growth heads toward his potential and stops near it; the player's
+    development program adds a little."""
+    old_skill = prospect["skill"]
+    potential = prospect_potential(prospect)
+    if prospect.get("potential") is None:
+        prospect["potential"] = potential
+    if old_skill >= potential:
+        change = random.randint(-2, 1)
+    else:
+        change = random.randint(-3, 5) if prospect["age"] <= 23 else random.randint(-2, 2)
+        if potential - old_skill >= 6:
+            change += 1
+        if old_skill < LOWER_SERIES_DEVELOPMENT_CAP:
+            change += get_lower_series_development_bonus(prospect.get("name"))
+        if prospect.get("name") in player_dev_prospect_names():
+            change += 1  # the player's coaching
+        change = min(change, potential + 1 - old_skill)
+    prospect["skill"] = old_skill + change
+    return old_skill
+
+
+def record_prospect_skill(prospect):
+    hist = prospect.setdefault("skill_history", {})
+    hist[str(current_year)] = prospect.get("skill")
+    for k in sorted(hist)[:-6]:
+        hist.pop(k, None)
+
+
+def lower_series_season_line(name, year=None):
+    """{series, label, starts, wins, top5, avg_finish, position} for the
+    lower series a driver raced most in that season, or None."""
+    year = current_year if year is None else year
+    best = None
+    for key in LOWER_SERIES_KEYS + tuple(k for k in EXTRA_SERIES_KEYS if k not in LOWER_SERIES_KEYS):
+        try:
+            table = (lower_series_standings_dict(key) or {}).get(year) or {}
+        except Exception:
+            continue
+        row = table.get(name)
+        if not row or not row.get("starts"):
+            continue
+        if best and best["starts"] >= row.get("starts", 0):
+            continue
+        ranked = sorted((n for n, r in table.items() if r.get("full_time") or r.get("scores_points")),
+                        key=lambda n: -(table[n].get("points") or 0))
+        if name not in ranked:
+            ranked = sorted((n for n, r in table.items() if r.get("starts")), key=lambda n: -(table[n].get("points") or 0))
+        best = {
+            "series": key, "label": LOWER_SERIES_LABELS.get(key, key), "starts": row.get("starts", 0),
+            "wins": row.get("wins", 0), "top5": row.get("top5", 0),
+            "avg_finish": round(row["finish_total"] / row["finish_starts"], 1) if row.get("finish_starts") else None,
+            "position": ranked.index(name) + 1 if name in ranked else None,
+        }
+    return best
+
+
+def prospect_scouting(name):
+    """What the player's scouts know about a prospect."""
+    p = next((x for x in prospects if x.get("name") == name), None)
+    if not p:
+        return None
+    hist = p.get("skill_history") or {}
+    trend = None
+    prev = hist.get(str(current_year - 1))
+    if prev is not None and hist.get(str(current_year)) is not None:
+        trend = hist[str(current_year)] - prev
+    rng = scouted_potential_range(p)
+    team_name = p.get("team")
+    this_season = lower_series_season_line(name, current_year)
+    last_season = lower_series_season_line(name, current_year - 1)
+    raced = this_season or last_season
+    return {
+        "series": raced["label"] if raced else get_driver_lower_series(name),
+        "at_ceiling": p.get("skill", 0) >= prospect_potential(p),
+        "development_team": team_name if team_name and team_name != "None" else None,
+        "this_season": this_season,
+        "last_season": last_season,
+        "trend": trend,
+        "potential_low": rng[0] if rng else None,
+        "potential_high": rng[1] if rng else None,
+    }
+
+
+def dev_contract(name):
+    return (team.get("dev_contracts") or {}).get(name) if player_team_exists() else None
+
+
+def dev_asking_terms(name):
+    """(salary, years, note) for a development deal, or (None, None, why)."""
+    p = next((x for x in prospects if x.get("name") == name), None)
+    if not p or p.get("series_only"):
+        return None, None, "Not available."
+    lo_hi = scouted_potential_range(p) or (p.get("skill", 60), p.get("skill", 60))
+    need = required_appeal((lo_hi[0] + lo_hi[1]) / 2) - 10
+    appeal = player_team_appeal()
+    if need - appeal > 12:
+        return None, None, f"{name} wants a program with a better shot at Cup (team appeal {appeal})."
+    salary = _round_money(max(40000, driver_market_value(name) * 0.2))
+    if need > appeal:
+        salary = _round_money(salary * (1 + 0.03 * (need - appeal)))
+    years = 3 if p.get("age", 20) <= 20 else 2
+    return salary, years, ""
+
+
+def sign_dev_prospect(name, salary, years):
+    p = next((x for x in prospects if x.get("name") == name), None)
+    contracts = team.setdefault("dev_contracts", {})
+    contracts[name] = {"salary": int(salary), "years": int(years), "signed_year": current_year,
+                       "since_year": (contracts.get(name) or {}).get("since_year", current_year)}
+    if current_race >= len(schedule):
+        contracts[name]["starts_next_season"] = True
+    if p is not None:
+        p["team"] = team.get("team_name")
+        p["contract_years"] = int(years)
+        if p.get("potential") is None:
+            p["potential"] = _initial_potential(p)
+    try:
+        reset_current_year_lower_series_numbers(name=name)
+    except Exception:
+        pass
+
+
+def release_dev_prospect(name):
+    (team.get("dev_contracts") or {}).pop(name, None)
+    p = next((x for x in prospects if x.get("name") == name), None)
+    if p is not None and p.get("team") == team.get("team_name"):
+        p["team"] = "None"
+        try:
+            reset_current_year_lower_series_numbers(name=name)
+        except Exception:
+            pass
+
+
+def dev_buyout_cost(name):
+    c = dev_contract(name) or {}
+    remaining_this = c.get("salary", 0) * max(0, 1 - current_race / max(1, len(schedule)))
+    later = c.get("salary", 0) * max(0, c.get("years", 1) - 1)
+    return _round_money((remaining_this + later) * 0.5) if c.get("salary") else 0
+
+
+def dev_people_season_end():
+    for name, c in list((team.get("dev_contracts") or {}).items()):
+        if c.get("years", 1) <= 1 and not c.get("starts_next_season"):
+            release_dev_prospect(name)
+            add_team_news(f"{name}'s development deal ran out; he's no longer in your program.".replace(" he's", f" {get_pronoun(name, 'subject')}'s"))
+
+
+def dev_people_new_season():
+    for c in (team.get("dev_contracts") or {}).values():
+        if not c.pop("starts_next_season", False):
+            c["years"] = max(1, c.get("years", 1) - 1)
+
+
+def sync_dev_program():
+    """On load: drop development deals for anyone who isn't a prospect any
+    more, and keep the rest affiliated with the player's team."""
+    if not player_team_exists():
+        return
+    contracts = team.setdefault("dev_contracts", {})
+    by_name = {p.get("name"): p for p in prospects}
+    for name in list(contracts):
+        p = by_name.get(name)
+        if p is None:
+            contracts.pop(name)
+        elif p.get("team") != team.get("team_name"):
+            p["team"] = team.get("team_name")

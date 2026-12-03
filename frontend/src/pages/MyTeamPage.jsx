@@ -252,11 +252,54 @@ function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, n
   );
 }
 
-function DriverMarketModal({ carNumber, onClose, onSigned, openDriver }) {
+/** One line of a lower-series season: "Truck '27: 2 W · 6 T5 · avg 11.4 · 9th". */
+function seasonText(line, year) {
+  if (!line) return null;
+  const short = line.label.replace(' Series', '');
+  const bits = [`${line.starts} st`];
+  if (line.wins) bits.push(`${line.wins} W`);
+  if (line.top5) bits.push(`${line.top5} T5`);
+  if (line.avg_finish) bits.push(`avg ${line.avg_finish}`);
+  if (line.position) bits.push(ordinalShort(line.position));
+  return `${short} '${String(year).slice(-2)}: ${bits.join(' · ')}`;
+}
+function ordinalShort(n) {
+  const s = ['th', 'st', 'nd', 'rd'];
+  const v = n % 100;
+  return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`;
+}
+
+/** The scouting report for a prospect, as two compact lines. */
+export function ScoutingLines({ scouting, year }) {
+  if (!scouting) return null;
+  const sc = scouting;
+  const season = seasonText(sc.this_season, year) || seasonText(sc.last_season, year - 1);
+  const trend = sc.trend === null || sc.trend === undefined ? null : sc.trend > 0 ? `+${sc.trend} last offseason` : sc.trend < 0 ? `${sc.trend} last offseason` : 'no change last offseason';
+  return (
+    <>
+      <div className="market-sub scout-line">
+        {[sc.series, sc.development_team ? `with ${sc.development_team}` : 'unaffiliated'].filter(Boolean).join(' · ')}
+        {season && <> · {season}</>}
+      </div>
+      {sc.potential_low !== null && sc.potential_low !== undefined && (
+        <div className="market-sub scout-line">
+          <span className="potential">Potential {sc.potential_low === sc.potential_high ? sc.potential_low : `${sc.potential_low}–${sc.potential_high}`}</span>
+          {sc.at_ceiling && <span className="muted"> · scouts think he's peaked</span>}
+          {trend && <span className="muted"> · {trend}</span>}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** mode "cup": sign a driver for carNumber (negotiated). mode "dev": sign a
+ * prospect to the development program at his terms. */
+function DriverMarketModal({ carNumber, mode = 'cup', year, onClose, onSigned, openDriver }) {
   const [market, setMarket] = useState(null);
   const [error, setError] = useState(null);
-  const [filter, setFilter] = useState('interested');
+  const [filter, setFilter] = useState(mode === 'dev' ? 'prospects' : 'interested');
   const [talking, setTalking] = useState(null);
+  const [devPick, setDevPick] = useState(null);
   const signedRef = React.useRef(false);
 
   const load = () => api.driverMarket().then(setMarket).catch(setError);
@@ -275,17 +318,35 @@ function DriverMarketModal({ carNumber, onClose, onSigned, openDriver }) {
       />
     );
   }
+  if (devPick) {
+    return (
+      <ConfirmModal
+        message={`Sign ${devPick.name} to your development program: ${money(devPick.dev_salary)} a season for ${seasons(devPick.dev_years)}? He'll run your development car in the lower series, and the AI can't sign him while he's yours.`}
+        confirmLabel="SIGN"
+        danger={false}
+        onConfirm={async () => { await api.signDevProspect(devPick.name); await onSigned(); signedRef.current = true; }}
+        onClose={() => { setDevPick(null); if (signedRef.current) onClose(); }}
+      />
+    );
+  }
 
-  const rows = market ? market.drivers.filter((d) => (filter === 'all' ? true : filter === 'prospects' ? d.type === 'prospect' : d.interested)) : [];
+  const isDev = mode === 'dev';
+  const pool = market ? market.drivers.filter((d) => (isDev ? d.type === 'prospect' && !d.in_program : true)) : [];
+  const rows = isDev
+    ? pool.filter((d) => (filter === 'interested' ? d.dev_salary : true))
+    : pool.filter((d) => (filter === 'all' ? true : filter === 'prospects' ? d.type === 'prospect' : d.interested));
+  const full = market && market.dev_count >= market.dev_max;
+  const tabs = isDev ? [['prospects', 'ALL PROSPECTS'], ['interested', 'INTERESTED']] : [['interested', 'INTERESTED'], ['prospects', 'PROSPECTS'], ['all', 'ALL']];
 
   return (
-    <Modal title={`SIGN A DRIVER — #${carNumber}`} onClose={onClose}>
+    <Modal title={isDev ? 'SIGN A PROSPECT — DEVELOPMENT' : `SIGN A DRIVER — #${carNumber}`} onClose={onClose}>
       <p className="muted" style={{ marginTop: 0 }}>
-        Free agents and prospects. Stars only talk to teams that can win{market ? ` (your team appeal: ${market.appeal})` : ''}.
-        Tap a driver to make an offer.
+        {isDev
+          ? `Development deals are cheap and run 2–3 seasons. Your scouts' potential range narrows as a prospect gets older${market ? ` (program ${market.dev_count}/${market.dev_max}, team appeal ${market.appeal})` : ''}.`
+          : `Free agents and prospects. Stars only talk to teams that can win${market ? ` (your team appeal: ${market.appeal})` : ''}. Tap a driver to make an offer.`}
       </p>
       <div className="seg-toggle">
-        {[['interested', 'INTERESTED'], ['prospects', 'PROSPECTS'], ['all', 'ALL']].map(([k, label]) => (
+        {tabs.map(([k, label]) => (
           <button key={k} className={filter === k ? 'active' : ''} onClick={() => setFilter(k)}>{label}</button>
         ))}
       </div>
@@ -294,29 +355,40 @@ function DriverMarketModal({ carNumber, onClose, onSigned, openDriver }) {
         <div className="market-list">
           {rows.length === 0 && <p className="muted">Nobody here right now.</p>}
           {rows.map((d) => {
-            const blocked = !d.interested || d.closed_this_week;
+            const blocked = isDev ? (!d.dev_salary || full) : (!d.interested || d.closed_this_week);
+            const note = isDev ? (d.dev_salary ? null : d.dev_note) : (!d.interested ? d.note : null);
             return (
               <div key={d.name} className={`market-row${blocked ? ' blocked' : ''}`}>
                 <div className="market-main">
                   <div className="market-name">
                     <DriverNameLink name={d.name} onOpen={openDriver} />
-                    {d.type === 'prospect' && <span className="tag small">PROSPECT</span>}
+                    {d.type === 'prospect' && !isDev && <span className="tag small">{d.in_program ? 'YOUR PROGRAM' : 'PROSPECT'}</span>}
                     {d.injured && <span className="tag small dnf">HURT</span>}
                   </div>
                   <div className="market-sub">
                     Age {d.age} · <StarRating value={d.skill} size="sm" /> {d.skill}
                   </div>
-                  {!d.interested && <div className="market-note">{d.note}</div>}
-                  {d.closed_this_week && <div className="market-note">Not taking calls until next week.</div>}
+                  {d.scouting && <ScoutingLines scouting={d.scouting} year={year} />}
+                  {note && <div className="market-note">{note}</div>}
+                  {!isDev && d.closed_this_week && <div className="market-note">Not taking calls until next week.</div>}
                 </div>
                 <div className="market-side">
-                  {d.interested && (
-                    <div className="market-ask">
-                      {moneyShort(d.counter || d.asking_salary)}<span className="muted"> × {d.asking_years}</span>
-                      {d.counter && <div className="market-note">his counter</div>}
-                    </div>
+                  {isDev ? (
+                    <>
+                      {d.dev_salary && <div className="market-ask">{moneyShort(d.dev_salary)}<span className="muted"> × {d.dev_years}</span></div>}
+                      <button className="cta secondary small" disabled={blocked} onClick={() => setDevPick(d)}>SIGN</button>
+                    </>
+                  ) : (
+                    <>
+                      {d.interested && (
+                        <div className="market-ask">
+                          {moneyShort(d.counter || d.asking_salary)}<span className="muted"> × {d.asking_years}</span>
+                          {d.counter && <div className="market-note">his counter</div>}
+                        </div>
+                      )}
+                      <button className="cta secondary small" disabled={blocked} onClick={() => setTalking(d)}>OFFER</button>
+                    </>
                   )}
-                  <button className="cta secondary small" disabled={blocked} onClick={() => setTalking(d)}>OFFER</button>
                 </div>
               </div>
             );
@@ -324,6 +396,97 @@ function DriverMarketModal({ carNumber, onClose, onSigned, openDriver }) {
         </div>
       )}
     </Modal>
+  );
+}
+
+function PromoteModal({ car, person, onClose, onSigned }) {
+  const [row, setRow] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    api.driverMarket()
+      .then((m) => setRow(m.drivers.find((d) => d.name === person.name) || null))
+      .catch(setError);
+  }, []);
+  if (error) return <Modal title="PROMOTE" onClose={onClose} narrow><ErrorBox error={error} /></Modal>;
+  if (!row) return <Modal title="PROMOTE" onClose={onClose} narrow><Loading /></Modal>;
+  return (
+    <NegotiationModal
+      driver={person.name}
+      carNumber={car.number}
+      askSalary={row.counter || row.asking_salary}
+      askYears={row.asking_years}
+      note={row.note}
+      onClose={onClose}
+      onSigned={onSigned}
+    />
+  );
+}
+
+function DevelopmentBox({ status, onRefresh, openDriver, onAction }) {
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState(null);
+  const rows = status.development || [];
+  const emptyCar = status.cars.find((c) => !c.driver);
+  const renew = async (name) => {
+    setBusy(name);
+    setError(null);
+    try {
+      await api.signDevProspect(name);
+      await onRefresh();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="box">
+      <div className="box-title-row">
+        <div className="box-title" style={{ marginBottom: 0 }}>DEVELOPMENT PROGRAM</div>
+        <span className="muted">{rows.length}/{status.dev_max}</span>
+      </div>
+      <p className="muted small-text">
+        Prospects on development deals run your development car in the lower series, get extra coaching each offseason,
+        and can't be signed by anyone else. Promote one to a Cup car at 10% off his price.
+      </p>
+      <ErrorBox error={error} />
+      {rows.map((r) => (
+        <div key={r.name} className="market-row dev-row">
+          <div className="market-main">
+            <div className="market-name">
+              <DriverNameLink name={r.name} onOpen={openDriver} />
+              {r.expiring && <span className="tag small warn">EXPIRING</span>}
+            </div>
+            <div className="market-sub">Age {r.age} · <StarRating value={r.skill} size="sm" /> {r.skill} · {moneyShort(r.salary)} × {r.starts_next_season ? `${r.years} from next season` : `${r.years} left`}</div>
+            <ScoutingLines scouting={r.scouting} year={status.year} />
+            <div className="person-actions">
+              <button
+                className="cta small"
+                disabled={!emptyCar || !r.cup_eligible}
+                onClick={() => onAction('promote', emptyCar, r)}
+                title={!emptyCar ? 'No empty Cup car' : ''}
+              >
+                PROMOTE TO CUP
+              </button>
+              {r.expiring && (
+                <button className="cta secondary small" disabled={busy !== null} onClick={() => renew(r.name)}>
+                  {busy === r.name ? '...' : `RE-SIGN ${moneyShort(r.renew_salary)}`}
+                </button>
+              )}
+              <button className="cta secondary small" onClick={() => onAction('release_dev', null, r)}>RELEASE</button>
+            </div>
+            {!emptyCar && <div className="market-note">Promoting needs an empty Cup car: add one, or release a driver.</div>}
+            {!r.cup_eligible && <div className="market-note">Too young for Cup until 18.</div>}
+          </div>
+        </div>
+      ))}
+      {rows.length === 0 && <p className="muted" style={{ margin: 0 }}>No one in your program yet.</p>}
+      <div className="cta-row">
+        <button className="cta secondary" disabled={rows.length >= status.dev_max || status.in_debt} onClick={() => onAction('dev_market')}>
+          SIGN A PROSPECT
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -385,7 +548,7 @@ function CrewChiefMarketModal({ car, onClose, onHired }) {
   );
 }
 
-function ConfirmModal({ message, confirmLabel, onConfirm, onClose }) {
+function ConfirmModal({ message, confirmLabel, onConfirm, onClose, danger = true }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const go = async () => {
@@ -405,7 +568,7 @@ function ConfirmModal({ message, confirmLabel, onConfirm, onClose }) {
         <p style={{ marginTop: 0 }}>{message}</p>
         <ErrorBox error={error} />
         <div className="cta-row">
-          <button className="cta danger" onClick={go} disabled={busy}>{busy ? '...' : confirmLabel}</button>
+          <button className={`cta${danger ? ' danger' : ''}`} onClick={go} disabled={busy}>{busy ? '...' : confirmLabel}</button>
           <button className="cta secondary" onClick={onClose} disabled={busy}>CANCEL</button>
         </div>
       </div>
@@ -581,7 +744,7 @@ function MoneyBox({ status }) {
         <div><span className="label">PER RACE WEEK</span><span className="value">{moneyShort(c.per_week)}</span></div>
       </div>
       <div className="money-breakdown muted">
-        Drivers {moneyShort(c.drivers)} · Crew chiefs {moneyShort(c.crew_chiefs)} · Pit crews {moneyShort(c.pit_crews)}
+        Drivers {moneyShort(c.drivers)} · Crew chiefs {moneyShort(c.crew_chiefs)} · Pit crews {moneyShort(c.pit_crews)}{c.development ? ` · Development ${moneyShort(c.development)}` : ''}
       </div>
       <div className="box-title-row" style={{ marginTop: '0.875rem' }}>
         <div className="section-heading" style={{ margin: 0 }}>{ledger.year} BOOKS</div>
@@ -643,7 +806,7 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
     }
   };
 
-  const onAction = async (kind, car) => {
+  const onAction = async (kind, car, person) => {
     if (kind === 'pit') {
       setError(null);
       try {
@@ -654,7 +817,7 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
       }
       return;
     }
-    setPopup({ kind, car });
+    setPopup({ kind, car, person });
   };
   const close = () => setPopup(null);
 
@@ -714,6 +877,8 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
         )}
       </div>
 
+      <DevelopmentBox status={status} onRefresh={onRefresh} openDriver={openDriver} onAction={onAction} />
+
       <MoneyBox status={status} />
       <NewsBox news={status.news} />
 
@@ -729,7 +894,21 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
       </div>
 
       {popup && popup.kind === 'sign' && (
-        <DriverMarketModal carNumber={popup.car.number} onClose={close} onSigned={onRefresh} openDriver={openDriver} />
+        <DriverMarketModal carNumber={popup.car.number} year={status.year} onClose={close} onSigned={onRefresh} openDriver={openDriver} />
+      )}
+      {popup && popup.kind === 'dev_market' && (
+        <DriverMarketModal mode="dev" year={status.year} onClose={close} onSigned={onRefresh} openDriver={openDriver} />
+      )}
+      {popup && popup.kind === 'promote' && (
+        <PromoteModal car={popup.car} person={popup.person} onClose={close} onSigned={onRefresh} />
+      )}
+      {popup && popup.kind === 'release_dev' && (
+        <ConfirmModal
+          message={`Release ${popup.person.name} from your development program?${popup.person.buyout ? ` The buyout is ${money(popup.person.buyout)}.` : ''} He becomes an unaffiliated prospect anyone can sign.`}
+          confirmLabel="RELEASE"
+          onConfirm={async () => { await api.releaseDevProspect(popup.person.name); await onRefresh(); }}
+          onClose={close}
+        />
       )}
       {popup && popup.kind === 'extend' && popup.car.driver_info && (
         <NegotiationModal

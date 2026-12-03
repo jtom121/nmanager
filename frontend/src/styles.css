@@ -1467,3 +1467,7 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
 
 .my-team p, .people-modal p{ font-size: 0.92rem; line-height: 1.45; }
 .my-team p.small-text, .people-modal p.small-text{ font-size: 0.82rem; }
+
+.scout-line{ color: var(--blue-text); }
+.scout-line .potential{ color: var(--gold); font-weight: 600; }
+.dev-row .market-main{ width: 100%; }

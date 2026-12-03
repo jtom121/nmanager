@@ -129,11 +129,15 @@ function SillySeasonResults({ result }) {
         <div className="box">
           <div className="box-title">YOUR SEASON POINTS FUND</div>
           <p>
-            You finished <strong>{ordinal(result.player_season_payout.position)}</strong> in the{' '}
-            {result.completed_year} standings with {result.player_season_payout.points} points,
-            earning a season points fund payout of{' '}
-            <strong>${result.player_season_payout.payout.toLocaleString()}</strong>.
+            Paid for each of your cars by its finish in the {result.completed_year} owner standings:{' '}
+            <strong>${result.player_season_payout.payout.toLocaleString()}</strong> in all.
           </p>
+          {(result.player_season_payout.cars || []).map((car) => (
+            <p key={car.number} style={{ margin: '0.25rem 0' }}>
+              #{car.number}: <strong>{ordinal(car.position)}</strong> with {car.points} points,{' '}
+              ${car.payout.toLocaleString()}
+            </p>
+          ))}
         </div>
       )}
 

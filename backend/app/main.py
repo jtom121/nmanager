@@ -591,6 +591,20 @@ def team_upgrade_pit_crew(req: CarNumberRequest):
     return _team_action(api.api_upgrade_pit_crew, req.car_number)
 
 
+class DriverNameRequest(BaseModel):
+    driver_name: str
+
+
+@app.post("/api/team/sign-dev-prospect")
+def team_sign_dev_prospect(req: DriverNameRequest):
+    return _team_action(api.api_sign_dev_prospect, req.driver_name)
+
+
+@app.post("/api/team/release-dev-prospect")
+def team_release_dev_prospect(req: DriverNameRequest):
+    return _team_action(api.api_release_dev_prospect, req.driver_name)
+
+
 @app.get("/api/upgrade-shop")
 def upgrade_shop_status():
     require_active_game()

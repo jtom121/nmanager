@@ -3059,7 +3059,8 @@ def api_run_silly_season():
     completed_year = engine.current_year
 
     engine.save_completed_season_history()
-    season_payout = engine.pay_player_season_points_fund(engine.team, completed_year)
+    owner_rows = (api_owner_standings() or {}).get("rows") if engine.team else None
+    season_payout = engine.pay_player_season_points_fund(engine.team, completed_year, owner_rows)
     # The player's team: crew chiefs credited, rival offers matched or
     # lost, and expiring contracts end -- before the AI's Silly Season,
     # so drivers who leave are on the market for it.
@@ -7150,6 +7151,8 @@ def api_recreate_team(team_name: str, car_number: str, driver_name: str = None, 
         old_team_data = engine.get_user_team_data(old_team)
         for name in list(engine.player_team_driver_names()):
             engine.release_player_driver(name, reason="team_sold")
+        for name in list((old_team.get("dev_contracts") or {}).keys()):
+            engine.release_dev_prospect(name)
         for cc in (old_team.get("crew_chiefs") or {}).values():
             market.append({k: v for k, v in cc.items() if k not in ("salary", "years", "chemistry", "hired_year", "starts_next_season")})
         if old_team_data:
@@ -7276,6 +7279,7 @@ LEDGER_LABELS = {
     "pit_crews": "Pit crews", "pit_crew_upgrades": "Pit crew training",
     "buyouts": "Contract buyouts", "upgrades": "Car upgrades", "charters": "Charters",
     "expansion": "New cars", "driver_development": "Driver development", "signing": "Signing costs",
+    "development_salaries": "Development program",
 }
 
 
@@ -7296,8 +7300,9 @@ def _season_costs():
     pit_total = sum(engine.pit_crew_upkeep(p.get("rating", engine.NEW_PIT_CREW_RATING))
                     for k, p in (t.get("pit_crews") or {}).items()
                     if any(engine._car_key(s) == k for s in engine.player_active_seats()))
-    total = drivers_total + cc_total + pit_total
-    return {"drivers": drivers_total, "crew_chiefs": cc_total, "pit_crews": pit_total, "total": total,
+    dev_total = sum(c.get("salary", 0) for c in (t.get("dev_contracts") or {}).values())
+    total = drivers_total + cc_total + pit_total + dev_total
+    return {"drivers": drivers_total, "crew_chiefs": cc_total, "pit_crews": pit_total, "development": dev_total, "total": total,
             "per_week": round(total / max(1, len(engine.schedule)))}
 
 
@@ -7341,6 +7346,8 @@ def api_team_status():
         "expiring": expiring,
         "year": engine.current_year,
         "in_debt": engine.team.get("budget", 0) < 0,
+        "development": _dev_rows(),
+        "dev_max": engine.DEV_PROGRAM_MAX,
     }
 
 
@@ -7384,8 +7391,9 @@ def api_expand_team():
 # --- Drivers: market, negotiation, release ------------------------------------------
 
 def api_driver_market():
-    """Drivers the player can sign: free agents and prospects (18+), with
-    their asking terms for this team. Read-only."""
+    """Drivers the player can sign: free agents and prospects, with their
+    asking terms for this team (a Cup deal, and for prospects a
+    development deal) and, for prospects, the scouting report. Read-only."""
     if engine.team is None:
         return None
     rows = []
@@ -7397,24 +7405,94 @@ def api_driver_market():
         if not name or name in seen or name in owned:
             continue
         seen.add(name)
-        d = engine.get_driver_data(name)
-        if not d or d.get("age", 0) < 18:
+        d, _ = engine.get_driver_or_prospect_record(name)
+        if not d or d.get("age", 0) < 16:
             continue
         if engine.is_driver_suspended(name):
             continue
-        salary, years, note = engine.driver_asking_terms(name)
+        cup_eligible = d.get("age", 0) >= 18
+        salary, years, note = engine.driver_asking_terms(name) if cup_eligible else (None, None, "Too young for a Cup deal (18+).")
         talk = (engine.team.get("talks") or {}).get(name) or {}
         this_week = talk.get("week") == [engine.current_year, engine.current_race]
-        rows.append({
+        row = {
             "name": name, "type": kind, "age": d.get("age"), "skill": d.get("skill"),
             "ratings": {k: d.get(k) for k in ("consistency", "aggression", "intermediate", "short_track", "superspeedway", "road_course")},
             "asking_salary": salary, "asking_years": years, "interested": salary is not None, "note": note,
             "counter": talk.get("counter") if this_week else None,
             "closed_this_week": this_week and talk.get("rejections", 0) >= 2,
             "injured": engine.is_driver_injured(name),
-        })
+            "cup_eligible": cup_eligible,
+        }
+        if kind == "prospect":
+            dev_salary, dev_years, dev_note = engine.dev_asking_terms(name)
+            row.update({
+                "scouting": engine.prospect_scouting(name),
+                "in_program": bool(engine.dev_contract(name)),
+                "dev_salary": dev_salary, "dev_years": dev_years, "dev_note": dev_note,
+            })
+        rows.append(row)
     rows.sort(key=lambda r: (-(r["skill"] or 0), r["name"]))
-    return {"drivers": rows[:60], "appeal": engine.player_team_appeal(), "budget": engine.team.get("budget")}
+    free = [r for r in rows if r["type"] == "free_agent"][:40]
+    prospects = [r for r in rows if r["type"] == "prospect"]
+    return {"drivers": sorted(free + prospects, key=lambda r: (-(r["skill"] or 0), r["name"])),
+            "appeal": engine.player_team_appeal(), "budget": engine.team.get("budget"),
+            "dev_count": len(engine.team.get("dev_contracts") or {}), "dev_max": engine.DEV_PROGRAM_MAX}
+
+
+def api_sign_dev_prospect(driver_name):
+    """Sign a prospect to a development deal at his asking terms (or renew
+    one already in the program)."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    contracts = engine.team.get("dev_contracts") or {}
+    renewing = driver_name in contracts
+    if not renewing and len(contracts) >= engine.DEV_PROGRAM_MAX:
+        return None, f"Your development program is full ({engine.DEV_PROGRAM_MAX} drivers)."
+    salary, years, note = engine.dev_asking_terms(driver_name)
+    if salary is None:
+        return None, note
+    err = _require_money(salary // 4)
+    if err:
+        return None, err
+    engine.sign_dev_prospect(driver_name, salary, years)
+    verb = "re-signs with" if renewing else "joins"
+    engine.add_team_news(f"{driver_name} {verb} the {engine.team['team_name']} development program ({years} season{'s' if years != 1 else ''}, ${salary:,} a season).")
+    return api_team_status(), None
+
+
+def api_release_dev_prospect(driver_name):
+    if engine.team is None:
+        return None, "No player team exists yet."
+    if not engine.dev_contract(driver_name):
+        return None, "He isn't in your development program."
+    cost = engine.dev_buyout_cost(driver_name)
+    if engine.team.get("budget", 0) < cost:
+        return None, f"Releasing {driver_name} costs ${cost:,}. You don't have it."
+    if cost:
+        engine.player_spend(cost, "buyouts")
+    engine.release_dev_prospect(driver_name)
+    engine.add_team_news(f"{driver_name} has been released from the development program" + (f" (${cost:,} buyout)." if cost else "."))
+    return api_team_status(), None
+
+
+def _dev_rows():
+    rows = []
+    for name, c in (engine.team.get("dev_contracts") or {}).items():
+        p = next((x for x in engine.prospects if x.get("name") == name), None)
+        if not p:
+            continue
+        rows.append({
+            "name": name, "age": p.get("age"), "skill": p.get("skill"),
+            "salary": c.get("salary"), "years": c.get("years"),
+            "starts_next_season": bool(c.get("starts_next_season")),
+            "expiring": c.get("years", 1) <= 1 and not c.get("starts_next_season"),
+            "buyout": engine.dev_buyout_cost(name),
+            "scouting": engine.prospect_scouting(name),
+            "cup_eligible": p.get("age", 0) >= 18,
+            "renew_salary": engine.dev_asking_terms(name)[0],
+        })
+    rows.sort(key=lambda r: -(r["skill"] or 0))
+    return rows
 
 
 def _extension_terms(name):
@@ -7455,6 +7533,9 @@ def api_negotiate_driver(driver_name, car_number, salary, years):
         available = driver_name in engine.free_agents or any(p.get("name") == driver_name for p in engine.prospects)
         if not available:
             return None, "That driver isn't available."
+        rec, _ = engine.get_driver_or_prospect_record(driver_name)
+        if (rec or {}).get("age", 0) < 18:
+            return None, f"{driver_name} is too young for a Cup deal (18+)."
     if engine.team.get("budget", 0) < 0:
         return None, "Your team is in debt. Clear it before signing anyone."
     talks = engine.team.setdefault("talks", {})
