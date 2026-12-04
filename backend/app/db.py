@@ -467,6 +467,20 @@ def load_game_state(slot_name: str) -> Optional[dict]:
     return state_module.deserialize_from_json(loaded, copy=False)
 
 
+def release_save_file_copy(slot_name: str):
+    """(Browser version) Remove the in-memory copy of a save's file once it
+    has been read -- the worker keeps the save in the browser's storage, and
+    only writes back files the engine itself wrote."""
+    if not SAVE_BLOB_DIR:
+        return
+    for path in (_state_file(slot_name), _save_file(slot_name)):
+        if os.path.dirname(path) == SAVE_BLOB_DIR.rstrip("/"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def save_file_path(slot_name: str) -> Optional[str]:
     """(Browser version) The save's file, for exporting -- an older JSON
     save is converted to the current format first."""

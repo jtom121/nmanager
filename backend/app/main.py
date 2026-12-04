@@ -1988,25 +1988,9 @@ def load_game(req: SaveRequest):
     slot_name = req.slot_name.strip()
     if not db.save_exists(slot_name):
         raise HTTPException(status_code=404, detail=f"No save found named '{slot_name}'.")
-    if RESTORE_AFTER_FAILURE is not None and CURRENT_STATE is not None:
-        # The browser version: let go of the league in progress before
-        # reading the save, so a phone never holds two long leagues at
-        # once (it's already kept in storage, and comes back if the save
-        # can't be read).
-        with game_lock:
-            CURRENT_STATE = None
-            state.release_state()
-        import gc
-        gc.collect()
-        try:
-            loaded = db.load_game_state(slot_name)
-        except BaseException:
-            loaded = None
-        if loaded is None:
-            RESTORE_AFTER_FAILURE()
-            raise HTTPException(status_code=400, detail=f"The save '{slot_name}' couldn't be read.")
-    else:
-        loaded = db.load_game_state(slot_name)
+    if RESTORE_AFTER_FAILURE is not None:
+        return _load_game_in_browser(slot_name)
+    loaded = db.load_game_state(slot_name)
     if loaded is None:
         raise HTTPException(status_code=404, detail=f"No save found named '{slot_name}'.")
     with game_lock:
@@ -2018,6 +2002,51 @@ def load_game(req: SaveRequest):
         CURRENT_SLOT_NAME = slot_name
         result = api.api_menu_state()
     return result
+
+
+def _load_game_in_browser(slot_name):
+    """The browser version's load. A phone can run out of memory opening a
+    long league; when it does, nothing is written anywhere -- the save file
+    is only ever read here -- and the league in progress comes back from
+    storage, so neither is harmed."""
+    global CURRENT_STATE, CURRENT_SLOT_NAME
+    import gc
+    # Let go of the league in progress before reading the save, so a phone
+    # never holds two long leagues at once (it's already kept in storage).
+    with game_lock:
+        CURRENT_STATE = None
+        state.release_state()
+    gc.collect()
+    loaded = None
+    try:
+        loaded = db.load_game_state(slot_name)
+        if loaded is None:
+            raise HTTPException(status_code=400, detail=f"The save '{slot_name}' couldn't be read.")
+        # The engine is done with the file: free its copy in memory now
+        # (the browser keeps the save in its own storage).
+        db.release_save_file_copy(slot_name)
+        with game_lock:
+            state.load_state(loaded)
+            CURRENT_STATE = state.dump_state()
+            for key in (state.PENDING_RACE_SESSION_KEY, state.PENDING_ALLSTAR_SESSION_KEY):
+                CURRENT_STATE[key] = loaded.get(key)
+            CURRENT_SLOT_NAME = slot_name
+            return api.api_menu_state()
+    except BaseException as exc:
+        out_of_memory = isinstance(exc, MemoryError)
+        loaded = None
+        with game_lock:
+            CURRENT_STATE = None
+            state.release_state()
+        gc.collect()
+        RESTORE_AFTER_FAILURE()
+        if out_of_memory:
+            raise HTTPException(status_code=507, detail=(
+                f"Not enough memory to open '{slot_name}' right now. The save is unharmed: "
+                "close and reopen the app, then load it before doing anything else."))
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(status_code=400, detail=f"The save '{slot_name}' couldn't be read.")
 
 
 SAVE_FILE_FORMAT = "nmanager-save"

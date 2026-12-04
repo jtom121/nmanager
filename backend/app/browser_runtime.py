@@ -36,6 +36,10 @@ LEGACY_CURRENT_FILE = "current.pkl.z"  # before NMAlpha-0.2.3.9.0
 _routes = []
 _main = None
 _data_dir = None
+# Set when the stored league in progress couldn't be reopened for lack of
+# memory: the file is fine, so it must not be removed while no league is
+# open (it comes back the next time the app starts).
+_keep_current_file = False
 
 
 # ---------------------------------------------------------------------------
@@ -283,15 +287,19 @@ def persist_current():
     there's none). Called by the worker shortly after anything changes.
     Streamed straight to the file (db.write_state_file), so it needs little
     memory however long the league has run."""
+    global _keep_current_file
     from app import db
     path = _current_path()
     if _main.CURRENT_STATE is None:
+        if _keep_current_file:
+            return False
         for p in (path, _legacy_current_path()):
             if os.path.exists(p):
                 os.remove(p)
         return False
     db.write_state_file(path, {"format": "nmanager-current", "version": 2,
                                "state": _main.CURRENT_STATE, "slot_name": _main.CURRENT_SLOT_NAME})
+    _keep_current_file = False
     if os.path.exists(_legacy_current_path()):
         os.remove(_legacy_current_path())
     return True
@@ -307,8 +315,9 @@ def _restore_after_failure():
         state.load_state(_main.CURRENT_STATE)
 
 
-def restore_current():
+def restore_current(_retry=True):
     """Reopen the league that was in progress, if there is one."""
+    global _keep_current_file
     from app import db
     from app.simulation import state
     path = _current_path()
@@ -328,6 +337,19 @@ def restore_current():
             _main.CURRENT_STATE[key] = payload["state"].get(key)
         _main.CURRENT_SLOT_NAME = payload.get("slot_name")
         return True
+    except MemoryError:
+        # The file is fine; there just wasn't room. Free whatever league is
+        # still in memory and try once more, else leave the file where it
+        # is (it opens the next time the app starts).
+        import gc
+        payload = None
+        _main.CURRENT_STATE = None
+        state.release_state()
+        gc.collect()
+        if _retry:
+            return restore_current(_retry=False)
+        _keep_current_file = True
+        return False
     except Exception:
         import traceback
         traceback.print_exc(file=sys.stderr)

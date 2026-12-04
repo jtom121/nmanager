@@ -35,6 +35,11 @@ let persistTimer = null;
 let dirty = false;
 let syncing = false;
 let queue = Promise.resolve();
+// Set if Python itself crashes (it can when a phone runs out of memory).
+// From then on nothing is written to storage: what's stored stays as it was.
+let broken = false;
+// Save files brought in for this request: name -> the file node written.
+let fetched = {};
 
 const post = (msg) => self.postMessage(msg);
 const status = (stage, detail) => post({ type: 'status', stage, detail });
@@ -163,23 +168,59 @@ async function moveOldSaveFiles() {
   if (moved) await syncStorage(false);
 }
 
-// Bring a save's file(s) into the engine before it's read.
+// Bring a save's file(s) into the engine before it's read. A copy that
+// can't be written whole (out of memory) is removed, never left half-done.
 async function fetchSaveFiles(slot) {
   const hex = slotHex(slot);
   for (const name of [`${hex}.nms`, `${hex}.json.z`]) {
     const bytes = await getSaveFile(name);
-    if (bytes) py.FS.writeFile(`${SAVES_DIR}/${name}`, bytes);
+    if (!bytes) continue;
+    const path = `${SAVES_DIR}/${name}`;
+    try {
+      py.FS.writeFile(path, bytes);
+      fetched[name] = py.FS.stat(path).ino;
+    } catch (err) {
+      try { py.FS.unlink(path); } catch (e) { /* not there */ }
+      throw err;
+    }
   }
 }
 
+const SAVE_MAGIC = 'NMSAVE';
+function looksLikeSave(name, bytes) {
+  if (!bytes || bytes.length < 16) return false;
+  if (!name.endsWith('.nms')) return true;
+  return String.fromCharCode(...bytes.subarray(0, SAVE_MAGIC.length)) === SAVE_MAGIC;
+}
+
 // After a request: any save file the engine wrote goes to the store, and
-// none stay in memory.
+// none stay in memory. A file only brought in to be read is never written
+// back -- so a load that fails partway can't damage the save.
 async function storeSaveFiles() {
+  const brought = fetched;
+  fetched = {};
   for (const name of listDir(SAVES_DIR)) {
     const path = `${SAVES_DIR}/${name}`;
-    if (isSaveFile(name)) await putSaveFile(name, py.FS.readFile(path));
-    py.FS.unlink(path);
+    try {
+      let unchanged = false;
+      try { unchanged = name in brought && py.FS.stat(path).ino === brought[name]; } catch (e) { unchanged = true; }
+      if (!broken && !unchanged && isSaveFile(name)) {
+        const bytes = py.FS.readFile(path);
+        if (looksLikeSave(name, bytes)) await putSaveFile(name, bytes);
+        else console.warn(`Not storing ${name}: it isn't a whole save file.`);
+      }
+    } finally {
+      try { py.FS.unlink(path); } catch (e) { /* already gone */ }
+    }
   }
+}
+
+const OUT_OF_MEMORY_NOTE = 'The game ran out of memory. Close and reopen the app: your saves are safe.';
+function crashed(err) {
+  broken = true;
+  clearTimeout(persistTimer);
+  console.warn('The engine stopped:', err);
+  status('error', OUT_OF_MEMORY_NOTE);
 }
 
 // One request at a time, in order (some need a save file fetched first).
@@ -199,7 +240,14 @@ async function dispatch(msg) {
       if (msg.method === 'POST' && path === '/api/load') {
         let slot = null;
         try { slot = JSON.parse(msg.body || '{}').slot_name; } catch (err) { slot = null; }
-        if (slot) await fetchSaveFiles(slot);
+        if (slot) {
+          try {
+            await fetchSaveFiles(slot);
+          } catch (err) {
+            post({ type: 'response', id: msg.id, text: JSON.stringify({ status: 507, body: { detail: `Not enough memory to open '${slot}' right now. The save is unharmed: close and reopen the app, then load it before doing anything else.` } }) });
+            return;
+          }
+        }
       }
       handleRequest(msg);
       if (msg.method === 'DELETE' && path.startsWith('/api/saves/')) {
@@ -214,11 +262,19 @@ async function dispatch(msg) {
 }
 
 function handleRequest({ id, method, path, body }) {
+  if (broken) {
+    post({ type: 'response', id, text: JSON.stringify({ status: 503, body: { detail: OUT_OF_MEMORY_NOTE } }) });
+    return;
+  }
   let text;
   try {
     text = runtime.handle(method, path, body ?? null);
   } catch (err) {
-    text = JSON.stringify({ status: 500, body: { detail: String((err && err.message) || err) } });
+    // handle() answers every Python error itself, so landing here means
+    // Python itself crashed.
+    crashed(err);
+    post({ type: 'response', id, text: JSON.stringify({ status: 503, body: { detail: OUT_OF_MEMORY_NOTE } }) });
+    return;
   }
   post({ type: 'response', id, text });
   if (method !== 'GET') markChanged();
@@ -262,7 +318,7 @@ function markChanged() {
 
 async function persistNow() {
   clearTimeout(persistTimer);
-  if (!ready || !dirty) return;
+  if (!ready || !dirty || broken) return;
   if (syncing) {
     persistTimer = setTimeout(persistNow, 300);
     return;
