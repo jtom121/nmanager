@@ -684,7 +684,7 @@ function WeekendSweeps() {
               <tr key={`${s.year}-${s.week}-${s.driver}`} {...withRowClass(s.series.includes('Cup') ? rowProps(s.year, s.week - 1) : {}, s.series_count >= 3 ? 'lead-row' : '')}>
                 <td style={{ whiteSpace: 'nowrap' }}>
                   {s.numbers.map((n) => (
-                    <span key={n.series} title={`${n.series} Series`} style={{ marginRight: '0.25rem' }}>
+                    <span key={n.series} title={/Series$/.test(n.series) ? n.series : `${n.series} Series`} style={{ marginRight: '0.25rem' }}>
                       <NumberBadge number={n.number} colors={n.number_colors} driverName={s.driver} size="sm" />
                     </span>
                   ))}

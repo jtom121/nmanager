@@ -6,6 +6,7 @@ import { useGame } from '../GameContext';
 import { Loading, ErrorBox } from '../components/Common';
 import NumberBadge from '../components/NumberBadge';
 import StarRating from '../components/StarRating';
+import { DriverFlag } from '../components/DriverCardModal';
 
 const TABS = ['Upgrade Team', 'Upgrade Driver'];
 
@@ -250,7 +251,7 @@ function UpgradeTeamTab() {
                 className={`nav-btn${String(activeCarNumber) === String(c.number) ? ' active' : ''}`}
                 onClick={() => setSelectedCar(c.number)}
               >
-                <NumberBadge number={c.number} colors={c.number_colors} driverName={c.driver} size="sm" /> {c.driver || '(open)'}{c.is_chartered ? ' — CHARTERED' : ''}
+                <NumberBadge number={c.number} colors={c.number_colors} driverName={c.driver} size="sm" /> {c.driver || '(open)'}{c.driver && <DriverFlag name={c.driver} />}{c.is_chartered ? ' — CHARTERED' : ''}
               </button>
             ))}
           </div>

@@ -5,7 +5,7 @@ import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox } from '../components/Common';
 import HighlightedText from '../components/HighlightedText';
-import { DriverNameLink } from '../components/DriverCardModal';
+import { DriverNameLink, DriverFlag } from '../components/DriverCardModal';
 import NumberBadge from '../components/NumberBadge';
 import { useNameCardModals } from '../components/useNameCardModals';
 import { ordinal } from '../format';
@@ -150,6 +150,11 @@ function SillySeasonResults({ result }) {
   );
 }
 
+// A comma-separated list whose items can hold flags.
+function withFlags(items, render) {
+  return items.map((item, i) => <React.Fragment key={i}>{i ? ', ' : ''}{render(item)}</React.Fragment>);
+}
+
 /** What Silly Season will do to the player's team, so nobody leaves
  * without warning. */
 function PlayerTeamPreview({ preview }) {
@@ -162,13 +167,13 @@ function PlayerTeamPreview({ preview }) {
       {nothing && <p className="muted" style={{ margin: 0 }}>Everyone on your team stays.</p>}
       {leaving.length > 0 && (
         <p style={{ color: 'var(--gold)' }}>
-          Leaving: {leaving.map((l) => `${l.name} (${l.why})`).join(', ')}.
+          Leaving: {withFlags(leaving, (l) => <>{l.name}<DriverFlag name={l.name} /> ({l.why})</>)}.
         </p>
       )}
-      {staying.length > 0 && <p className="muted">Staying: {staying.map((l) => `${l.name} (${l.why})`).join(', ')}.</p>}
+      {staying.length > 0 && <p className="muted">Staying: {withFlags(staying, (l) => <>{l.name}<DriverFlag name={l.name} /> ({l.why})</>)}.</p>}
       {ccLeaving.length > 0 && <p className="muted">Crew chiefs whose contracts end: {ccLeaving.map((c) => `${c.name} (#${c.car})`).join(', ')}.</p>}
       {devEnding.length > 0 && <p className="muted">Development deals ending: {devEnding.join(', ')}.</p>}
-      {arriving.length > 0 && <p className="muted">Joining: {arriving.map((a) => `${a.name} from ${a.from_team} (#${a.car})`).join(', ')}.</p>}
+      {arriving.length > 0 && <p className="muted">Joining: {withFlags(arriving, (a) => <>{a.name}<DriverFlag name={a.name} /> from {a.from_team} (#{a.car})</>)}.</p>}
       {preview.switching_to && <p className="muted">Switching manufacturers to {preview.switching_to}.</p>}
       {(leaving.length > 0 || ccLeaving.length > 0 || devEnding.length > 0) && (
         <div className="cta-row" style={{ marginTop: '0.5rem' }}>

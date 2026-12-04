@@ -38993,11 +38993,14 @@ def _ensure_driver_is_cup_driver(name):
     if not prospect:
         return
     prospects.remove(prospect)
-    new_driver = {k: prospect[k] for k in (
-        "name", "age", "skill", "consistency", "aggression", "intermediate", "short_track",
-        "superspeedway", "road_course", "manufacturer", "contract_years", "gender", "father",
-        "brothers", "home") if k in prospect}
-    drivers.append(new_driver)
+    # The whole record moves, like the AI's promotions (nationality, number
+    # history, family and so on all come along).
+    prospect["team"] = "None"
+    prospect["former_prospect"] = True
+    prospect["cup_promoted"] = True
+    prospect["cup_promotion_year"] = current_year
+    drivers.append(prospect)
+    ensure_driver_records(name)
     if name in free_agents:
         free_agents.remove(name)
 

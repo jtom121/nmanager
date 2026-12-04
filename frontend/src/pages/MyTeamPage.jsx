@@ -8,6 +8,8 @@ import StarRating from '../components/StarRating';
 import { DriverNameLink } from '../components/DriverCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
 import { numberOr } from '../format';
+import { useApiData } from '../api/useApiData';
+import HighlightedText from '../components/HighlightedText';
 
 // A curated subset of the backend's NUMBER_BADGE_PALETTE, offered as
 // ready-made presets so a player's chosen car number colors are
@@ -741,7 +743,7 @@ function CarCard({ car, status, onAction, openDriver }) {
           <div className="next-season">
             <div className="person-role">NEXT SEASON</div>
             <div className="person-line">
-              <b>{car.next_season_deal.name}</b> joins from {car.next_season_deal.from_team}: {money(car.next_season_deal.salary)} × {car.next_season_deal.years}
+              <b><DriverNameLink name={car.next_season_deal.name} onOpen={openDriver} /></b> joins from {car.next_season_deal.from_team}: {money(car.next_season_deal.salary)} × {car.next_season_deal.years}
               {car.next_season_deal.fee ? ` + ${moneyShort(car.next_season_deal.fee)} release fee` : ''}
             </div>
             <div className="person-actions">
@@ -802,7 +804,7 @@ function CarCard({ car, status, onAction, openDriver }) {
   );
 }
 
-function DecisionsBox({ status, onRefresh, onAction }) {
+function DecisionsBox({ status, onRefresh, onAction, openDriver }) {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const decide = async (name, decision) => {
@@ -835,7 +837,7 @@ function DecisionsBox({ status, onRefresh, onAction }) {
       {status.offers.map((o) => (
         <div key={o.driver} className="decision-row">
           <div>
-            <b>{o.driver}</b> has an offer from <b>{o.team}</b>: {money(o.salary)} for {seasons(o.years)}.
+            <b><DriverNameLink name={o.driver} onOpen={openDriver} /></b> has an offer from <b>{o.team}</b>: {money(o.salary)} for {seasons(o.years)}.
             {o.unhappy && ' He is unhappy and wants out.'}
             <div className="muted">
               Match it to keep him at {money(o.match_salary)} a season.
@@ -857,7 +859,7 @@ function DecisionsBox({ status, onRefresh, onAction }) {
         return (
           <div key={name} className="decision-row">
             <div>
-              <b>{name}</b>'s contract ends {status.season_over ? 'now' : 'after this season'}. Re-sign him or he leaves at Silly Season.
+              <b><DriverNameLink name={name} onOpen={openDriver} /></b>'s contract ends {status.season_over ? 'now' : 'after this season'}. Re-sign him or he leaves at Silly Season.
               {car && car.driver_info && <div className="muted">He's asking about {money(car.driver_info.extension_salary)} for {seasons(car.driver_info.extension_years)}.</div>}
             </div>
             <div className="person-actions">
@@ -879,12 +881,12 @@ function DecisionsBox({ status, onRefresh, onAction }) {
       ))}
       {devEnding.map((n) => (
         <div key={n} className="decision-row">
-          <div><b>{n}</b>'s development deal ends. Re-sign him in the Development Program box.</div>
+          <div><b><DriverNameLink name={n} onOpen={openDriver} /></b>'s development deal ends. Re-sign him in the Development Program box.</div>
         </div>
       ))}
       {arriving.map((a) => (
         <div key={a.name} className="decision-row">
-          <div><b>{a.name}</b> joins from {a.from_team} in the #{a.car} next season{a.fee ? ` (${money(a.fee)} release fee at Silly Season)` : ''}.</div>
+          <div><b><DriverNameLink name={a.name} onOpen={openDriver} /></b> joins from {a.from_team} in the #{a.car} next season{a.fee ? ` (${money(a.fee)} release fee at Silly Season)` : ''}.</div>
         </div>
       ))}
     </div>
@@ -1017,14 +1019,16 @@ function MoneyBox({ status }) {
   );
 }
 
-function NewsBox({ news }) {
+function NewsBox({ news, openDriver }) {
+  const { data: countries } = useApiData(() => api.driverCountries(), []);
+  const names = React.useMemo(() => Object.keys(countries || {}), [countries]);
   if (!news || !news.length) return null;
   return (
     <div className="box">
       <div className="box-title">TEAM NEWS</div>
       <ul className="team-news">
         {news.map((n, i) => (
-          <li key={i}><span className="muted">{n.year}{n.race ? ` · Wk ${n.race}` : ''}</span> {n.text}</li>
+          <li key={i}><span className="muted">{n.year}{n.race ? ` · Wk ${n.race}` : ''}</span> <HighlightedText text={n.text} knownNames={names} onOpenDriver={openDriver} /></li>
         ))}
       </ul>
     </div>
@@ -1097,7 +1101,7 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
         </div>
       </div>
 
-      <DecisionsBox status={status} onRefresh={onRefresh} onAction={onAction} />
+      <DecisionsBox status={status} onRefresh={onRefresh} onAction={onAction} openDriver={openDriver} />
       <ManufacturerOffersBox status={status} onRefresh={onRefresh} />
 
       <ErrorBox error={error} />
@@ -1127,7 +1131,7 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
       <DevelopmentBox status={status} onRefresh={onRefresh} openDriver={openDriver} onAction={onAction} />
 
       <MoneyBox status={status} />
-      <NewsBox news={status.news} />
+      <NewsBox news={status.news} openDriver={openDriver} />
 
       <div className="box">
         <div className="box-title">START A DIFFERENT TEAM</div>

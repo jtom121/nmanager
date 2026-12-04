@@ -6127,10 +6127,34 @@ def api_misc_grand_slams():
 WEEKEND_SWEEP_SERIES = (("cup", "Cup"), ("national", "National"), ("truck", "Truck"), ("arca", "ARCA"))
 
 
+def _weekend_sweep_series():
+    """Every series, in display order, as (key, short label)."""
+    out = [("cup", "Cup")]
+    for key in engine.ALL_LOWER_SERIES_KEYS:
+        label = dict(WEEKEND_SWEEP_SERIES).get(key) or engine.get_series_name(key)
+        if label.endswith(" Series") and label != "W Series":
+            label = label[:-len(" Series")]
+        out.append((key, label))
+    return out
+
+
+def _sweep_week(series_key, year, race_index):
+    """The Cup week (0-based) a race ran in: the same index for the
+    weekly series; an International/Commissioner series' race is a slot in
+    its own schedule, so look up that slot's week."""
+    if series_key in (engine.extra_series_defs or {}):
+        plan = engine._extra_state(series_key)["plans"].get(year) or []
+        if 0 <= race_index < len(plan):
+            return plan[race_index].get("week")
+        return None
+    return race_index
+
+
 def api_misc_weekend_sweeps():
     """Every weekend where one driver won races in two or more series --
-    the Cup race plus the National, Truck and/or ARCA Series race run that
-    same week -- oldest first. Cup winners come from each season's saved race
+    any of Cup, National, Truck, ARCA, EV, W, Senior, Junior, IROC, the
+    International and Commissioner-made series run that same Cup week --
+    oldest first. Cup winners come from each season's saved race
     results (get_completed_race_stream()), National/Truck winners from
     lower_series_win_history plus this season's results. One row per
     sweep, with the series won listed in Cup / National / Truck / ARCA order and
@@ -6157,32 +6181,46 @@ def api_misc_weekend_sweeps():
 
     for year, year_wins in engine.lower_series_win_history.items():
         for w in year_wins:
+            week = _sweep_week(w["series"], year, w["race_index"])
+            if week is None:
+                continue
             number, colors = w.get("number"), w.get("number_colors")
             if number in (None, ""):
                 number, colors = lower_number(w["series"], year, w["driver"])
-            wins.setdefault((year, w["race_index"]), {})[w["series"]] = {
+            entry = wins.setdefault((year, week), {})
+            if w["series"] in entry:
+                continue  # a two-race weekend: its first win counts
+            entry[w["series"]] = {
                 "driver": w["driver"], "number": number,
                 "number_colors": colors or engine.get_lower_series_fallback_colors(number, w["driver"]),
                 "track": w.get("track"),
             }
     # This season's results too (covers a save from before the permanent
     # win record existed).
-    for series_key in ("national", "truck", "arca"):
-        history = engine.lower_series_results_history_list(series_key)
-        for race_index, result in enumerate(history):
+    for series_key in engine.ALL_LOWER_SERIES_KEYS:
+        try:
+            history = engine.lower_series_results_history_list(series_key)
+        except Exception:
+            continue
+        for race_index, result in enumerate(history or []):
             if not result or not result.get("results"):
                 continue
             top = result["results"][0]
-            key = (result.get("year", engine.current_year), race_index)
+            year = result.get("year", engine.current_year)
+            week = _sweep_week(series_key, year, race_index)
+            if week is None:
+                continue
+            key = (year, week)
             wins.setdefault(key, {}).setdefault(series_key, {
                 "driver": top["driver"], "number": top.get("number"),
                 "number_colors": top.get("number_colors"), "track": result.get("track"),
             })
 
     rows = []
+    sweep_series = _weekend_sweep_series()
     for (year, race_index), by_series in wins.items():
         by_driver = {}
-        for series_key, label in WEEKEND_SWEEP_SERIES:
+        for series_key, label in sweep_series:
             win = by_series.get(series_key)
             if win:
                 by_driver.setdefault(win["driver"], []).append((series_key, label, win))
