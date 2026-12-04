@@ -14,6 +14,7 @@ engine.py's module globals via state.load_state() -- see main.py for where
 that happens (once per request, via a dependency).
 """
 
+import copy
 import random
 import time
 import re
@@ -2025,6 +2026,13 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
     po_win = _opt("po_per_win", int(engine.get_series_setting("cup", "po_per_win") or 0))
     po_stage = _opt("po_per_stage", int(engine.get_series_setting("cup", "po_per_stage") or 0))
     qualifiers = _opt("qualifiers", field_size)
+    # The Chase starting points that season used (the table can be edited
+    # later in the Commissioner; a past season keeps its own).
+    stored_seeds = list((chase or {}).get("seed_points") or [])
+    def seed_table(n):
+        if len(stored_seeds) >= n:
+            return stored_seeds[:n]
+        return engine.build_seed_points_table(n)
     playoff_pts = {}          # car number -> playoff points (Playoffs format)
     round_start_idx = None
     chase_started = False
@@ -2147,7 +2155,7 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
                 alive = ranked[:target]
                 playoff_round += 1
                 if playoff_round < 4:
-                    for seed_points, number in zip(engine.build_seed_points_table(len(alive)), alive):
+                    for seed_points, number in zip(seed_table(len(alive)), alive):
                         cars[number]["points"] = seed_points
             if is_final and playoff_round == 4:
                 finish = [str(r.get("number")) for r in race.get("results", []) if str(r.get("number")) in alive]
@@ -2183,7 +2191,7 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
                     cars[number]["points"] = chase["round_bases"][0]
             else:
                 chase_field = engine.choose_postseason_field(eligible, wins, field_size, wild_cards=wild_cards)
-                for seed_points, number in zip(engine.build_seed_points_table(len(chase_field)), chase_field):
+                for seed_points, number in zip(seed_table(len(chase_field)), chase_field):
                     cars[number]["points"] = seed_points
             alive = list(chase_field)
             playoff_round = 1
@@ -2207,6 +2215,8 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
             "stage_wins": car["stage_wins"],
             "chase_seed": seed,
             "chase_eliminated": number in eliminated,
+            # Charter status of the car's latest race (the yellow open-car dot).
+            "entry_status": car["latest_row"].get("entry_status"),
             "regular_season_position": (regular_season.get(number) or {}).get("position"),
             "regular_season_points": (regular_season.get(number) or {}).get("points"),
             "number_colors": colors_for_car(number, car["team"], [d for d, _ in drivers], car["latest_row"]),
@@ -2552,6 +2562,21 @@ def api_manufacturer_history():
 def _past_season_owner_rows(year, entries, races):
     """A completed season's owner standings (by car number), with that
     season's owner Chase settings. Returns (rows, chase_started, chase_settings)."""
+    kept = (engine.owner_standings_history or {}).get(year)
+    if kept:
+        return kept["rows"], kept["chase_started"], kept["chase"]
+    rows, chase_started, chase = _build_past_season_owner_rows(year, entries, races)
+    # Kept for good once the season is over (every race run and the final
+    # standings recorded), so it's built at most once.
+    if races and all(races) and year in engine.standings_history:
+        if not isinstance(engine.owner_standings_history, dict):
+            engine.owner_standings_history = {}
+        engine.owner_standings_history[year] = {
+            "rows": rows, "chase_started": chase_started, "chase": copy.deepcopy(chase)}
+    return rows, chase_started, chase
+
+
+def _build_past_season_owner_rows(year, entries, races):
     chase_entries = [e for e in entries if e.get("made_chase")]
     def past_colors_for_car(number, team_name, drivers, latest_row):
         for driver in drivers:
@@ -6272,6 +6297,9 @@ def _rebuild_points_leaders(year, races):
     penalties, and the Chase reset / Playoffs round reseeds, ranked with the
     standings' tiebreakers (wins, average finish, top 5s, top 10s)."""
     fmt, field, reg = _season_chase_setup(year, races)
+    stored_seeds = list((engine.owner_chase_settings_history.get(year) or {}).get("seed_points") or [])
+    def seed_table(n):
+        return stored_seeds[:n] if len(stored_seeds) >= n else engine.build_seed_points_table(n)
     points, wins, top5, top10, fin, starts = {}, {}, {}, {}, {}, {}
     alive, playoff_round = list(field), 1
     chase_races = max(1, len(races) - (reg or 0))
@@ -6310,7 +6338,7 @@ def _rebuild_points_leaders(year, races):
                 alive = ranked(alive)[:target]
                 playoff_round += 1
                 if playoff_round < 4:
-                    for seed_points, d in zip(engine.build_seed_points_table(len(alive)), alive):
+                    for seed_points, d in zip(seed_table(len(alive)), alive):
                         points[d] = seed_points
         if fmt == "playoffs" and playoff_round == 4 and idx == len(races) - 1:
             finish = [r.get("driver") for r in race.get("results", []) if r.get("driver") in alive]
@@ -6320,7 +6348,7 @@ def _rebuild_points_leaders(year, races):
         leaders.append({"driver": leader, "points": points.get(leader)} if leader else None)
         if fmt and reg is not None and idx == reg - 1:
             # Chase reset happens after this race's leader is decided.
-            for seed_points, d in zip(engine.build_seed_points_table(len(field)), field):
+            for seed_points, d in zip(seed_table(len(field)), field):
                 points[d] = seed_points
     return leaders
 
@@ -11790,3 +11818,120 @@ def api_classics_races(year: int, series: str):
         season = ((engine.lower_series_race_archive or {}).get(year) or {}).get(series) or []
     return [_lower_item(series, year, idx, res) for idx, res in enumerate(season)
             if res and (res.get("race_events") or res.get("race_events_z"))]
+
+
+# --- Exporting and importing a series of the player's (NMBeta 0.0.3.5) ---------
+
+SERIES_FILE_FORMAT = "nmanager-series"
+
+
+def api_export_series(key):
+    """A series the player made, as a file another league can import: its
+    type, countries, tracks, schedule, race distances and every Commissioner
+    setting (no drivers or results -- those belong to the league)."""
+    d = engine.extra_series_defs.get(key)
+    if not d or d.get("builtin"):
+        return None, "Only a series you made can be exported."
+    tracks = []
+    for name, entry in (d.get("tracks") or {}).items():
+        t = {"name": name, "type": entry.get("type"), "track_length": entry.get("track_length")}
+        if entry.get("race_name"):
+            t["race_name"] = entry["race_name"]
+        if entry.get("shared"):
+            t["shared"] = True
+        tracks.append(t)
+    settings = {name: copy.deepcopy(engine.get_series_setting(key, name))
+                for name in engine.series_setting_defaults(key)}
+    return {
+        "format": SERIES_FILE_FORMAT, "version": 1,
+        "name": engine.get_series_name(key),
+        "category": d.get("category"),
+        "countries": list(d.get("countries") or []),
+        "races_per_weekend": int(d.get("races_per_weekend") or 1),
+        "tracks": tracks,
+        "rounds": list(d.get("rounds") or []),
+        "weeks": [int(w) + 1 for w in d.get("weeks") or []],
+        "race_miles": d.get("race_miles"),
+        "short_track_laps": d.get("short_track_laps"),
+        "full_time_range": list(d.get("full_time_range") or []),
+        "settings": settings,
+    }, None
+
+
+def api_import_series(data):
+    """Add a series from an exported file to this league, off until turned
+    on (like a new one). A name already in use gets a number; a track this
+    league already has (a Cup track, say) is shared rather than copied."""
+    if not isinstance(data, dict) or data.get("format") != SERIES_FILE_FORMAT:
+        return None, "That isn't a series file exported from NManager."
+    category = data.get("category")
+    if category not in engine.EXTRA_SERIES_CATEGORIES:
+        return None, "The series file has an unknown series type."
+    valid_countries = ["Europe"] + list(engine.FOREIGN_COUNTRIES)
+    countries = [c for c in dict.fromkeys(data.get("countries") or []) if c in valid_countries]
+    if category == "international" and not countries:
+        countries = ["Europe"]
+    base = " ".join(str(data.get("name") or "Imported Series").split())[:34] or "Imported Series"
+    taken = {engine.get_series_name(k).lower() for k in engine.SERIES_KEYS} \
+        | {v.lower() for v in engine.LOWER_SERIES_LABELS.values()} | {"cup series"}
+    name, n = base, 2
+    while name.lower() in taken:
+        name, n = f"{base} ({n})", n + 1
+    try:
+        key = engine.create_extra_series(name, category, countries[0] if countries else None,
+                                         data.get("races_per_weekend") or 1, countries=countries or None)
+    except ValueError as exc:
+        return None, str(exc)
+    d = engine.extra_series_defs[key]
+    skipped = []
+    skipped_settings = []
+    try:
+        existing = engine.all_track_names_everywhere() - set(d.get("tracks") or {})
+        for t in data.get("tracks") or []:
+            if not isinstance(t, dict):
+                continue
+            tname = " ".join(str(t.get("name") or "").split())[:40]
+            if not tname or tname in d["tracks"]:
+                continue
+            if tname in existing:
+                # This league already has a track by that name: race there.
+                if tname in engine.all_cup_track_names():
+                    src = engine._cup_track_copy(tname)
+                else:
+                    src = next(((o.get("tracks") or {})[tname] for o in engine.extra_series_defs.values()
+                                if tname in (o.get("tracks") or {}) and not (o.get("tracks") or {})[tname].get("shared")), None) or t
+                entry = {"name": tname, "type": src.get("type"), "track_length": src.get("track_length"), "shared": True}
+            else:
+                fields, err = _clean_track_fields({k: t.get(k) for k in ("type", "track_length", "race_name") if k in t})
+                if err:
+                    skipped.append(tname)
+                    continue
+                entry = {"name": tname, "type": fields["type"], "track_length": fields["track_length"]}
+                if fields.get("race_name"):
+                    entry["race_name"] = fields["race_name"]
+            d["tracks"][tname] = entry
+        update = {"rounds": [r for r in (data.get("rounds") or []) if r in d["tracks"]][:40]}
+        for field in ("weeks", "race_miles", "short_track_laps", "full_time_range"):
+            if data.get(field) not in (None, []):
+                update[field] = data[field]
+        _r, err = api_extra_series_action("update", key, update)
+        if err:
+            raise ValueError(err)
+        defaults = engine.series_setting_defaults(key)
+        settings = {k: v for k, v in (data.get("settings") or {}).items() if k in defaults and v != defaults[k]}
+        if settings:
+            _r, err = api_update_series_settings(key, settings)
+            if err:
+                # One at a time, keeping those this league accepts (a Chase
+                # longer than this league's schedule allows, say).
+                for name_, value in settings.items():
+                    _r, err = api_update_series_settings(key, {name_: value})
+                    if err:
+                        skipped_settings.append(name_)
+    except ValueError as exc:
+        engine.delete_extra_series(key)
+        return None, f"The series couldn't be imported: {exc}"
+    engine.log_commissioner_action("series", f"{name} imported", series=key)
+    return {"series": api_series_info(), "detail": _extra_series_detail(key), "key": key,
+            "name": name, "skipped_tracks": skipped,
+            "skipped_settings": skipped_settings}, None

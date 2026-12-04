@@ -3229,6 +3229,10 @@ chase_eliminated_drivers = set()
 # "chase_races"}}), so Owner Standings can run the same Chase for owners
 # -- and keep showing past seasons correctly after the settings change.
 owner_chase_settings_history = {}
+# Each completed season's final owner standings, kept once the season is
+# over (rebuilding them from the race results each time let them drift
+# when a setting they depend on changed later).
+owner_standings_history = {}
 # Save-format marker for the reserve race pool (see state.migrate_track_pool).
 track_pool_version = 1
 
@@ -9359,6 +9363,8 @@ def get_current_owner_chase_settings():
         "chase_races": CHASE_RACES,
     }
     out["wild_cards"] = int(get_series_setting("cup", "wild_cards") or 0)
+    # The starting points in use (owner standings reseed with the same).
+    out["seed_points"] = list(build_seed_points_table(CHASE_FIELD_SIZE))
     if out["format"] == "playoffs":
         shape = playoff_structure("cup")
         out.update({"round_length": shape["round_length"], "eliminations": shape["eliminations"],
@@ -21604,7 +21610,7 @@ def get_driver_or_prospect_record(driver_name):
 # while leaving one out means a rename silently misses references there.
 DRIVER_RENAME_STATE_VARS = [
     "standings", "season_stats", "career_stats", "driver_yearly_stats",
-    "standings_history", "race_winner_history", "season_recap_history",
+    "standings_history", "race_winner_history", "season_recap_history", "owner_standings_history",
     "silly_season_history", "current_offseason_events",
     "chase_field", "regular_season_standings", "chase_eliminated_drivers",
     "drivers", "free_agents", "prospects",
@@ -40536,3 +40542,35 @@ def repair_owner_bonus_points():
                 # The finale's finish and stage points were also counted once.
                 add += row.get("owner_points", 0) + add
             row["owner_points"] = (row.get("owner_points") or 0) + add
+
+
+def repair_owner_chase_seed_points():
+    """Saves from before NMBeta 0.0.3.8 didn't keep each season's Chase
+    starting points with its owner standings, which then used whatever the
+    table was later (edited in the Commissioner) -- so a past season's owner
+    standings drifted from its driver standings. A season whose drivers'
+    Chase is recorded gets its starting points back from them: each seed's
+    final points minus what he scored in the Chase races. Idempotent."""
+    for year, chase in list((owner_chase_settings_history or {}).items()):
+        if not isinstance(chase, dict) or chase.get("format") != "chase" or chase.get("seed_points"):
+            continue
+        entries = standings_history.get(year) or []
+        races = race_winner_history.get(year) or []
+        reg = int(chase.get("regular_season_races") or 0)
+        seeds = sorted((e for e in entries if e.get("made_chase") and e.get("regular_season_position")),
+                       key=lambda e: e["regular_season_position"])
+        if not seeds or not reg or len(races) <= reg:
+            continue
+        table = []
+        for e in seeds:
+            scored = 0
+            for race in races[reg:]:
+                row = next((r for r in (race or {}).get("results", []) if r.get("driver") == e.get("driver")), None)
+                if row:
+                    scored += int(row.get("race_points") or 0)
+            table.append(int(e.get("points") or 0) - scored)
+        # Wild cards are seeded after the points qualifiers, so order the
+        # values themselves (the table runs from most to fewest).
+        table.sort(reverse=True)
+        if all(1000 <= v <= 100000 for v in table):
+            chase["seed_points"] = table

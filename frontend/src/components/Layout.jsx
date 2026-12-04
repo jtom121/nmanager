@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useGame } from '../GameContext';
 
@@ -20,6 +20,13 @@ const BASE_NAV = [
 
 export default function Layout({ children }) {
   const { menuState, teamStatus } = useGame();
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 4);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   // Show "Race Weekend" during the season, "Offseason" when the season is
   // complete. Before any league is loaded (menuState is null) default to
@@ -36,7 +43,7 @@ export default function Layout({ children }) {
 
   return (
     <div className="frame">
-      <div className="header">
+      <div className={`header${scrolled ? ' scrolled' : ''}`}>
         <h1>NManager Cup Series</h1>
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {teamStatus && (

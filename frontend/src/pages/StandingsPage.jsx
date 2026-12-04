@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo } from '../api/useApiData';
-import { Loading, ErrorBox, EmptyState } from '../components/Common';
+import { Loading, ErrorBox, EmptyState, OpenCarDot } from '../components/Common';
 import { DriverNameLink } from '../components/DriverCardModal';
 import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
@@ -283,6 +283,11 @@ export function OwnerStandingsTable({ data, openDriver, openTeam, past = false }
           Top {data.chase_field_size} in owner points qualify for the {chaseName}. Regular-season races left: {data.regular_season_races_left}.
         </p>
       )}
+      {data.rows.some((r) => r.entry_status && r.entry_status !== 'chartered') && (
+        <p className="muted" style={{ margin: '0.25rem 0' }}>
+          <span className="open-car-dot" style={{ marginLeft: 0, marginRight: '0.35rem' }} />open car
+        </p>
+      )}
       <div className="table-scroll">
         <table className={results ? 'finish-grid-table' : undefined}>
           <thead>
@@ -301,6 +306,7 @@ export function OwnerStandingsTable({ data, openDriver, openTeam, past = false }
                 <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.drivers[0]?.driver} size="sm" /></td>
                 <td>
                   <TeamNameLink name={row.team} onOpen={openTeam} />
+                  <OpenCarDot row={row} />
                   {row.chase_seed && (
                     <span
                       className={`tag chase-seed chase${row.chase_eliminated ? '-eliminated' : ''}`}

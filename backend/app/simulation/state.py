@@ -188,6 +188,7 @@ STATE_VARS = [
     "potential_races",
     "street_courses",
     "owner_chase_settings_history",
+    "owner_standings_history",
     "arca_series_chase",
     "track_pool_version",
     "crown_jewel_race_names",
@@ -248,6 +249,7 @@ SNAPSHOT_DEFAULT_VARS = {
     "potential_races",
     "street_courses",
     "owner_chase_settings_history",
+    "owner_standings_history",
     "crown_jewel_race_names",
     "first_season_part_timers",
     "league_charter_total",
@@ -324,6 +326,7 @@ INT_KEYED_DICT_VARS = {
     "national_series_chase",
     "truck_series_chase",
     "owner_chase_settings_history",
+    "owner_standings_history",
     "arca_series_standings",
     "arca_series_chase",
     "national_part_time_assignments",
@@ -827,6 +830,7 @@ def load_state(state: dict):
     engine.sync_player_people()
     engine.ensure_prospect_potentials()
     engine.repair_owner_bonus_points()
+    engine.repair_owner_chase_seed_points()
     if engine.player_team_exists():
         engine.ensure_crew_chief_market()
     # Caches built from the previous game's history don't carry over (ids

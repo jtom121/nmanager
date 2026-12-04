@@ -2666,6 +2666,30 @@ def extra_series_action(action: str, req: ExtraSeriesRequest):
     return result
 
 
+@app.get("/api/commissioner/series-export/{key}")
+def export_series(key: str):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_export_series(key)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        return result
+
+
+@app.post("/api/commissioner/series-import")
+def import_series(req: ExtraSeriesRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_import_series(req.data or {})
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+    return result
+
+
 @app.get("/api/driver-countries")
 def driver_countries():
     require_active_game()

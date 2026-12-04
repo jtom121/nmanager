@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo, refreshSeriesInfo } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
@@ -645,6 +645,15 @@ function SeriesTab() {
     if (wasTrack) { try { setData(await api.seriesSettings()); } catch { /* ignore */ } }
   };
 
+  const exportSeries = async (row) => {
+    setErrors((e) => ({ ...e, [row.key]: null }));
+    try {
+      const file = await api.exportSeries(row.key);
+      const safe = (row.name || 'series').replace(/[^A-Za-z0-9 _-]+/g, '').trim().replace(/\s+/g, '_') || 'series';
+      downloadJson(`${safe}.nmseries.json`, file);
+    } catch (e) { setErrors((x) => ({ ...x, [row.key]: e })); }
+  };
+
   const renderPopup = () => {
     if (!popup) return null;
     const row = current.series.find((r) => r.key === popup.row.key) || popup.row;
@@ -736,6 +745,11 @@ function SeriesTab() {
           <SeriesSettingsCard row={row} data={current} open={!!open[row.key]}
             onToggle={() => setOpen((o) => ({ ...o, [row.key]: !o[row.key] }))}
             onUpdate={update} onPopup={(p) => { setPopupError(null); setPopup(p); }} />
+          {row.custom && open[row.key] && (
+            <div className="cta-row" style={{ margin: '-0.25rem 0 0.75rem' }}>
+              <button type="button" className="cta secondary" onClick={() => exportSeries(row)}>EXPORT THIS SERIES</button>
+            </div>
+          )}
           {errors[row.key] && <ErrorBox error={errors[row.key]} />}
         </div>
       ))}
@@ -743,7 +757,66 @@ function SeriesTab() {
         try { setData(await api.seriesSettings()); } catch { /* ignore */ }
         setOpen((o) => ({ ...o, [key]: true }));
       }} />
+      <ImportSeriesForm onImported={async (key) => {
+        try { setData(await api.seriesSettings()); } catch { /* ignore */ }
+        setOpen((o) => ({ ...o, [key]: true }));
+      }} />
       {renderPopup()}
+    </div>
+  );
+}
+
+function downloadJson(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Adds a series exported from any league (EXPORT THIS SERIES) to this one.
+function ImportSeriesForm({ onImported }) {
+  const fileRef = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [note, setNote] = useState(null);
+  const pick = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    setBusy(true); setError(null); setNote(null);
+    try {
+      let data;
+      try { data = JSON.parse(await file.text()); } catch { throw new Error("That file isn't a series file exported from NManager."); }
+      const res = await api.importSeries(data);
+      await refreshSeriesInfo();
+      const left = [
+        res.skipped_tracks?.length ? `tracks left out: ${res.skipped_tracks.join(', ')}` : '',
+        res.skipped_settings?.length ? `settings this league couldn't take: ${res.skipped_settings.join(', ')}` : '',
+      ].filter(Boolean).join('; ');
+      setNote(`${res.name} added (off until you turn it on)${left ? ` -- ${left}` : ''}.`);
+      onImported(res.key);
+    } catch (err) { setError(err); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div style={{ marginTop: '1rem' }}>
+      <div className="section-heading">IMPORT A SERIES</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Add a series exported from another save (open one of your own series and use EXPORT THIS SERIES): its
+        tracks, schedule, race distances and settings come with it. Its drivers are made fresh for this league, and a
+        track this league already has is shared instead of copied.
+      </p>
+      <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: 'none' }} onChange={pick} />
+      {note && <p className="muted">{note}</p>}
+      <ErrorBox error={error} />
+      <button className="cta" disabled={busy} onClick={() => fileRef.current && fileRef.current.click()}>
+        {busy ? 'IMPORTING...' : 'IMPORT SERIES FILE'}
+      </button>
     </div>
   );
 }
