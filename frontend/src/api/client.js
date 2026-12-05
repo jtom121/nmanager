@@ -157,20 +157,30 @@ if (typeof window !== 'undefined') {
 
 // Save files go to and from the engine as raw bytes.
 function engineFileCall(message, transfer = []) {
-  return new Promise((resolve, reject) => {
+  const sent = new Promise((resolve, reject) => {
     const id = nextRequestId++;
     pending.set(id, { resolve, reject });
     startEngine().postMessage({ ...message, id }, transfer);
   });
+  sent.then(announceChange, () => {});
+  return sent;
+}
+
+// Anything that can change the league (new drivers, signings...) tells the
+// page, so data it keeps loaded (the driver country flags) can refresh.
+function announceChange() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('nm-data-changed'));
 }
 
 function request(path, options = {}) {
   const method = options.method || 'GET';
-  return new Promise((resolve, reject) => {
+  const sent = new Promise((resolve, reject) => {
     const id = nextRequestId++;
     pending.set(id, { resolve, reject });
     startEngine().postMessage({ type: 'request', id, method, path, body: options.body ?? null });
   });
+  if (method !== 'GET') sent.then(announceChange, () => {});
+  return sent;
 }
 
 const get = (path) => request(path, { method: 'GET' });
