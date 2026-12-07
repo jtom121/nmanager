@@ -176,8 +176,8 @@ function LeaderboardGrid({ heading, cars, byDriver }) {
   );
 }
 
-// Live points: the top five in the standings, or in the season's last race
-// everyone still in the title hunt, with where they're running.
+// Live points: the top five at the moment (in the season's last race, the
+// top five of those still in the title hunt), with where they're running.
 function ChampionshipBoard({ champ, mode, byDriver }) {
   const chaseDrivers = useContext(ChaseDriversContext);
   const leaderPts = champ.length ? champ[0][2] : 0;
@@ -192,7 +192,7 @@ function ChampionshipBoard({ champ, mode, byDriver }) {
         <span className="race-champ-head">POS</span>
         <span className="race-champ-head">PTS</span>
         <span className="race-champ-head">GAP</span>
-        {champ.map(([pos, driver, pts, absentBadge], i) => {
+        {champ.slice(0, 5).map(([pos, driver, pts, absentBadge], i) => {
           // Someone not in this race (injured, suspended) brings their own
           // number with them.
           const row = byDriver[driver] || absentBadge || {};

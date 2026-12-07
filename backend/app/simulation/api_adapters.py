@@ -2039,6 +2039,7 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
     chase_field = []          # numbers, by seed
     alive = []                # playoffs: numbers still in contention
     playoff_round = 0
+    round_start = {}          # see engine.playoff_round_start
     eliminated = set()
     regular_season = {}
 
@@ -2123,11 +2124,18 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
                 by_points = sorted(alive, key=sort_key)
                 advancing = winners[:target] + [n for n in by_points if n not in winners][:max(0, target - len(winners[:target]))]
                 eliminated.update(n for n in alive if n not in advancing)
+                for number in alive:
+                    track = round_start.setdefault(number, {"start": cars[number]["points"], "earned": 0})
+                    track["earned"] += cars[number]["points"] - track["start"]
+                    if number not in advancing:
+                        # Back to the first round's points plus all it's scored since.
+                        cars[number]["points"] = bases[0] + (playoff_pts.get(number, 0) if use_pp else 0) + track["earned"]
                 playoff_round += 1
                 final_round = playoff_round > rounds
                 base = bases[min(playoff_round - 1, len(bases) - 1)]
                 for number in advancing:
                     cars[number]["points"] = base + (playoff_pts.get(number, 0) if use_pp and not final_round else 0)
+                    round_start[number]["start"] = cars[number]["points"]
                 alive = sorted(advancing, key=lambda n: -cars[n]["points"])
             if is_final and playoff_round > rounds and chase.get("final_races", 1) == 1:
                 # As the drivers': final-round points plus this race's
@@ -2194,6 +2202,7 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
                 for seed_points, number in zip(seed_table(len(chase_field)), chase_field):
                     cars[number]["points"] = seed_points
             alive = list(chase_field)
+            round_start = {n: {"start": cars[n]["points"], "earned": 0} for n in chase_field}
             playoff_round = 1
             chase_started = True
 

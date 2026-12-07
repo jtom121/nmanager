@@ -3264,6 +3264,10 @@ championship_format = "chase"
 playoff_round = 0            # 0 = not started, 1 = Round of 16, 2 = Round
                               # of 12, 3 = Round of 8, 4 = Championship 4
 playoff_field = []           # Drivers still alive in the current round
+# {driver: {"start": points when this round began, "earned": points earned
+# in earlier Playoffs rounds}} -- an eliminated driver goes back to the
+# first round's points plus everything he's earned since (the real format).
+playoff_round_start = {}
 playoff_eliminated_drivers = set()
 
 # When False, there's no charter system at all -- no guaranteed race
@@ -7197,6 +7201,8 @@ def maybe_start_lower_series_chase(series):
         "round": 1,
         "alive": list(field),
         "eliminated": [],
+        # See playoff_round_start.
+        "round_start": {n: {"start": (year_standings.get(n) or {}).get("points", 0), "earned": 0} for n in field},
     }
     return field
 
@@ -7237,12 +7243,21 @@ def advance_lower_series_playoffs(series, slot, results):
         advancing = winners[:target] + [n for n in by_points if n not in winners][:max(0, target - len(winners[:target]))]
         cut = [n for n in alive if n not in advancing]
         info["eliminated"] = list(info.get("eliminated") or []) + cut
+        starts = info.setdefault("round_start", {})
+        for name in alive:
+            row = year_standings.get(name) or {}
+            track = starts.setdefault(name, {"start": row.get("points", 0), "earned": 0})
+            track["earned"] = int(track.get("earned", 0)) + row.get("points", 0) - int(track.get("start", 0))
+            if name in cut and name in year_standings:
+                # Back to the first round's points plus all he's scored since.
+                row["points"] = bases[0] + (row.get("playoff_points", 0) if use_pp else 0) + track["earned"]
         rnd += 1
         final_round = rnd > shape["rounds"]
         base = bases[min(rnd - 1, len(bases) - 1)]
         for name in advancing:
             row = year_standings[name]
             row["points"] = base + (row.get("playoff_points", 0) if use_pp and not final_round else 0)
+            starts[name]["start"] = row["points"]
         info["alive"] = sorted(advancing, key=lambda n: -year_standings[n]["points"])
         info["round"] = rnd
         return
@@ -8475,6 +8490,7 @@ def update_lower_series_advancement():
             text = f"{name} moves up to the Truck Series after finishing P{row['position']} in ARCA points."
         record_offseason_event("lower_series_promotion", text, driver=name)
 
+    demote_feeder_truck_pins()
     promoted += promote_from_feeder_series(next_year)
 
     # Keep the National Series from overfilling (see
@@ -9449,6 +9465,7 @@ def apply_playoffs_reset():
     Chase-aware display keeps working; playoff_field/playoff_round track
     who's still alive for the next cut (maybe_advance_playoff_round())."""
     global chase_active, chase_field, regular_season_standings, playoff_field, playoff_round, playoff_eliminated_drivers
+    global playoff_round_start
     if chase_active:
         return
     eligible_names = get_chase_eligible_driver_names()
@@ -9475,6 +9492,7 @@ def apply_playoffs_reset():
     playoff_field = list(chase_field)
     playoff_round = 1
     playoff_eliminated_drivers = set()
+    playoff_round_start = {d: {"start": standings[d], "earned": 0} for d in field}
 
 
 def add_cup_playoff_points(session):
@@ -9508,7 +9526,7 @@ def maybe_advance_playoff_round(race_index):
     go on points; the others are eliminated and the survivors reset to the
     next round's points plus their playoff points (the final round: its
     points alone)."""
-    global playoff_field, playoff_round, playoff_eliminated_drivers, standings
+    global playoff_field, playoff_round, playoff_eliminated_drivers, standings, playoff_round_start
     if championship_format != "playoffs" or not chase_active:
         return
     shape = playoff_structure("cup")
@@ -9528,17 +9546,23 @@ def maybe_advance_playoff_round(race_index):
                 winners.append(w)
     by_points = [d for d, _p in sort_standings_items([(d, standings.get(d, 0)) for d in playoff_field])]
     advancing = winners[:target] + [d for d in by_points if d not in winners][:max(0, target - len(winners[:target]))]
+    bases = playoff_round_bases("cup")
+    use_pp = bool(get_series_setting("cup", "playoff_points"))
     for driver in playoff_field:
+        track = playoff_round_start.setdefault(driver, {"start": standings.get(driver, 0), "earned": 0})
+        track["earned"] = int(track.get("earned", 0)) + standings.get(driver, 0) - int(track.get("start", 0))
         if driver not in advancing:
             chase_eliminated_drivers.add(driver)
             playoff_eliminated_drivers.add(driver)
+            # Back to the first round's points (plus playoff points) and
+            # everything he's scored in the Playoffs.
+            standings[driver] = bases[0] + (cup_playoff_points.get(driver, 0) if use_pp else 0) + track["earned"]
     playoff_round += 1
     final_round = playoff_round > shape["rounds"]
-    bases = playoff_round_bases("cup")
     base = bases[min(playoff_round - 1, len(bases) - 1)]
-    use_pp = bool(get_series_setting("cup", "playoff_points"))
     for driver in advancing:
         standings[driver] = base + (cup_playoff_points.get(driver, 0) if use_pp and not final_round else 0)
+        playoff_round_start[driver]["start"] = standings[driver]
     playoff_field = sorted(advancing, key=lambda d: -standings[d])
 
 
@@ -21378,14 +21402,23 @@ def top_up_lower_series_full_time_fields():
     return added
 
 
-def maybe_generate_driver_sons(chance=6, jr_chance=5, min_year=2032):
-    """Each offseason (from min_year onward), any active driver age 37+
+# A driver's generated son is born in the game's own time (2028 or later),
+# never a child who would already exist at its 2027 start.
+DRIVER_CHILD_MIN_BIRTH_YEAR = 2028
+
+
+def maybe_generate_driver_sons(chance=6, jr_chance=5, min_year=None):
+    """Each offseason (from min_year onward: 2044, so every son is born
+    2028 or later), any active driver age 37+
     has a small chance of a 16-year-old son entering the prospect pool --
     usually a different first name with the same last name, and only
     rarely (jr_chance) the same first name with 'Jr.' appended. Visibility
     (hidden until 17) and the Cup signing age minimum are handled
     automatically by the same rules every other prospect follows; nothing
     special is needed here beyond seeding age=16."""
+    # He enters at 16, so he was born current_year - 16.
+    if min_year is None:
+        min_year = DRIVER_CHILD_MIN_BIRTH_YEAR + 16
     if current_year < min_year:
         return
     existing_sons = {p.get("father") for p in prospects if p.get("father")}
@@ -21684,7 +21717,7 @@ DRIVER_RENAME_STATE_VARS = [
     "junior_series_standings", "junior_series_last_result", "junior_series_results_history",
     "junior_series_chase", "junior_series_numbers", "junior_series_full_time",
     "extra_series_state",
-    "playoff_field", "playoff_eliminated_drivers",
+    "playoff_field", "playoff_eliminated_drivers", "playoff_round_start",
     "lower_series_entry_lists",
     "clash_result_cache", "clash_result_cache_history",
     "duel_result_cache", "duel_result_cache_history",
@@ -42338,17 +42371,21 @@ def sync_siblings_home(name):
 
 # Young standouts in the series with their own drivers (CARS Tour, Modified
 # Tour, Dirt Series, W Series, the International series, yours...) move up
-# to ARCA (or Trucks, if they're already good enough for it) at season's end.
+# to ARCA at season's end -- one a series a year -- and from there on
+# results like everyone else. (0.0.6.3-0.0.6.6 sent them straight to Trucks,
+# far too many: see demote_feeder_truck_pins().)
 FEEDER_PROMOTION_MAX_AGE = 25
-FEEDER_RATING_PROMOTION = (68, 23)   # rating, max age: has outgrown the series
+FEEDER_RATING_PROMOTION = (68, 23)   # rating, max age: ready to move up on rating
+FEEDER_TIER_ORDER = {"champion": 0, "three_wins": 1, "top3": 2, "rating": 3}
 
 
 def promote_from_feeder_series(next_year=None):
-    """Run in the offseason (from update_lower_series_advancement()). In a
-    development series: a full-time champion, 3+ race winner or top-3 points
-    finisher aged 25 or under; in an International series, only its
-    champion. Plus, in either, the best young driver rated past the series
-    (one a year). Returns the names moved up."""
+    """Run in the offseason (from update_lower_series_advancement()). Each
+    series sends up at most one driver aged 25 or under and rated good
+    enough for ARCA: in a development series its full-time champion, else
+    a 3+ race winner, else a top-3 points finisher, else its best young
+    driver (23 or under) rated 68+; in an International series only its
+    champion. Returns the names moved up."""
     moved = []
     for key in EXTRA_SERIES_KEYS:
         if is_tournament(key) or extra_series_roster(key) in ("senior", "iroc") or not is_series_enabled(key):
@@ -42358,38 +42395,59 @@ def promote_from_feeder_series(next_year=None):
             continue
         intl = is_international_series(key)
         tiers = ("champion",) if intl else ("champion", "three_wins", "top3")
+
+        def eligible(src):
+            return (not src.get("is_player") and src.get("age", 99) <= FEEDER_PROMOTION_MAX_AGE
+                    and src.get("skill", 0) >= ARCA_SERIES_SKILL_CUTOFF)
+
         picks = []
         for row in get_lower_series_standings_rows(key, year=current_year):
             name = row["driver"]
             source = pool.get(name)
-            if not source or source.get("is_player") or source.get("age", 99) > FEEDER_PROMOTION_MAX_AGE:
+            if not source or not eligible(source):
                 continue
             tier = get_lower_series_season_tier(name, key, current_year)
             if tier in tiers:
                 picks.append((name, source, tier, row))
-        rating, max_age = FEEDER_RATING_PROMOTION
-        outgrown = sorted((n for n, src in pool.items()
-                           if src.get("skill", 0) >= rating and src.get("age", 99) <= max_age
-                           and not src.get("is_player") and n not in {p[0] for p in picks}),
-                          key=lambda n: (-pool[n].get("skill", 0), n))
-        if outgrown:
-            picks.append((outgrown[0], pool[outgrown[0]], "rating", None))
+        if not picks and not intl:
+            rating, max_age = FEEDER_RATING_PROMOTION
+            outgrown = sorted((n for n, src in pool.items()
+                               if eligible(src) and src.get("skill", 0) >= rating and src.get("age", 99) <= max_age),
+                              key=lambda n: (-pool[n].get("skill", 0), n))
+            if outgrown:
+                picks.append((outgrown[0], pool[outgrown[0]], "rating", None))
+        if not picks:
+            continue
+        picks.sort(key=lambda p: (FEEDER_TIER_ORDER[p[2]], (p[3] or {}).get("position", 99)))
+        name, source, tier, row = picks[0]
+        source.pop("series_only", None)
+        source["series_pin"] = "arca"
+        source["feeder_promoted"] = True
+        moved.append(name)
         series_name = get_series_name(key)
-        for name, source, tier, row in picks:
-            target = "arca" if get_lower_series_name(source.get("skill", 70)) == "ARCA Series" else "truck"
-            source.pop("series_only", None)
-            source["series_pin"] = target
-            if target == "truck":
-                source["earned_truck_series"] = True
-            moved.append(name)
-            dest = get_series_name(target)
-            if tier == "champion":
-                text = f"{series_name} champion {name} moves up to the {dest}."
-            elif tier == "three_wins":
-                text = f"{name} moves up to the {dest} after a {row['wins']}-win {series_name} season."
-            elif tier == "top3":
-                text = f"{name} moves up to the {dest} after finishing P{row['position']} in {series_name} points."
-            else:
-                text = f"{name} has outgrown the {series_name} and moves up to the {dest}."
-            record_offseason_event("lower_series_promotion", text, driver=name)
+        dest = get_series_name("arca")
+        if tier == "champion":
+            text = f"{series_name} champion {name} moves up to the {dest}."
+        elif tier == "three_wins":
+            text = f"{name} moves up to the {dest} after a {row['wins']}-win {series_name} season."
+        elif tier == "top3":
+            text = f"{name} moves up to the {dest} after finishing P{row['position']} in {series_name} points."
+        else:
+            text = f"{name} moves up from the {series_name} to the {dest}."
+        record_offseason_event("lower_series_promotion", text, driver=name)
     return moved
+
+
+def demote_feeder_truck_pins():
+    """Offseason: drivers 0.0.6.3-0.0.6.6 sent straight from a feeder series
+    to Trucks (pinned there, marked earned) go back to ARCA -- unless they
+    earned their spot with a strong Truck season."""
+    for source in list(prospects) + list(drivers):
+        if source.get("series_pin") != "truck" or not source.get("earned_truck_series"):
+            continue
+        tier = get_lower_series_season_tier(source.get("name"), "truck", current_year)
+        if tier in ("champion", "three_wins", "top3", "win_or_top5"):
+            source.pop("series_pin", None)  # a real Truck regular now
+            continue
+        source["series_pin"] = "arca"
+        source.pop("earned_truck_series", None)
