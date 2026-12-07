@@ -439,13 +439,13 @@ function SeriesRaceBox({ title, keys, weekKey, active, setActive, openDriver, in
         const own = international || series.ownTracks(key);
         const where = own ? `${name} @ ${race.track.toUpperCase()}` : name;
         buttons.push({
-          id: `${key}:${race.slot}`, key, slot: race.slot, on: true, done: race.already_run,
+          id: `${key}:${race.slot}`, key, slot: race.slot, on: true, done: race.already_run, final: !!race.season_final,
           // A doubleheader's two races by their names ("@ SPAIN 150", "@ SPAIN 125").
           label: race.weekend_races > 1 && own ? `${name} @ ${race.race_name.toUpperCase()}` : where,
         });
       });
     } else if (!international || !status) {
-      buttons.push({ id: key, key, slot: null, on: !!status?.races_this_week, done: !!status?.already_run, label: name });
+      buttons.push({ id: key, key, slot: null, on: !!status?.races_this_week, done: !!status?.already_run, final: !!status?.season_final, label: name });
     } else {
       buttons.push({ id: key, key, slot: null, on: false, done: false, label: name });
     }
@@ -472,7 +472,9 @@ function SeriesRaceBox({ title, keys, weekKey, active, setActive, openDriver, in
       <ErrorBox error={error} />
       <div className="cta-row">
         {buttons.map((b) => (
-          <button key={b.id} className="cta secondary" disabled={!b.on || busyKey === b.id} onClick={() => run(b)}>
+          <button key={b.id} className={b.on && b.final ? 'cta secondary season-final' : 'cta secondary'}
+            title={b.on && b.final ? 'Season finale' : undefined}
+            disabled={!b.on || busyKey === b.id} onClick={() => run(b)}>
             {!b.on
               ? `${b.label} (OFF THIS WEEK)`
               : busyKey === b.id

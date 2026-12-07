@@ -360,6 +360,13 @@ td{
   border-color: var(--gold);
 }
 
+/* A series' season finale (Race Weekend's series buttons): the checkered
+   flag's white instead of gold. */
+.cta.secondary.season-final{
+  color: var(--white);
+  border-color: var(--white);
+}
+
 .cta.danger{
   background: transparent;
   color: #e0857c;

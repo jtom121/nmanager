@@ -1081,6 +1081,8 @@ def api_lower_series_status(series):
         "enabled": engine.is_series_enabled(series),
         "races_this_week": races_this_week,
         "already_run": already_run,
+        # This week's race ends the series' season.
+        "season_final": bool(races_this_week) and (engine.lower_series_season_slots(series) or [None])[-1] == engine.current_race,
         "chase_drivers": _lower_series_chase_driver_names(series),
     }
 
@@ -1092,6 +1094,7 @@ def _extra_series_status(series):
     history = engine.lower_series_results_history_list(series)
     enabled = engine.is_series_enabled(series)
     races = []
+    last_slot = len(plan) - 1
     for slot in (engine.extra_series_week_slots(series) if enabled else []):
         info = plan[slot]
         races.append({
@@ -1102,6 +1105,7 @@ def _extra_series_status(series):
             "race_in_weekend": info["race_in_weekend"],
             "weekend_races": info["weekend_races"],
             "already_run": bool(slot < len(history) and history[slot]),
+            "season_final": slot == last_slot,
         })
     return {
         "series": engine.get_series_name(series),
