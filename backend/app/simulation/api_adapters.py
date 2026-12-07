@@ -4496,7 +4496,9 @@ def api_driver_lookup_index():
     """Driver Lookup's index: every name the lookup can find, with a status
     and the letter it's filed under (last name, skipping Jr./Sr.)."""
     active = {d.get("name") for d in engine.drivers}
-    prospects = {p.get("name") for p in engine.prospects}
+    prospects = {p.get("name") for p in engine.prospects if engine.is_true_prospect(p)}
+    series_drivers = {p.get("name") for p in engine.prospects if not engine.is_true_prospect(p)}
+    active |= series_drivers  # racing in their own series
     rows = []
     for name in _get_all_known_driver_names():
         if not name:
@@ -5607,7 +5609,7 @@ def _team_prospect_rows(team_data):
     overall rating, sorted by rating (best first)."""
     rows = []
     for p in engine.prospects:
-        if p.get("age", 99) < 17 or not engine.prospect_team_matches(p, team_data):
+        if p.get("age", 99) < 17 or not engine.is_true_prospect(p) or not engine.prospect_team_matches(p, team_data):
             continue
         name = p.get("name")
         series_key, number, colors = engine.get_driver_current_lower_series_number(name)
@@ -6797,7 +6799,7 @@ def api_misc_families():
                 "starts": stats.get("starts", 0),
                 "championships": stats.get("championships", 0),
                 "active": any(d.get("name") == name for d in engine.drivers),
-                "prospect": any(p.get("name") == name for p in engine.prospects),
+                "prospect": any(p.get("name") == name and engine.is_true_prospect(p) for p in engine.prospects),
             }
             for key in totals:
                 totals[key] += row[key]
@@ -9139,6 +9141,17 @@ def _series_settings_row(key):
         "playoff_start_points": engine.playoff_round_bases(key),
         "nationalities": engine.get_series_setting(key, "nationalities") or [],
         "nationality_mix": engine.get_series_setting(key, "nationality_mix"),
+        "follow_types": engine.get_series_setting(key, "follow_types"),
+        "follow_types_pending": (engine.series_settings.get(key) or {}).get("follow_types_pending", False),
+        "follows_cup": engine.series_follows_cup(key) if key != "cup" else False,
+        "tournament": key != "cup" and engine.is_tournament(key),
+        "olympics": key != "cup" and engine.is_olympics(key),
+        "interval": int((engine.extra_series_defs.get(key) or {}).get("interval") or 1),
+        "next_run": engine.next_tournament_year(key) if key != "cup" and engine.is_tournament(key) else None,
+        "feeders": (engine.extra_series_defs.get(key) or {}).get("feeders"),
+        # IROC's mix, as sources (what "no choice" means).
+        "default_feeders": ["cup", "national", "truck", "arca", "ev"] + list(engine.INTL_SERIES_KEYS)
+                           + list(engine.TOURNAMENT_OUTSIDE_SOURCES),
         "home_states": engine.get_series_setting(key, "home_states") or [],
     })
     out = {
@@ -9224,6 +9237,9 @@ def api_series_settings():
         "default_foreign_share": engine.foreign_prospect_percent(),
         "us_states": sorted(engine.GENERATED_HOME_STATE_WEIGHTS),
         "silly_season_enabled": engine.silly_season_enabled,
+        "feeder_options": [{"key": "cup", "label": "Cup Series"}]
+            + [{"key": k, "label": engine.get_series_name(k)} for k in engine.ALL_LOWER_SERIES_KEYS if not engine.is_tournament(k)]
+            + [{"key": k, "label": k, "outside": True} for k in engine.TOURNAMENT_OUTSIDE_SOURCES],
     }
 
 
@@ -9279,14 +9295,40 @@ def api_update_series_settings(key, data):
             if not extra or extra.get("builtin"):
                 raise ValueError("Only a series you made can change type.")
             if category not in engine.EXTRA_SERIES_CATEGORIES:
-                raise ValueError("Pick Developmental or International.")
+                raise ValueError("Pick Developmental, International or Tournament.")
             if category != extra.get("category"):
+                if engine.series_toggle_applies_now() is False and any(engine._extra_state(key)["results_history"]):
+                    raise ValueError("A series that has raced this season can change type in the offseason.")
                 extra["category"] = category
                 if category == "international" and not extra.get("countries"):
                     extra["countries"], extra["country"] = ["Europe"], "Europe"
+                if category == "tournament":
+                    extra["full_time_range"] = [16, 16]
+                    extra.setdefault("interval", 1)
+                    extra.setdefault("interval_anchor", engine.current_year)
                 engine.refresh_series_keys()
                 engine.apply_extra_series_definition_change(key)
-                changed.append(f"type set to {'International' if category == 'international' else 'Developmental'}")
+                changed.append("type set to " + {"international": "International", "tournament": "Tournament"}.get(category, "Developmental"))
+        if "interval" in data:
+            if not engine.is_tournament(key):
+                raise ValueError("Only a tournament runs every few years.")
+            try:
+                years = int(data.pop("interval"))
+            except (TypeError, ValueError):
+                raise ValueError("Years between must be a whole number.")
+            if not (1 <= years <= 20):
+                raise ValueError("Years between must be 1 to 20.")
+            start = engine.set_tournament_interval(key, years)
+            changed.append(f"held every {years} year{'s' if years != 1 else ''} from {start}")
+        if "feeders" in data:
+            feeders = data.pop("feeders") or None
+            if not engine.is_tournament(key) or engine.is_olympics(key):
+                raise ValueError("Only a tournament (not the Olympics) picks where its drivers come from.")
+            if feeders:
+                valid = {"cup"} | set(engine.ALL_LOWER_SERIES_KEYS) | set(engine.TOURNAMENT_OUTSIDE_SOURCES)
+                feeders = [f for f in dict.fromkeys(feeders) if f in valid and not engine.is_tournament(f)]
+            engine.extra_series_defs[key]["feeders"] = feeders or None
+            changed.append("driver sources")
         if "own_tracks" in data:
             own = bool(data.pop("own_tracks"))
             extra = engine.extra_series_defs.get(key)
@@ -9357,6 +9399,27 @@ def api_update_series_settings(key, data):
                 raise ValueError("Pick Male, Female or All.")
             set_(key, "genders", value)
             changed.append(f"driver genders: {value}")
+        if "follow_types" in data:
+            kinds = data.pop("follow_types") or None
+            if not engine.series_follows_cup(key):
+                raise ValueError("Only a series that follows the Cup schedule can pick the kinds of track it races.")
+            if kinds:
+                kinds = [k for k in dict.fromkeys(kinds)]
+                if any(k not in engine.FOLLOW_TRACK_TYPES for k in kinds):
+                    raise ValueError("Unknown kind of track.")
+            own = engine.series_settings.setdefault(key, {})
+            if engine.series_toggle_applies_now():
+                own.pop("follow_types_pending", None)
+                if kinds:
+                    own["follow_types"] = kinds
+                else:
+                    own.pop("follow_types", None)
+                if key in engine.extra_series_defs:
+                    engine.apply_extra_series_definition_change(key)
+                changed.append("kinds of track")
+            else:
+                own["follow_types_pending"] = kinds
+                changed.append("kinds of track (from next season)")
         if "nationality_mix" in data:
             mix = data.pop("nationality_mix")
             if mix:
@@ -9572,6 +9635,8 @@ def api_editor_get_drivers():
             "contract_years": p.get("contract_years"),
             "is_player": False,
             "is_prospect": True,
+            "prospect_label": engine.is_true_prospect(p),
+            "series_label": engine.get_series_name(p["series_only"]) if p.get("series_only") else None,
             "gender": engine.get_driver_gender(p.get("name", "")),
             "home": engine.get_driver_home(p.get("name", "")),
             "signature_celebration": engine.signature_celebrations.get(p.get("name", ""), ""),
@@ -10868,6 +10933,45 @@ def _all_race_copies(predicate):
 
 
 def api_editor_update_track_info(track_name, updates):
+    """Any track: a Cup track (and the series that share it), or a track
+    only standalone/International series race (NMBeta 0.0.5.1)."""
+    has_cup = any(True for _ in _all_race_copies(lambda r: r.get("name") == track_name))
+    series_entry = None
+    for d in (engine.extra_series_defs or {}).values():
+        t = (d.get("tracks") or {}).get(track_name)
+        if t and not t.get("shared"):
+            series_entry = t
+            break
+    if has_cup:
+        result, error = _api_editor_update_cup_track_info(track_name, updates)
+        if error:
+            return result, error
+        new_name = " ".join(str(updates.get("name", track_name) or "").split()) or track_name
+        copy = next(_all_race_copies(lambda r: r.get("name") == new_name), None) or {}
+        engine.update_series_track_everywhere(track_name, new_name, copy.get("type"), copy.get("track_length"))
+        return api_editor_get_track_catalog(), None
+    if not series_entry and not any(track_name in (d.get("tracks") or {}) for d in engine.extra_series_defs.values()):
+        return None, f"Track '{track_name}' not found."
+    new_name = " ".join(str(updates.get("name", track_name) or "").split())[:40] or track_name
+    if new_name != track_name and new_name in engine.all_track_names_everywhere():
+        return None, f"There's already a track named '{new_name}'."
+    base = series_entry or {}
+    track_type = str(updates.get("type", base.get("type") or "short_track"))
+    if track_type not in TRACK_TYPES:
+        return None, f"Track type must be one of: {', '.join(sorted(TRACK_TYPES))}."
+    length = base.get("track_length")
+    if "track_length" in updates:
+        try:
+            length = float(updates["track_length"])
+        except (TypeError, ValueError):
+            return None, "Track length must be a number."
+        if not (0.1 <= length <= 5):
+            return None, "Track length must be between 0.1 and 5 miles."
+    engine.update_series_track_everywhere(track_name, new_name, track_type, length)
+    return api_editor_get_track_catalog(), None
+
+
+def _api_editor_update_cup_track_info(track_name, updates):
     """Track-wide info: name, type, length, and whether it's a street course
     (street courses rotate through the schedule's street-race slot instead
     of the reserve pool). Applies to every copy of every race there."""
@@ -12066,3 +12170,28 @@ def api_import_series(data):
     return {"series": api_series_info(), "detail": _extra_series_detail(key), "key": key,
             "name": name, "skipped_tracks": skipped,
             "skipped_settings": skipped_settings}, None
+
+
+
+def api_olympic_medals():
+    """History -> Olympic medals: each Games' podium and the medal table by
+    country."""
+    medals = engine.olympic_medals()
+    hosts = {}
+    for d in engine.extra_series_defs.values():
+        if d.get("field_rule") == "olympics":
+            hosts = {int(y): h for y, h in (d.get("hosts") or {}).items()}
+    games, table, drivers_table = [], {}, {}
+    for year in sorted(medals, reverse=True):
+        podium = medals[year]
+        games.append({"year": year, "host": engine.olympic_place_name(hosts.get(year)) if hosts.get(year) else None,
+                      "podium": [{"medal": m, "driver": n, "country": c} for m, (n, c) in zip(("Gold", "Silver", "Bronze"), podium)]})
+        for m, (n, c) in zip(("gold", "silver", "bronze"), podium):
+            row = table.setdefault(c or "—", {"country": c or "—", "gold": 0, "silver": 0, "bronze": 0})
+            row[m] += 1
+            drow = drivers_table.setdefault(n, {"driver": n, "country": c, "gold": 0, "silver": 0, "bronze": 0})
+            drow[m] += 1
+    order = lambda r: (-r["gold"], -r["silver"], -r["bronze"])
+    return {"games": games,
+            "table": sorted(table.values(), key=lambda r: order(r) + (r["country"],)),
+            "drivers": sorted(drivers_table.values(), key=lambda r: order(r) + (r["driver"],))}

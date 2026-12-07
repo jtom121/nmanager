@@ -47,9 +47,57 @@ const MISC_TABS = [
   'All-Star Winners',
   'Clash Winners',
   'Duel Winners',
+  'Olympic Medals',
   // Last
   'Razzies',
 ];
+
+// The Olympics (NMBeta 0.0.5.5): the medal table by country, each Games'
+// podium, and the drivers with the most medals.
+function OlympicMedals() {
+  const { data, error, loading, refetch } = useApiData(() => api.olympicMedals(), []);
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || !data.games.length) return <div className="box"><p className="muted">No Olympics have been held yet.</p></div>;
+  const icon = { Gold: '🥇', Silver: '🥈', Bronze: '🥉' };
+  return (
+    <div>
+      <Modals />
+      <div className="box">
+        <div className="box-title">MEDAL TABLE</div>
+        <div className="table-scroll"><table>
+          <thead><tr><th>#</th><th>Country</th><th>🥇</th><th>🥈</th><th>🥉</th><th>Total</th></tr></thead>
+          <tbody>{data.table.map((r, i) => (
+            <tr key={r.country}><td className="pos-num">{i + 1}</td><td>{r.country}</td><td>{r.gold}</td><td>{r.silver}</td><td>{r.bronze}</td><td>{r.gold + r.silver + r.bronze}</td></tr>
+          ))}</tbody>
+        </table></div>
+      </div>
+      <div className="box">
+        <div className="box-title">GAMES</div>
+        <div className="table-scroll"><table>
+          <thead><tr><th>Year</th><th>Host</th><th>Gold</th><th>Silver</th><th>Bronze</th></tr></thead>
+          <tbody>{data.games.map((g) => (
+            <tr key={g.year}><td>{g.year}</td><td>{g.host || '—'}</td>
+              {g.podium.map((p) => (
+                <td key={p.medal}>{icon[p.medal]} <DriverNameLink name={p.driver} onOpen={openDriver} /> <span className="muted">({p.country || '—'})</span></td>
+              ))}
+            </tr>
+          ))}</tbody>
+        </table></div>
+      </div>
+      <div className="box">
+        <div className="box-title">MOST MEDALS</div>
+        <div className="table-scroll"><table>
+          <thead><tr><th>#</th><th>Driver</th><th>Country</th><th>🥇</th><th>🥈</th><th>🥉</th></tr></thead>
+          <tbody>{data.drivers.slice(0, 25).map((r, i) => (
+            <tr key={r.driver}><td className="pos-num">{i + 1}</td><td><DriverNameLink name={r.driver} onOpen={openDriver} /></td><td>{r.country || '—'}</td><td>{r.gold}</td><td>{r.silver}</td><td>{r.bronze}</td></tr>
+          ))}</tbody>
+        </table></div>
+      </div>
+    </div>
+  );
+}
 
 // A car-number icon cell for the Misc. Stats tables.
 function NumberCell({ number, colors, alt, driver }) {
@@ -1535,6 +1583,7 @@ const MISC_COMPONENTS = {
   'Disqualifications': Disqualifications,
   'Post-Race Fights': PostRaceFights,
   'Families': Families,
+  'Olympic Medals': OlympicMedals,
   'Female Drivers': FemaleDrivers,
   'Regular Season Champs': RegularSeasonChamps,
   'Points Leaders': PointsLeaders,

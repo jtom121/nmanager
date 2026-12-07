@@ -428,6 +428,7 @@ export const api = {
   // International / player-made series: create, get, update, add_track,
   // update_track, remove_track, delete.
   extraSeries: (action, key, data) => post(`/api/commissioner/extra-series/${action}`, { key: key ?? null, data: data || {} }),
+  olympicMedals: () => get('/api/history/olympic-medals'),
   minigame: () => get('/api/team/minigame'),
   playMinigame: (data) => post('/api/team/minigame', { key: null, data }),
   exportSeries: (key) => get(`/api/commissioner/series-export/${encodeURIComponent(key)}`),

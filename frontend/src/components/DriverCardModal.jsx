@@ -74,7 +74,7 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver }) {
   const bio = driver.bio || {};
   const card = driver.card || {};
   const showRatings = !bio.is_retired && driver.ratings;
-  const teamLabel = bio.is_prospect && bio.seat_status !== 'Injury Substitute' ? 'Affiliated Team' : 'Team';
+  const teamLabel = bio.display_team ? 'Series' : bio.is_prospect && bio.seat_status !== 'Injury Substitute' ? 'Affiliated Team' : 'Team';
   const teamClickable = onOpenTeam && bio.team && !NON_TEAM_VALUES.includes(bio.team);
   const car = carText(card.car_number, card.car_status);
   const cupCar = card.cup_number !== null && card.cup_number !== undefined ? carText(card.cup_number, card.cup_status) : null;
@@ -88,7 +88,7 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver }) {
       ['Hall of Fame', bio.hall_of_fame],
     ]
     : [
-      [teamLabel, teamClickable
+      [teamLabel, bio.display_team ? bio.display_team : teamClickable
         ? <button className="driver-name-link" onClick={() => onOpenTeam(bio.team)}>{bio.team}</button>
         : bio.team],
       ['Manufacturer', bio.manufacturer && bio.manufacturer !== 'Unknown' ? bio.manufacturer : null],
@@ -169,7 +169,7 @@ function DriverEditPanel({ driverName, isProspect, isRetired, initial, onSaved, 
 
   return (
     <div>
-      <div className="section-heading">EDIT {isRetired ? 'RETIRED DRIVER' : isProspect ? 'PROSPECT' : 'DRIVER'}</div>
+      <div className="section-heading">EDIT {isRetired ? 'RETIRED DRIVER' : isProspect && initial?.showsAsProspect !== false ? 'PROSPECT' : 'DRIVER'}</div>
       {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
 
       <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.375rem' }}>
@@ -341,6 +341,7 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
               age: driver.bio.age,
               contract_years: driver.bio.contract_years,
               team: driver.bio.team,
+              showsAsProspect: driver.bio.shows_as_prospect,
               gender: driver.bio.gender,
               home: driver.bio.home,
               signature_celebration: driver.bio.signature_celebration || '',

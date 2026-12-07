@@ -2725,6 +2725,14 @@ def editor_set_track_pool(req: ExtraSeriesRequest):
     return result
 
 
+@app.get("/api/history/olympic-medals")
+def history_olympic_medals():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_olympic_medals()
+
+
 @app.get("/api/driver-countries")
 def driver_countries():
     require_active_game()

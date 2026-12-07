@@ -206,7 +206,7 @@ function DriverRow({ driver, teams, nameLists, onRefresh }) {
     <div style={{ borderBottom: '1px solid var(--panel-light)', paddingBottom: '0.5rem', marginBottom: '0.5rem' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }} onClick={() => setExpanded(!expanded)}>
         {driver.is_prospect
-          ? <span className="tag">PROSPECT</span>
+          ? <span className="tag">{driver.prospect_label === false ? (driver.series_label || 'DRIVER').toUpperCase() : 'PROSPECT'}</span>
           : <span className="pos-num">#{driver.number}</span>}
         <span style={{ flex: 1 }}><strong>{driver.name}</strong> <span className="muted">{driver.team}</span></span>
         <span className="muted" style={{ fontSize: '1.0rem' }}>Skill {driver.skill}</span>
@@ -1135,18 +1135,6 @@ function PoolToggle({ track, onSaved }) {
   );
 }
 
-function SeriesOnlyTrackRow({ track, onSaved }) {
-  return (
-    <tr>
-      <td>{track.name}</td>
-      <td>{(track.series || []).join(', ')}</td>
-      <td>{TRACK_TYPE_LABEL[track.type] || track.type}</td>
-      <td>{track.track_length} mi</td>
-      <td><PoolToggle track={track} onSaved={onSaved} /></td>
-    </tr>
-  );
-}
-
 function TrackCard({ track, onSaved }) {
   const [open, setOpen] = useState(false);
   const [edits, setEdits] = useState({});
@@ -1191,18 +1179,18 @@ function TrackCard({ track, onSaved }) {
               <input type="number" step="0.001" min={0.1} max={5} value={merged.track_length ?? ''} style={{ width: '100%' }}
                 onChange={(e) => setEdits((p) => ({ ...p, track_length: parseFloat(e.target.value) || '' }))} /></label>
           </div>
-          {merged.type === 'road_course' && (
+          {merged.type === 'road_course' && !track.series_only && (
             <label style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.375rem' }}>
               <input type="checkbox" checked={!!merged.street} onChange={(e) => setEdits((p) => ({ ...p, street: e.target.checked }))} />
               Street course (rotates through the schedule's street-race week)
             </label>
           )}
-          {merged.type === 'road_course' && track.type === 'road_course' && (
+          {merged.type === 'road_course' && track.type === 'road_course' && !track.series_only && (
             <label style={{ fontSize: '0.9rem', display: 'block', marginBottom: '0.375rem', maxWidth: '22rem' }}>EV Series race:<br />
               <input type="text" value={edits.ev_race_name ?? track.ev_race_name ?? ''} style={{ width: '100%' }}
                 onChange={(e) => setEdits((p) => ({ ...p, ev_race_name: e.target.value }))} /></label>
           )}
-          {merged.type === 'short_track' && track.type === 'short_track' && (
+          {merged.type === 'short_track' && track.type === 'short_track' && !track.series_only && (
             <label style={{ fontSize: '0.9rem', display: 'block', marginBottom: '0.375rem', maxWidth: '22rem' }}>Junior Series race:<br />
               <input type="text" value={edits.junior_race_name ?? track.junior_race_name ?? ''} style={{ width: '100%' }}
                 onChange={(e) => setEdits((p) => ({ ...p, junior_race_name: e.target.value }))} /></label>
@@ -1238,10 +1226,19 @@ function TrackCard({ track, onSaved }) {
           <div className="cta-row" style={{ marginBottom: '0.5rem' }}>
             <button className="cta" disabled={busy || Object.keys(edits).length === 0} onClick={save}>{busy ? 'SAVING...' : 'SAVE TRACK'}</button>
           </div>
-          <div className="section-heading" style={{ fontSize: '1rem' }}>RACES AT {track.name.toUpperCase()}</div>
-          {track.races.map((r) => <CatalogRaceRow key={r.race_name} race={r} street={!!track.street} onSaved={onSaved} />)}
-          <div className="section-heading" style={{ fontSize: '1rem', marginTop: '0.5rem' }}>ADD A RACE HERE</div>
-          <AddRaceForm track={track} onSaved={onSaved} />
+          {track.series_only ? (
+            <p className="muted" style={{ margin: '0.25rem 0' }}>
+              Raced by {(track.series || []).join(', ')}; their race names and distances are set under Commissioner. Tick
+              the pool box above to give it Cup races too.
+            </p>
+          ) : (
+            <>
+              <div className="section-heading" style={{ fontSize: '1rem' }}>RACES AT {track.name.toUpperCase()}</div>
+              {track.races.map((r) => <CatalogRaceRow key={r.race_name} race={r} street={!!track.street} onSaved={onSaved} />)}
+              <div className="section-heading" style={{ fontSize: '1rem', marginTop: '0.5rem' }}>ADD A RACE HERE</div>
+              <AddRaceForm track={track} onSaved={onSaved} />
+            </>
+          )}
         </div>
       )}
     </div>
@@ -1283,15 +1280,10 @@ function TracksEditor() {
         <>
           <div className="section-heading" style={{ fontSize: '1.1rem', marginTop: '0.75rem' }}>OTHER SERIES' TRACKS</div>
           <p className="muted" style={{ marginTop: 0 }}>
-            Raced only by standalone series (edit them and their schedules under Commissioner). Tick one to add it to
-            the Cup / Companion Series pool, so schedule changes can bring the Cup Series there.
+            Raced only by standalone and International series (their schedules are under Commissioner). Edit them here
+            like any track; tick the pool box on one to add it to the Cup / Companion Series pool.
           </p>
-          <div className="table-scroll">
-            <table>
-              <thead><tr><th>Track</th><th>Series</th><th>Type</th><th>Length</th><th>Pool</th></tr></thead>
-              <tbody>{seriesOnly.map((t) => <SeriesOnlyTrackRow key={t.name} track={t} onSaved={setFresh} />)}</tbody>
-            </table>
-          </div>
+          {seriesOnly.map((t) => <TrackCard key={t.name} track={t} onSaved={setFresh} />)}
         </>
       )}
       <div className="section-heading" style={{ fontSize: '1.1rem', marginTop: '0.75rem' }}>ADD A NEW TRACK</div>

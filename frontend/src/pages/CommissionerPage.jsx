@@ -270,6 +270,11 @@ function NumberListEditor({ values, labels, defaults, resizable, max = 500, onSa
   );
 }
 
+const FOLLOW_LABELS = {
+  superspeedway: 'Superspeedways', intermediate: 'Intermediates', short_track: 'Short Tracks',
+  road_course: 'Road Courses', dirt_track: 'Dirt Tracks',
+};
+
 function mixSummary(mix) {
   if (!mix || !Object.keys(mix).length) return null;
   return Object.entries(mix).sort((a, b) => b[1] - a[1]).map(([c, v]) => `${c} ${Math.round(v * 10) / 10}%`).join(', ');
@@ -504,12 +509,42 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
       </SettingRow>
       {!isCup && (
         <SettingRow label="Series Type" note={row.custom ? null : "A built-in series' type can't change."}>
-          <select className="setting-select" value={intl ? 'international' : 'developmental'} disabled={!row.custom}
+          <select className="setting-select" value={row.category || 'developmental'} disabled={!row.custom}
             onChange={(e) => set({ category: e.target.value })}>
             <option value="developmental">Developmental Series</option>
             <option value="international">International Series</option>
+            <option value="tournament">Tournament</option>
           </select>
         </SettingRow>
+      )}
+      {st.tournament && (
+        <SettingRow label="Held Every" note={`Years between tournaments. Next: ${st.next_run}`}>
+          <Stepper value={st.interval} min={1} max={20} label="years between" onCommit={(v) => set({ interval: v })} />
+        </SettingRow>
+      )}
+      {st.tournament && !st.olympics && (() => {
+        const custom = !!(st.feeders && st.feeders.length);
+        const feeders = custom ? st.feeders : (st.default_feeders || []);
+        const toggle = (k) => {
+          const next = feeders.includes(k) ? feeders.filter((x) => x !== k) : [...feeders, k];
+          set({ feeders: next.length ? next : null });
+        };
+        return (
+          <SettingRow label="Drivers From"
+            note={custom ? 'Invites the best of these (series: last season\'s champions and top finishers; * = drivers the game makes from that kind of racing).'
+              : "IROC's mix: Cup champion and top 10, other series' champions, stars from other kinds of racing (* = generated)."}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem' }}>
+              {(data.feeder_options || []).map((o) => (
+                <button key={o.key} type="button" className={`opt-btn${feeders.includes(o.key) ? ' active' : ''}`}
+                  title={o.outside ? 'Generated drivers from this kind of racing' : undefined}
+                  onClick={() => toggle(o.key)}>{o.label}{o.outside ? ' *' : ''}</button>
+              ))}
+            </div>
+          </SettingRow>
+        );
+      })()}
+      {st.olympics && (
+        <SettingRow label="Field" note="Each country's two best drivers (up to 36), in a host country picked each Games, on four tracks built for it." />
       )}
       {intl && (
         <SettingRow label="Nation(s) Represented" note={row.countries.join(', ')}>
@@ -575,6 +610,25 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
   const schedule = (
     <>
       <div className="setting-section">SCHEDULE</div>
+      {st.follows_cup && (() => {
+        const kinds = st.follow_types || [];
+        const toggle = (k) => {
+          const next = kinds.includes(k) ? kinds.filter((x) => x !== k) : [...kinds, k];
+          set({ follow_types: next.length ? next : null });
+        };
+        const pending = st.follow_types_pending !== false && st.follow_types_pending !== undefined;
+        return (
+          <SettingRow label="Races At"
+            note={pending ? `From next season: ${(st.follow_types_pending || []).map((k) => FOLLOW_LABELS[k]).join(', ') || 'its usual weekends'}`
+              : kinds.length ? 'Every Cup weekend at these kinds of track' : 'Its usual Cup weekends (pick kinds of track to change)'}>
+            <div className="option-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem' }}>
+              {Object.entries(FOLLOW_LABELS).map(([k, label]) => (
+                <button key={k} type="button" className={`opt-btn${kinds.includes(k) ? ' active' : ''}`} onClick={() => toggle(k)}>{label}</button>
+              ))}
+            </div>
+          </SettingRow>
+        );
+      })()}
       {!isCup && row.custom && !intl && (
         <SettingRow label="Tracks">
           <select className="setting-select" value={row.own_tracks ? 'own' : 'cup'}
@@ -891,7 +945,7 @@ function CreateSeriesForm({ countries, onCreated }) {
   const create = async () => {
     setBusy(true); setError(null);
     try {
-      const res = await api.extraSeries('create', null, { ...form, own_tracks: form.category === 'developmental' && form.own_tracks });
+      const res = await api.extraSeries('create', null, { ...form, own_tracks: form.category !== 'international' && form.own_tracks });
       await refreshSeriesInfo();
       setForm((p) => ({ ...p, name: '' }));
       onCreated(res.detail.key);
@@ -904,7 +958,8 @@ function CreateSeriesForm({ countries, onCreated }) {
       <p className="muted" style={{ marginTop: 0 }}>
         An International Series races its own tracks with drivers from the countries you pick; a
         Development Series races with its own U.S. drivers, either at the Cup track on the weekends you pick or, if you
-        give it its own tracks, on a schedule of its own like an International Series. Both work like
+        give it its own tracks, on a schedule of its own like an International Series. A Tournament is a short
+        invitation-only series (like IROC) whose drivers come from other series, held every year or every few. All work like
         the EV and Junior Series: drivers in their own cars, no stages or Chase. A new series starts off -- add its
         tracks and schedule, then turn it on.
       </p>
@@ -915,8 +970,9 @@ function CreateSeriesForm({ countries, onCreated }) {
           <select value={form.category} style={{ width: '100%' }} onChange={(e) => set({ category: e.target.value })}>
             <option value="international">International Series</option>
             <option value="developmental">Development Series</option>
+            <option value="tournament">Tournament</option>
           </select></label>
-        {form.category === 'developmental' && (
+        {(form.category === 'developmental' || form.category === 'tournament') && (
           <label style={{ fontSize: '0.9rem' }}>Schedule:<br />
             <select value={form.own_tracks ? 'own' : 'cup'} style={{ width: '100%' }} onChange={(e) => set({ own_tracks: e.target.value === 'own' })}>
               <option value="cup">Follow the Cup schedule</option>

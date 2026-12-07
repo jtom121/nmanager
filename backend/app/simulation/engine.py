@@ -65,7 +65,7 @@ POTENTIAL_RACES_2026 = [
     {"name": "Road America", "type": "road_course", "track_length": 4.048, "laps": 60, "race_name": "Road America 240"},
     {"name": "California", "type": "short_track", "track_length": 0.5, "laps": 400, "race_name": "Auto Club 400"},
     {"name": "Milwaukee", "type": "intermediate", "track_length": 1.015, "laps": 400, "race_name": "Milwaukee 400"},
-    {"name": "Mansfield", "type": "short_track", "track_length": 0.44, "laps": 400, "race_name": "Mansfield 400"},
+    {"name": "Mansfield", "type": "dirt_track", "track_length": 0.44, "laps": 400, "race_name": "Mansfield 400"},
     {"name": "Nashville Fairgrounds", "type": "short_track", "track_length": 0.596, "laps": 400, "race_name": "Fairgrounds 400"},
     {"name": "South Boston", "type": "short_track", "track_length": 0.375, "laps": 500, "race_name": "South Boston 500"},
     {"name": "LA Coliseum", "type": "short_track", "track_length": 0.25, "laps": 500, "race_name": "Los Angeles 500"},
@@ -173,7 +173,7 @@ POTENTIAL_RACES_2027 = [
     {"name": "Lime Rock", "type": "road_course", "track_length": 1.5, "laps": 167, "race_name": "Lime Rock 250", "national": {"race_name": "Lime Rock 200", "laps": 134}, "truck": {"race_name": "Lime Rock 150", "laps": 100}},
     {"name": "LV Bullring", "type": "short_track", "track_length": 0.375, "laps": 500, "race_name": "LV Bullring 500", "national": {"race_name": "Las Vegas 325", "laps": 325}, "truck": {"race_name": "LV Bullring 250", "laps": 250}},
     {"name": "Madison", "type": "short_track", "track_length": 0.5, "laps": 400, "race_name": "Madison 400", "national": {"race_name": "Madison 300", "laps": 300}, "truck": {"race_name": "Wisconsin 250", "laps": 250}},
-    {"name": "Mansfield", "type": "short_track", "track_length": 0.44, "laps": 300, "race_name": "Mansfield 300", "national": {"race_name": "Mansfield 250", "laps": 250}, "truck": {"race_name": "Mansfield 200", "laps": 200}},
+    {"name": "Mansfield", "type": "dirt_track", "track_length": 0.44, "laps": 300, "race_name": "Mansfield 300", "national": {"race_name": "Mansfield 250", "laps": 250}, "truck": {"race_name": "Mansfield 200", "laps": 200}},
     {"name": "Mexico City", "type": "road_course", "track_length": 2.518, "laps": 100, "race_name": "Mexico City 250", "national": {"race_name": "Mexico City 200", "laps": 79}, "truck": {"race_name": "Mexico City 150", "laps": 60}},
     {"name": "Mid-Ohio", "type": "road_course", "track_length": 2.4, "laps": 100, "race_name": "Mid-Ohio Grand Prix", "national": {"race_name": "Mid-Ohio 200", "laps": 83}, "truck": {"race_name": "Mid-Ohio 150", "laps": 63}},
     {"name": "Milwaukee", "type": "intermediate", "track_length": 1.015, "laps": 300, "race_name": "Milwaukee 300", "national": {"race_name": "Milwaukee 200", "laps": 200}, "truck": {"race_name": "Milwaukee 200", "laps": 200}},
@@ -306,6 +306,10 @@ series_names = {}
 series_enabled = {"national": True, "truck": True, "arca": True, "ev": False, "junior": False}
 # Changes made mid-season, applied when the next season begins.
 series_enabled_next = {}
+
+
+# Series whose full title carries "NASCAR" (champion lines and the like).
+NASCAR_PREFIXED_SERIES = ("national", "truck", "dirt")
 
 
 def get_series_name(key):
@@ -487,6 +491,12 @@ def is_lower_series_week(series, index):
         return bool(extra_series_week_slots(series, index))
     if series in OWN_CAR_SERIES:
         return own_car_series_track(series, race) is not None
+    kinds = series_follow_types(series)
+    if kinds:
+        # Set in the Commissioner: every Cup weekend at these kinds of track.
+        if series == "arca" and is_street_course(race):
+            return False
+        return race.get("type") in kinds
     if series in race:
         return bool(race[series])
     if series == "arca":
@@ -4798,8 +4808,12 @@ def get_part_time_cup_drivers():
 
 def get_lower_series_track_skill(skill_source, track_type):
     """skill_source is a driver or prospect dict. Falls back to overall
-    skill for a track type it doesn't have a rating for."""
-    return skill_source.get(get_rating_key_for_track_type(track_type), skill_source.get("skill", 70))
+    skill for a track type it doesn't have a rating for. On dirt it's the
+    short track rating with a good share of aggression (NMBeta 0.0.5.3)."""
+    base = skill_source.get(get_rating_key_for_track_type(track_type), skill_source.get("skill", 70))
+    if track_type == DIRT_TRACK_TYPE and isinstance(skill_source.get("aggression"), (int, float)):
+        return round(0.65 * base + 0.35 * skill_source["aggression"], 1)
+    return base
 
 
 # --- Lower-series car numbers -------------------------------------------
@@ -9027,6 +9041,7 @@ def retire_old_unsigned_free_agents():
 def advance_to_next_year():
 		global current_year
 		current_year += 1
+		apply_pending_follow_types()
 		suspension_news.clear()
 		recovery_news.clear()
 		# Archive All-Star result for the completed season
@@ -14332,10 +14347,17 @@ def merge_title_lines(driver_name, accomplishments):
     titles = dict(series_champions_by_driver().get(driver_name) or {})
     titles["arca"] = sorted(set(titles.get("arca") or []) | set(real_life_arca_title_years(driver_name)))
     for key in ALL_LOWER_SERIES_KEYS:
+        if is_olympics(key):
+            continue  # medals instead
         label = get_series_name(key)
-        if key in ("national", "truck"):
+        if key in NASCAR_PREFIXED_SERIES:
             label = f"NASCAR {label}"
         wanted.append((f" {label} Champion", titles.get(key) or []))
+    medal_years = {}
+    for line in olympic_medal_lines(driver_name):
+        years_part, medal_part = line.split(" Olympic ", 1)
+        medal_years[f" Olympic {medal_part}"] = [int(t) for t in re.findall(r"\b(?:19|20)\d\d\b", years_part)]
+    wanted += list(medal_years.items())
     for suffix, years in wanted:
         if not years:
             continue
@@ -14406,8 +14428,10 @@ def build_driver_hof_biography(driver_name, retired_record=None):
     seed_lines = list(seed.get("accomplishments", []))
     series_lines = {}
     for key in ALL_LOWER_SERIES_KEYS:
+        if is_olympics(key):
+            continue  # medals instead (below)
         label = get_series_name(key)
-        if key in ("national", "truck"):
+        if key in NASCAR_PREFIXED_SERIES:
             label = f"NASCAR {label}"
         suffix = f" {label} Champion"
         years = set(titles.get(key) or [])
@@ -14417,6 +14441,7 @@ def build_driver_hof_biography(driver_name, retired_record=None):
         if years:
             series_lines[key] = f"{format_year_list(sorted(years))}{suffix}"
     accoms.extend(series_lines.values())
+    accoms.extend(olympic_medal_lines(driver_name))
     arca_years = titles.get("arca") or []
     national_years = [y for y in titles.get("national") or [] if y >= league_start_year]
     truck_years = [y for y in titles.get("truck") or [] if y >= league_start_year]
@@ -35085,15 +35110,21 @@ def get_driver_bio_info(driver_name):
 
     if prospect_record:
         development_team = normalize_prospect_team_name(prospect_record)
+        true_prospect = is_true_prospect(prospect_record)
+        own_series = prospect_record.get("series_only")
         return {
             "birth_year": birth_year,
             "age": age,
             "team": development_team if development_team.lower() != "none" else "Unsigned",
+            "display_team": None if true_prospect or not own_series else get_series_name(own_series),
             "manufacturer": prospect_record.get("manufacturer", "Unknown"),
             "number": None,
-            "seat_status": "Prospect",
+            # A W/International/Commissioner series driver (any age) or
+            # anyone over 25 isn't a prospect.
+            "seat_status": "Prospect" if true_prospect else (f"{get_series_name(own_series)} Driver" if own_series else "Driver"),
             "contract_years": prospect_record.get("contract_years", "N/A"),
             "is_prospect": True,
+            "shows_as_prospect": true_prospect,
             "gender": get_driver_gender(driver_name),
             "family": family,
         }
@@ -35167,12 +35198,13 @@ def get_driver_accomplishments(driver_name):
     titles["arca"] = sorted(set(titles.get("arca") or []) | set(arca_years))
     for key in ALL_LOWER_SERIES_KEYS:
         years = titles.get(key)
-        if not years:
+        if not years or is_olympics(key):
             continue
         label = get_series_name(key)
-        if key in ("national", "truck"):
+        if key in NASCAR_PREFIXED_SERIES:
             label = f"NASCAR {label}"
         accomplishments.append(f"{format_year_list(years)} {label} Champion")
+    accomplishments.extend(olympic_medal_lines(driver_name))
 
     return accomplishments
 
@@ -36438,7 +36470,7 @@ INTL_GUEST_MIN_SKILL = {"national": 63, "truck": 57, "arca": 0}
 INTL_MOVE_TO_US_CHANCE = 30
 INTL_MOVE_TO_US_MIN_SKILL = 62
 INTL_MOVE_TO_US_MAX_AGE = 27
-EXTRA_SERIES_CATEGORIES = ("developmental", "international")
+EXTRA_SERIES_CATEGORIES = ("developmental", "international", "tournament")
 MAX_CUSTOM_SERIES = 10
 EXTRA_SERIES_SCHEDULE_SWAP_CHANCE = 40
 EXTRA_SERIES_SCHEDULE_REPLACE_CHANCE = 30
@@ -36499,8 +36531,13 @@ _BUILTIN_SPECIAL_SERIES_SPEC = {
                 "race_miles": 150, "short_track_laps": 150, "full_time_range": [16, 20]},
     "senior": {"name": "Senior Series", "rule": "short_every_other", "roster": "senior",
                "race_miles": 100, "short_track_laps": 100, "full_time_range": [10, 15]},
-    "iroc": {"name": "IROC", "rule": "iroc", "roster": "iroc",
+    "iroc": {"name": "IROC", "rule": "iroc", "roster": "iroc", "category": "tournament",
              "race_miles": 100, "short_track_laps": 100, "full_time_range": [16, 16]},
+    # NMBeta 0.0.5.5: four races in a host country every four years, on
+    # four tracks made for it, between each country's two best drivers.
+    "olympics": {"name": "Olympics", "rule": "midseason_block", "roster": "iroc", "category": "tournament",
+                 "field_rule": "olympics", "own_tracks": True, "interval": 4, "interval_anchor": 2028,
+                 "race_miles": 200, "short_track_laps": 200, "full_time_range": [36, 36]},
 }
 # Built-in U.S. standalone series (NMBeta 0.0.4.9): their own tracks and
 # schedules, off until turned on. Tracks: (name, length, type, shared) --
@@ -36511,7 +36548,7 @@ _WESTERN_STATES = ["California", "Nevada", "Arizona", "Oregon", "Washington", "I
                    "New Mexico", "Montana", "Wyoming"]
 _BUILTIN_STANDALONE_SERIES_SPEC = {
     "modified": {
-        "name": "NASCAR Modified Tour", "race_miles": 200, "short_track_laps": 200, "full_time_range": [20, 20],
+        "name": "Modified Tour", "race_miles": 200, "short_track_laps": 200, "full_time_range": [20, 20],
         "local_part_timers": [8, 12],
         "tracks": [("Thompson", 0.625, "short_track"), ("Martinsville", 0.526, "short_track", True),
                    ("Stafford", 0.5, "short_track"), ("Seekonk", 0.333, "short_track"),
@@ -36549,9 +36586,37 @@ _BUILTIN_STANDALONE_SERIES_SPEC = {
                    "LV Bullring"],
         "settings": {"max_field_size": 26, "nationality_mix": {"USA": 100}, "home_states": _WESTERN_STATES},
     },
+    "dirt": {
+        "name": "Dirt Series", "race_miles": 150, "short_track_laps": 150, "laps_everywhere": True,
+        "full_time_range": [16, 16], "local_part_timers": [8, 12], "cup_star_guest_chance": 30,
+        "tracks": [("Las Vegas Dirt", 0.5, "dirt_track"), ("Central", 0.375, "dirt_track"),
+                   ("Shelby County", 0.333, "dirt_track"), ("US-36", 0.375, "dirt_track"),
+                   ("Wheatland", 0.375, "dirt_track"), ("West Burlington", 0.375, "dirt_track"),
+                   ("Texas Dirt", 0.4, "dirt_track"), ("Lakeside", 0.4, "dirt_track"),
+                   ("Davenport", 0.25, "dirt_track"), ("Kokomo", 0.25, "dirt_track"),
+                   ("Grandview", 0.333, "dirt_track"), ("Port Royal", 0.5, "dirt_track"),
+                   ("Butler", 0.375, "dirt_track"), ("I-94", 0.375, "dirt_track"),
+                   ("Granite City", 0.375, "dirt_track"), ("Mansfield", 0.44, "dirt_track", True),
+                   ("West Virginia", 0.375, "dirt_track"), ("Eldora", 0.5, "dirt_track", True),
+                   ("Lernerville", 0.4, "dirt_track"), ("Bridgeport", 0.4, "dirt_track"),
+                   ("Thunderbowl", 0.333, "dirt_track"), ("Calistoga", 0.5, "dirt_track"),
+                   ("Douglas County", 0.3, "dirt_track"), ("Skagit", 0.3, "dirt_track"),
+                   # In its track pool, not on the schedule (yet).
+                   ("Vado", 0.375, "dirt_track"), ("Eagle", 0.333, "dirt_track"),
+                   ("Lake Ozark", 0.333, "dirt_track"), ("Lawrenceburg", 0.375, "dirt_track"),
+                   ("Mississippi Thunder", 0.375, "dirt_track"), ("Fremont", 0.333, "dirt_track"),
+                   ("Selinsgrove", 0.5, "dirt_track"), ("Santa Maria", 0.333, "dirt_track"),
+                   ("Placerville", 0.25, "dirt_track"), ("Silver Dollar", 0.25, "dirt_track")],
+        "rounds": ["Las Vegas Dirt", "Central", "Shelby County", "US-36", "Wheatland", "West Burlington",
+                   "Texas Dirt", "Lakeside", "Davenport", "Kokomo", "Grandview", "Port Royal", "Butler", "I-94",
+                   "Granite City", "Mansfield", "West Virginia", "Eldora", "Lernerville", "Bridgeport",
+                   "Thunderbowl", "Calistoga", "Douglas County", "Skagit"],
+        "settings": {"max_field_size": 22, "nationality_mix": {"USA": 100}},
+    },
 }
 # Their Commissioner settings until the player changes them.
 BUILTIN_SERIES_SETTING_DEFAULTS = {k: dict(v["settings"]) for k, v in _BUILTIN_STANDALONE_SERIES_SPEC.items()}
+BUILTIN_SERIES_SETTING_DEFAULTS["olympics"] = {"max_field_size": 36}
 BUILTIN_EXTRA_SERIES_KEYS = (tuple(_BUILTIN_EXTRA_SERIES_SPEC) + tuple(_BUILTIN_SPECIAL_SERIES_SPEC)
                              + tuple(_BUILTIN_STANDALONE_SERIES_SPEC))
 
@@ -36559,14 +36624,19 @@ BUILTIN_EXTRA_SERIES_KEYS = (tuple(_BUILTIN_EXTRA_SERIES_SPEC) + tuple(_BUILTIN_
 def builtin_extra_series_def(key):
     if key in _BUILTIN_SPECIAL_SERIES_SPEC:
         spec = _BUILTIN_SPECIAL_SERIES_SPEC[key]
-        return {
-            "key": key, "name": spec["name"], "category": "developmental", "country": "USA", "countries": ["USA"],
+        out = {
+            "key": key, "name": spec["name"], "category": spec.get("category", "developmental"),
+            "country": "USA", "countries": ["USA"],
             "builtin": True, "races_per_weekend": 1, "tracks": {}, "rounds": [], "weeks": [],
             "rule": spec["rule"], "rule_races": spec.get("rule_races"), "roster": spec["roster"],
             "race_miles": spec["race_miles"], "short_track_laps": spec["short_track_laps"],
             "full_time_range": list(spec["full_time_range"]),
             "order": 10 + list(_BUILTIN_SPECIAL_SERIES_SPEC).index(key),
         }
+        for field in ("field_rule", "own_tracks", "interval", "interval_anchor"):
+            if field in spec:
+                out[field] = spec[field]
+        return out
     if key in _BUILTIN_STANDALONE_SERIES_SPEC:
         spec = _BUILTIN_STANDALONE_SERIES_SPEC[key]
         tracks = {}
@@ -36582,6 +36652,8 @@ def builtin_extra_series_def(key):
             "miles_everywhere": bool(spec.get("miles_everywhere")),
             "full_time_range": list(spec["full_time_range"]),
             "local_part_timers": list(spec.get("local_part_timers") or EXTRA_SERIES_LOCAL_PART_TIMERS),
+            "laps_everywhere": bool(spec.get("laps_everywhere")),
+            "cup_star_guest_chance": int(spec.get("cup_star_guest_chance") or 0),
             "order": 20 + list(_BUILTIN_STANDALONE_SERIES_SPEC).index(key),
         }
     spec = _BUILTIN_EXTRA_SERIES_SPEC[key]
@@ -36616,11 +36688,14 @@ _extra_active_slot = {}
 # U.S. series, then the International Series (Canada, Mexico, Euro, Brasil)
 # and the player's own International ones.
 SERIES_DISPLAY_RANK = {"cup": 0, "national": 1, "truck": 2, "arca": 3, "ev": 4, "wseries": 5, "senior": 6,
-                       "junior": 7, "iroc": 8, "canada": 20, "mexico": 21, "euro": 22, "brasil": 23}
+                       "junior": 7, "canada": 20, "mexico": 21, "euro": 22, "brasil": 23}
 
 
 def _extra_series_sort_key(key):
     d = extra_series_defs[key]
+    if d.get("category") == "tournament":
+        # Tournaments come last, everywhere (IROC, the Olympics, then yours).
+        return (50 + 0.001 * d.get("order", 99), key)
     intl = d.get("category") == "international"
     rank = SERIES_DISPLAY_RANK.get(key, (30 if intl else 10) + 0.001 * d.get("order", 99))
     return (rank, key)
@@ -36706,6 +36781,20 @@ def ensure_extra_series():
             extra_series_state.pop(key, None)
     # NMBeta 0.0.4.9 ran the Modified Tour at 200 miles; it's 200 laps.
     mod = extra_series_defs.get("modified")
+    iroc = extra_series_defs.get("iroc")
+    if iroc and iroc.get("builtin") and iroc.get("category") != "tournament":
+        iroc["category"] = "tournament"  # NMBeta 0.0.5.5
+    # A tournament has no drivers of its own.
+    for p in list(prospects):
+        if p.get("series_only") and (extra_series_defs.get(p["series_only"]) or {}).get("category") == "tournament":
+            prospects.remove(p)
+    dirt = extra_series_defs.get("dirt")
+    if dirt and dirt.get("builtin") and dirt.get("name") == "NASCAR Dirt Series":
+        dirt["name"] = "Dirt Series"  # renamed in NMBeta 0.0.5.4
+    if mod and mod.get("builtin") and mod.get("name") == "NASCAR Modified Tour":
+        mod["name"] = "Modified Tour"  # renamed in NMBeta 0.0.5.2
+        if (series_settings.get("modified") or {}).get("name") == "NASCAR Modified Tour":
+            series_settings["modified"].pop("name", None)
     if mod and mod.get("builtin") and mod.pop("miles_everywhere", None):
         mod["short_track_laps"] = 200
         refresh_series_keys()
@@ -36778,7 +36867,7 @@ def extra_track_info(key, track_name):
 
 def extra_series_race_laps(key, track_type, length):
     d = extra_series_defs.get(key) or {}
-    if track_type == "short_track" and not d.get("miles_everywhere"):
+    if (track_type == "short_track" or d.get("laps_everywhere")) and not d.get("miles_everywhere"):
         return max(1, int(d.get("short_track_laps") or EXTRA_SERIES_SHORT_TRACK_LAPS))
     miles = float(d.get("race_miles") or EXTRA_SERIES_RACE_MILES)
     return max(1, int(round(miles / max(0.1, float(length or 1.0)))))
@@ -36832,7 +36921,7 @@ def _name_extra_slots(slots, key=None):
         visit = visits.get(slot["track"], 0)
         visits[slot["track"]] = visit + 1
         # (A series run in miles everywhere -- the Modified Tour -- too.)
-        short = slot["type"] == "short_track" and not d.get("miles_everywhere")
+        short = (slot["type"] == "short_track" or d.get("laps_everywhere")) and not d.get("miles_everywhere")
         full = int((d.get("short_track_laps") if short else d.get("race_miles")) or 150)
         intl = extra_series_own_tracks(key)
         distance = max(EXTRA_SERIES_MIN_DISTANCE, full - EXTRA_SERIES_REPEAT_VISIT_CUT * visit) if visit and intl else full
@@ -36854,9 +36943,16 @@ def build_extra_series_plan(key):
     d = extra_series_defs[key]
     weeks_in_season = len(schedule)
     slots = []
+    if d.get("field_rule") == "olympics":
+        prepare_olympic_tracks(key)
     if extra_series_own_tracks(key):
         weekends = extra_series_weekends(key)
-        weeks = extra_series_season_weeks(key, len(weekends))
+        if d.get("rule") == "midseason_block":
+            # Back-to-back weekends in the middle of the season.
+            start = max(0, weeks_in_season // 2 - len(weekends) // 2)
+            weeks = [min(weeks_in_season - 1, start + i) for i in range(len(weekends))]
+        else:
+            weeks = extra_series_season_weeks(key, len(weekends))
         for week, group in align_weekends_with_cup(list(zip(weeks, weekends))):
             for j, track_name in enumerate(group):
                 slots.append(_make_extra_slot(key, extra_track_info(key, track_name), week, j + 1, len(group)))
@@ -36864,6 +36960,10 @@ def build_extra_series_plan(key):
         weeks = d.get("weeks") or []
         if not weeks and d.get("rule"):
             weeks = extra_series_season_weeks(key)
+        kinds = series_follow_types(key)
+        if kinds:
+            # Every Cup weekend at these kinds of track (Commissioner).
+            weeks = [i for i, r in enumerate(schedule) if r.get("type") in kinds]
         for week in sorted({int(w) for w in weeks if 0 <= int(w) < weeks_in_season}):
             race = schedule[week]
             track = {"name": race.get("name", "Unknown"), "type": race.get("type") or "intermediate",
@@ -36999,7 +37099,9 @@ def extra_series_rule_weeks(key, year=None):
 
 
 def extra_series_roster(key):
-    return (extra_series_defs.get(key) or {}).get("roster")
+    d = extra_series_defs.get(key) or {}
+    # A tournament is invitation-only, like IROC.
+    return d.get("roster") or ("iroc" if d.get("category") == "tournament" else None)
 
 
 def extra_series_plan(key, year=None):
@@ -37011,7 +37113,8 @@ def extra_series_plan(key, year=None):
     plans = _extra_state(key)["plans"]
     plan = plans.get(year)
     if plan is None and year == current_year:
-        plan = plans[year] = build_extra_series_plan(key)
+        # A tournament only races in its years.
+        plan = plans[year] = build_extra_series_plan(key) if tournament_runs_in(key, year) else []
     return plan or []
 
 
@@ -37242,7 +37345,7 @@ def _pick_extra_full_timers(key, pool):
 def get_extra_series_regulars(key):
     """{name: source} of this season's full-time drivers."""
     if extra_series_roster(key) == "iroc":
-        return get_iroc_field()
+        return get_iroc_field(key)
     pool = get_extra_series_pool(key)
     chosen = _extra_state(key)["full_time"].get(current_year)
     if chosen is None:
@@ -37387,8 +37490,11 @@ def ensure_extra_series_ready(key):
     st = _extra_state(key)
     roster = extra_series_roster(key)
     if roster == "iroc":
-        ensure_iroc_field()
-    elif roster == "senior" and current_year not in st["full_time"]:
+        # Invitation-only: no drivers of its own (and none in an off year).
+        if tournament_runs_in(key, current_year):
+            ensure_iroc_field(key)
+        return
+    if roster == "senior" and current_year not in st["full_time"]:
         ensure_senior_real_retirees()
         st["full_time"][current_year] = _pick_extra_full_timers(key, get_extra_series_pool(key))
     if current_year not in st["full_time"]:
@@ -37505,12 +37611,13 @@ def build_extra_series_field(key):
         guests = {}
     else:
         guests = {n: s for n, s in extra_series_us_guests(key).items() if n not in regulars and n not in part_timers}
+        guests.update(extra_series_cup_star_guests(key, set(regulars) | set(part_timers)))
     entries = sorted(regulars.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
     entries += sorted(part_timers.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
     entries += list(guests.items())
     field = []
     max_field = int(get_series_setting(key, "max_field_size") or EXTRA_SERIES_MAX_FIELD_SIZE)
-    iroc_numbers = iroc_field_numbers([n for n, _s in entries[:max_field]]) if roster == "iroc" else {}
+    iroc_numbers = iroc_field_numbers([n for n, _s in entries[:max_field]], key) if roster == "iroc" else {}
     for name, source in entries[:max_field]:
         if roster == "iroc":
             # The number and colors they run in their own series.
@@ -37706,6 +37813,11 @@ def create_extra_series(name, category, country=None, races_per_weekend=1, count
         # A Development Series on its own tracks (International ones always are).
         "own_tracks": bool(own_tracks) and category != "international",
     }
+    if category == "tournament":
+        # Invitation-only, 16 cars, every season until changed.
+        extra_series_defs[key]["full_time_range"] = [16, 16]
+        extra_series_defs[key]["interval"] = 1
+        extra_series_defs[key]["interval_anchor"] = current_year
     series_enabled[key] = False
     _extra_state(key)
     refresh_series_keys()
@@ -38096,9 +38208,11 @@ def iroc_outsiders():
     return _extra_state("iroc").setdefault("outsiders", [])
 
 
-def generate_iroc_outsider(rng, discipline=None):
+def generate_iroc_outsider(rng, discipline=None, country=None):
     discipline = discipline or pick_weighted(rng, IROC_DISCIPLINES)
-    if discipline in ("IndyCar", "IMSA") and rng.random() < 0.55:
+    if country:
+        pass  # (the Olympics: a driver from this country)
+    elif discipline in ("IndyCar", "IMSA") and rng.random() < 0.55:
         country = "USA"
     elif discipline == "Supercars":
         country = "Australia" if rng.random() < 0.7 else "New Zealand"
@@ -38138,7 +38252,7 @@ def generate_iroc_outsider(rng, discipline=None):
     return driver
 
 
-def iroc_entry_number(name):
+def iroc_entry_number(name, tkey="iroc"):
     """(number, colors) an IROC driver runs: their Cup car's, else the car
     they race full-time in another series, else an IROC number of their
     own (the invitees from other kinds of racing)."""
@@ -38152,15 +38266,15 @@ def iroc_entry_number(name):
     if has_car_number(number):
         return str(number), colors or get_lower_series_fallback_colors(number, name)
     for key in EXTRA_SERIES_KEYS:
-        if key == "iroc":
+        if extra_series_roster(key) == "iroc":
             continue
         own = (own_car_numbers_dict(key).get(current_year) or {}).get(name)
         if own and has_car_number(own.get("number")):
             return str(own["number"]), own.get("colors") or get_lower_series_fallback_colors(own["number"], name)
-    return get_own_car_number("iroc", name)
+    return get_own_car_number(tkey, name)
 
 
-def iroc_field_numbers(names):
+def iroc_field_numbers(names, tkey="iroc"):
     """{name: (number, colors)} for an IROC field: everyone with a car of
     their own elsewhere runs its number and colors (Cup drivers first if two
     share a number); the rest get IROC numbers nobody else in the field
@@ -38170,8 +38284,8 @@ def iroc_field_numbers(names):
     for name in names:
         team_data, seat = find_team_and_seat(name)
         is_cup = bool(team_data and seat and not is_inactive_seat(seat))
-        number, colors = iroc_entry_number(name)
-        own_iroc = (own_car_numbers_dict("iroc").get(current_year) or {}).get(name)
+        number, colors = iroc_entry_number(name, tkey)
+        own_iroc = (own_car_numbers_dict(tkey).get(current_year) or {}).get(name)
         if own_iroc and str(own_iroc.get("number")) == str(number) and not is_cup \
                 and not has_car_number(get_driver_current_lower_series_number(name)[1]):
             later.append(name)  # no car elsewhere
@@ -38183,7 +38297,7 @@ def iroc_field_numbers(names):
             continue
         out[name] = (str(number), colors)
         taken.add(str(number))
-    numbers = own_car_numbers_dict("iroc").setdefault(current_year, {})
+    numbers = own_car_numbers_dict(tkey).setdefault(current_year, {})
     for name in later:
         entry = numbers.get(name)
         if entry and str(entry.get("number")) not in taken:
@@ -38191,16 +38305,17 @@ def iroc_field_numbers(names):
         else:
             rng = random.Random(f"iroc-number:{current_year}:{name}")
             number = pick_own_car_number(name, taken, rng) or str(rng.randint(100, 199))
-            colors = get_lower_series_fallback_colors(number, f"iroc:{name}")
+            colors = get_lower_series_fallback_colors(number, f"{tkey}:{name}")
             numbers[name] = {"number": number, "colors": colors}
         out[name] = (str(number), colors)
         taken.add(str(number))
     return out
 
 
-def get_iroc_field():
-    """{name: source} of this season's IROC field."""
-    names = (_extra_state("iroc")["full_time"].get(current_year)) or []
+def get_iroc_field(key="iroc"):
+    """{name: source} of this season's field of a tournament (IROC's by
+    default)."""
+    names = (_extra_state(key)["full_time"].get(current_year)) or []
     outsiders = {d.get("name"): d for d in iroc_outsiders()}
     field = {}
     for name in names:
@@ -38210,12 +38325,21 @@ def get_iroc_field():
     return field
 
 
-def ensure_iroc_field():
-    """Pick this season's IROC invitations (once): last season's Cup
-    champion and five more of the Cup top 10, up to four other series'
-    champions, and stars from other kinds of racing to make 16."""
-    st = _extra_state("iroc")
+def ensure_iroc_field(key="iroc"):
+    """Pick this season's invitations for a tournament (once). The Olympics:
+    each country's two best. One with chosen feeder series: from those.
+    Otherwise IROC's mix: last season's Cup champion and five more of the
+    Cup top 10, up to four other series' champions, and stars from other
+    kinds of racing to make 16."""
+    st = _extra_state(key)
     if current_year in st["full_time"]:
+        return
+    d = extra_series_defs.get(key) or {}
+    if d.get("field_rule") == "olympics":
+        st["full_time"][current_year] = pick_olympic_field()
+        return
+    if isinstance(d.get("feeders"), list) and d["feeders"]:
+        st["full_time"][current_year] = pick_tournament_field(key, d["feeders"])
         return
     rng = random.Random(f"iroc-field:{league_start_year}:{current_year}")
     prev = current_year - 1
@@ -38377,6 +38501,9 @@ def series_setting_defaults(key):
         "foreign_share": None,
         # {country: percent} (USA included) -- overrides the two above.
         "nationality_mix": None,
+        # Companion series: the kinds of Cup track it races at (None: its
+        # usual weekends).
+        "follow_types": None,
         # U.S. states its American drivers come from (None: anywhere).
         "home_states": None,
         **BUILTIN_SERIES_SETTING_DEFAULTS.get(key, {}),
@@ -41611,3 +41738,339 @@ def set_track_in_cup_pool(track_name, include):
         race[series] = lower_series_race_info(race, series)
     potential_races.append(race)
     return None
+
+
+def update_series_track_everywhere(old, new=None, track_type=None, length=None):
+    """Editor (NMBeta 0.0.5.1): a track's name/type/length changed -- carry
+    it into every series that races there (their own entries and shared
+    references, their rounds, this season's not-yet-run races) and the
+    pool exclusions. Returns the series keys touched."""
+    global pool_excluded_tracks
+    new = new or old
+    touched = []
+    for key, d in (extra_series_defs or {}).items():
+        tracks = d.get("tracks") or {}
+        if old not in tracks:
+            continue
+        entry = tracks.pop(old)
+        entry["name"] = new
+        if not entry.get("shared"):
+            if track_type:
+                entry["type"] = track_type
+            if length:
+                entry["track_length"] = float(length)
+        tracks[new] = entry
+        d["rounds"] = [new if r == old else r for r in d.get("rounds") or []]
+        plan = (_extra_state(key)["plans"] or {}).get(current_year) or []
+        history = _extra_state(key)["results_history"]
+        for i, slot in enumerate(plan):
+            if slot.get("track") != old or (i < len(history) and history[i]):
+                continue
+            slot["track"] = new
+            if str(slot.get("race_name", "")).startswith(old):
+                slot["race_name"] = new + slot["race_name"][len(old):]
+            if slot.get("base_name") and str(slot["base_name"]).startswith(old):
+                slot["base_name"] = new + slot["base_name"][len(old):]
+            info = extra_track_info(key, new)
+            slot["type"], slot["track_length"] = info["type"], info["track_length"]
+        lower_series_entry_lists.pop(key, None)
+        touched.append(key)
+    if new != old and old in (pool_excluded_tracks or []):
+        pool_excluded_tracks = [new if t == old else t for t in pool_excluded_tracks]
+    return touched
+
+
+FOLLOW_TRACK_TYPES = ("superspeedway", "intermediate", "short_track", "road_course", "dirt_track")
+
+
+def series_follows_cup(series):
+    """A companion series: races Cup weekends at the Cup track (not the EV
+    or Junior Series, whose kind of track is their whole idea)."""
+    if series in LOWER_SERIES_KEYS:
+        return True
+    return series in (extra_series_defs or {}) and not extra_series_own_tracks(series)
+
+
+def series_follow_types(series):
+    if not series_follows_cup(series):
+        return None
+    kinds = (series_settings.get(series) or {}).get("follow_types")  # (default: none; no recursion)
+    return [k for k in kinds if k in FOLLOW_TRACK_TYPES] if isinstance(kinds, list) and kinds else None
+
+
+def apply_pending_follow_types():
+    """A companion series' track kinds set mid-season take effect now (the
+    new season)."""
+    for key, own in list((series_settings or {}).items()):
+        if isinstance(own, dict) and "follow_types_pending" in own:
+            pending = own.pop("follow_types_pending")
+            if pending:
+                own["follow_types"] = pending
+            else:
+                own.pop("follow_types", None)
+            if key in (extra_series_defs or {}):
+                _extra_state(key)["plans"].pop(current_year, None)
+
+
+
+def extra_series_cup_star_guests(key, taken):
+    """Now and then a Cup star drops in for a race of a series that invites
+    them (the Dirt Series): {name: driver}, no points. The better on short
+    tracks, the likelier."""
+    chance = int((extra_series_defs.get(key) or {}).get("cup_star_guest_chance") or 0)
+    if not chance or random.randint(1, 100) > chance:
+        return {}
+    player = set(player_team_driver_names()) if player_team_exists() else set()
+    pool = []
+    for name in sorted(get_cup_seat_holder_names()):
+        d = get_driver_data(name)
+        if not d or name in taken or name in player or not _driver_free_to_race(name):
+            continue
+        pool.append((name, d))
+    if not pool:
+        return {}
+    weights = [max(1, (d.get("short_track", 60) - 60)) ** 2 for _n, d in pool]
+    count = 2 if random.randint(1, 100) <= 25 else 1
+    out = {}
+    for _ in range(min(count, len(pool))):
+        i = random.choices(range(len(pool)), weights=weights)[0]
+        out[pool[i][0]] = pool[i][1]
+        pool.pop(i), weights.pop(i)
+    return out
+
+
+def repair_mansfield_dirt():
+    """NMBeta 0.0.5.3: Mansfield is a dirt track (saves from before)."""
+    for pool in (schedule, potential_races, street_courses):
+        for i, race in enumerate(pool):
+            if race.get("name") == "Mansfield" and race.get("type") == "short_track":
+                if pool is schedule and i < current_race:
+                    continue
+                race["type"] = DIRT_TRACK_TYPE
+    for d in (extra_series_defs or {}).values():
+        t = (d.get("tracks") or {}).get("Mansfield")
+        if t and t.get("type") == "short_track":
+            t["type"] = DIRT_TRACK_TYPE
+
+
+# =====================================================================
+# TOURNAMENTS (NMBeta 0.0.5.5)
+# ---------------------------------------------------------------------
+# A third kind of series beside Development and International: a short
+# season whose field is invited from elsewhere (IROC, the Olympics, or one
+# the player makes). Each can run every N years ("interval", counted from
+# "interval_anchor") and, but for the Olympics, pick which series (and
+# which other kinds of racing) its drivers come from ("feeders").
+# =====================================================================
+
+TOURNAMENT_OUTSIDE_SOURCES = tuple(IROC_DISCIPLINES)  # F1, IndyCar, ... (generated drivers)
+OLYMPIC_TRACK_KINDS = (("short_track", "Short Track", 0.5), ("intermediate", "Intermediate", 1.5),
+                       ("road_course", "Road Course", 2.5), ("superspeedway", "Superspeedway", 2.66))
+OLYMPIC_FIELD_MAX = 36
+
+
+def is_tournament(key):
+    return (extra_series_defs.get(key) or {}).get("category") == "tournament"
+
+
+def tournament_runs_in(key, year):
+    d = extra_series_defs.get(key) or {}
+    if d.get("category") != "tournament":
+        return True
+    n = max(1, int(d.get("interval") or 1))
+    anchor = int(d.get("interval_anchor") or year)
+    return (int(year) - anchor) % n == 0
+
+
+def next_tournament_year(key):
+    """The next season it runs: this one if it hasn't raced yet."""
+    st = _extra_state(key)
+    raced = any(st["results_history"]) if (st["plans"].get(current_year)) else False
+    year = current_year + (1 if raced else 0)
+    for y in range(year, year + 60):
+        if tournament_runs_in(key, y):
+            return y
+    return year
+
+
+def set_tournament_interval(key, years):
+    """Every `years` seasons, starting with the next one it would run."""
+    d = extra_series_defs[key]
+    start = next_tournament_year(key)
+    d["interval"] = max(1, int(years))
+    d["interval_anchor"] = start
+    if start == current_year and not any(_extra_state(key)["results_history"]):
+        _extra_state(key)["plans"].pop(current_year, None)
+    elif start > current_year and not any(_extra_state(key)["results_history"]):
+        # Not this season after all.
+        _extra_state(key)["plans"][current_year] = []
+        fit_extra_series_results_history(key)
+    return start
+
+
+def driver_country(source):
+    """A driver's country: his nationality, else the end of his home."""
+    if not isinstance(source, dict):
+        return None
+    nat = source.get("nationality")
+    if nat:
+        return nat
+    home = str(source.get("home") or "")
+    return home.split(", ")[-1].strip() or None
+
+
+def _tournament_candidates():
+    """{name: source} of everyone who could be invited: the Cup list (free
+    agents too), every series' drivers and prospects, and the generated
+    stars from other kinds of racing."""
+    out = {}
+    for d in drivers:
+        if d.get("name"):
+            out[d["name"]] = d
+    for p in prospects:
+        if p.get("name") and p["name"] not in out:
+            out[p["name"]] = p
+    for o in iroc_outsiders():
+        if o.get("name") and o["name"] not in out:
+            out[o["name"]] = o
+    return {n: s for n, s in out.items()
+            if (s.get("age") or 0) >= 18 and not s.get("is_player") and _driver_free_to_race(n)}
+
+
+def pick_olympic_field():
+    """Each country's two best drivers (by overall skill), up to 36."""
+    by_country = {}
+    for name, source in _tournament_candidates().items():
+        country = driver_country(source)
+        if country:
+            by_country.setdefault(country, []).append((source.get("skill", 0) or 0, name))
+    # Racing nations with fewer than two drivers in the game send stars
+    # from other kinds of racing (generated, then kept for later Games).
+    rng = random.Random(f"olympic-field:{league_start_year}:{current_year}")
+    nations = sorted(EV_FOREIGN_COUNTRY_WEIGHTS, key=lambda c: (-EV_FOREIGN_COUNTRY_WEIGHTS[c], c))
+    for country in nations:
+        if country == "Europe" or sum(len(v) >= 2 for v in by_country.values()) >= OLYMPIC_FIELD_MAX // 2:
+            break
+        while len(by_country.get(country, [])) < 2:
+            o = generate_iroc_outsider(rng, None, country)
+            by_country.setdefault(country, []).append((o.get("skill", 0), o["name"]))
+    entries = []
+    for country, rows in by_country.items():
+        entries += sorted(rows, key=lambda r: (-r[0], r[1]))[:2]
+    entries.sort(key=lambda r: (-r[0], r[1]))
+    return [name for _skill, name in entries[:OLYMPIC_FIELD_MAX]]
+
+
+def olympic_host(year):
+    countries = sorted(c for c in set(FOREIGN_COUNTRIES) | {"USA"} if c != "Europe")
+    return random.Random(f"olympic-host:{league_start_year}:{year}").choice(countries)
+
+
+def olympic_place_name(country):
+    return "United States" if country == "USA" else country
+
+
+def prepare_olympic_tracks(key):
+    """This Games' four tracks, made for it in the host country:
+    "[Host] Short Track", "[Host] Intermediate", "[Host] Road Course",
+    "[Host] Superspeedway" (older Games' tracks stay for the records)."""
+    d = extra_series_defs[key]
+    host = olympic_host(current_year)
+    d.setdefault("hosts", {})[str(current_year)] = host
+    place = olympic_place_name(host)
+    rounds = []
+    for kind, label, length in OLYMPIC_TRACK_KINDS:
+        name = f"{place} {label}"
+        d.setdefault("tracks", {})[name] = {"name": name, "type": kind, "track_length": length}
+        rounds.append(name)
+    random.Random(f"olympic-order:{league_start_year}:{current_year}").shuffle(rounds)
+    d["rounds"] = rounds
+    d["races_per_weekend"] = 1
+
+
+def pick_tournament_field(key, feeders):
+    """A tournament's invitations from its chosen sources: the Cup
+    champion and best of the Cup top 10, each chosen series' champion (then
+    its runners-up), and stars from the chosen other kinds of racing."""
+    rng = random.Random(f"tournament-field:{key}:{league_start_year}:{current_year}")
+    size = extra_series_full_time_target(key)
+    prev = current_year - 1
+    candidates = _tournament_candidates()
+    field = []
+
+    def add(name):
+        if name and name in candidates and name not in field and len(field) < size:
+            field.append(name)
+
+    series = [f for f in feeders if f == "cup" or f in ALL_LOWER_SERIES_KEYS]
+    outside = [f for f in feeders if f in TOURNAMENT_OUTSIDE_SOURCES]
+    cup_rows = [e.get("driver") for e in sorted(standings_history.get(prev) or [], key=lambda e: e.get("position") or 999)]
+    if not cup_rows:
+        cup_rows = sorted(get_full_time_cup_seat_holder_names(), key=lambda n: -((candidates.get(n) or {}).get("skill") or 0))
+    ranked = {}
+    for f in series:
+        if f == "cup":
+            ranked[f] = cup_rows[:20]
+        else:
+            rows = sorted((lower_series_standings_dict(f).get(prev) or {}).items(),
+                          key=lambda kv: -((kv[1] or {}).get("points", 0) if isinstance(kv[1], dict) else 0))
+            ranked[f] = [n for n, _r in rows][:10]
+    share = max(1, size // max(1, len(series) + (1 if outside else 0))) if series else 0
+    # Each series' best, in turn.
+    for depth in range(20):
+        for f in series:
+            if depth < len(ranked[f]) and sum(1 for n in field if n in ranked[f]) < share:
+                add(ranked[f][depth])
+    if outside:
+        pool = [o for o in iroc_outsiders() if o.get("discipline") in outside and o.get("name")]
+        while len(pool) < (size - len(field)) + 3:
+            pool.append(generate_iroc_outsider(rng, rng.choice(outside)))
+        for o in sorted(pool, key=lambda o: (-(o.get("skill") or 0), o["name"])):
+            add(o["name"])
+            candidates.setdefault(o["name"], o)
+    # Still room: the next best of the chosen series.
+    for depth in range(20):
+        for f in series:
+            if depth < len(ranked[f]):
+                add(ranked[f][depth])
+    return field
+
+
+def olympic_medals():
+    """{year: [(name, country) x 3]} -- gold, silver, bronze: each Games'
+    top three in points."""
+    out = {}
+    for key, d in (extra_series_defs or {}).items():
+        if d.get("field_rule") != "olympics":
+            continue
+        for year, table in sorted((lower_series_standings_dict(key) or {}).items()):
+            rows = [(n, r) for n, r in (table or {}).items() if isinstance(r, dict) and r.get("starts")]
+            if not rows or (int(year) == current_year and any(not x for x in _extra_state(key)["results_history"])):
+                continue  # this year's Games still running
+            rows.sort(key=lambda kv: (-(kv[1].get("points") or 0), -(kv[1].get("wins") or 0), kv[0]))
+            sources = _tournament_candidates()
+            out[int(year)] = [(n, driver_country(sources.get(n) or get_driver_data(n) or get_lower_series_source(n) or {}))
+                              for n, _r in rows[:3]]
+    return out
+
+
+def olympic_medal_lines(driver_name):
+    """Accomplishment lines: "2028, 2032 Olympic Gold Medal" etc."""
+    by_medal = {"Gold": [], "Silver": [], "Bronze": []}
+    for year, podium in olympic_medals().items():
+        for medal, (name, _c) in zip(("Gold", "Silver", "Bronze"), podium):
+            if name == driver_name:
+                by_medal[medal].append(year)
+    return [f"{format_year_list(sorted(years))} Olympic {medal} Medal" for medal, years in by_medal.items() if years]
+
+
+def is_olympics(key):
+    return (extra_series_defs.get(key) or {}).get("field_rule") == "olympics"
+
+
+
+def is_true_prospect(p):
+    """A NASCAR prospect: in the prospect pool, 25 or younger, and not a
+    driver of the W/International/standalone/Commissioner series (those
+    live in the same pool at any age)."""
+    return isinstance(p, dict) and not p.get("series_only") and (p.get("age") or 0) <= 25
