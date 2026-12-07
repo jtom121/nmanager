@@ -50,7 +50,7 @@ function TrackDetail({ track, seriesKey, onBack, openDriver }) {
         <button className="cta secondary" onClick={onBack}>ALL TRACKS</button>
       </div>
       <div className="stat-strip">
-        <div><span className="label">TYPE</span><span className="value" style={{ textTransform: 'capitalize' }}>{typeLabel(data.type) || '—'}</span></div>
+        <div><span className="label">TYPE</span><span className="value" style={{ textTransform: 'capitalize' }}>{typeLabel(seriesKey === 'ev' && data.type !== 'street_race' ? 'road_course' : data.type) || '—'}</span></div>
         <div><span className="label">MOST WINS</span><span className="value"><Leaders leaders={leaders} openDriver={openDriver} /></span></div>
         <div><span className="label">WINS</span><span className="value">{wins || '—'}</span></div>
       </div>

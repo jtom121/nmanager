@@ -2690,6 +2690,41 @@ def import_series(req: ExtraSeriesRequest):
     return result
 
 
+@app.get("/api/team/minigame")
+def team_minigame():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return {"minigame": engine.minigame_view()}
+
+
+@app.post("/api/team/minigame")
+def team_minigame_play(req: ExtraSeriesRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        view, error = engine.play_minigame((req.data or {}).get("action") or "play", req.data or {})
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+    return {"minigame": view}
+
+
+@app.post("/api/editor/track-pool")
+def editor_set_track_pool(req: ExtraSeriesRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        data = req.data or {}
+        result, error = api.api_editor_set_track_pool(data.get("track"), data.get("include"))
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+    return result
+
+
 @app.get("/api/driver-countries")
 def driver_countries():
     require_active_game()

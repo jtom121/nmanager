@@ -270,33 +270,86 @@ function NumberListEditor({ values, labels, defaults, resizable, max = 500, onSa
   );
 }
 
-function NationalitiesEditor({ row, countries, defaultShare, onSave, onCancel, busy }) {
+function mixSummary(mix) {
+  if (!mix || !Object.keys(mix).length) return null;
+  return Object.entries(mix).sort((a, b) => b[1] - a[1]).map(([c, v]) => `${c} ${Math.round(v * 10) / 10}%`).join(', ');
+}
+
+function NationalitiesEditor({ row, countries, usStates, defaultShare, onSave, onCancel, busy }) {
   const st = row.settings;
-  const [picked, setPicked] = useState(st.nationalities || []);
-  const [share, setShare] = useState(st.foreign_share ?? '');
+  const start = () => {
+    if (st.nationality_mix && Object.keys(st.nationality_mix).length) return Object.entries(st.nationality_mix);
+    if (row.category === 'international' && (st.countries || []).length) {
+      return st.countries.map((c) => [c, Math.round((100 / st.countries.length) * 10) / 10]);
+    }
+    const share = st.foreign_share ?? defaultShare;
+    const picked = st.nationalities || [];
+    const rows = [['USA', Math.round((100 - share) * 10) / 10]];
+    picked.forEach((c) => rows.push([c, Math.round((share / picked.length) * 10) / 10]));
+    if (!picked.length && share > 0) rows.push(['Other countries (game mix)', share]);
+    return rows.filter(([c]) => c !== 'Other countries (game mix)');
+  };
+  const [rows, setRows] = useState(start);
+  const [adding, setAdding] = useState('');
+  const [states, setStates] = useState(st.home_states || []);
+  const [showStates, setShowStates] = useState((st.home_states || []).length > 0);
+  const total = rows.reduce((t, [, v]) => t + (parseFloat(v) || 0), 0);
+  const used = rows.map(([c]) => c);
+  const options = ['USA', ...countries].filter((c) => !used.includes(c));
+  const setPct = (i, v) => setRows((r) => r.map((x, k) => (k === i ? [x[0], v] : x)));
   return (
     <div>
       <p className="muted" style={{ marginTop: 0 }}>
-        Where the {row.name}'s newly generated drivers come from: the share of them from outside the U.S., and
-        which countries. Leave the countries empty for the game's usual mix, and the share blank for the usual
-        {` ${defaultShare}%`}.
+        Where the {row.name}'s newly generated drivers come from, as a share of each country. The shares are
+        scaled to 100% when you save.
       </p>
-      <label style={{ fontSize: '0.95rem' }}>Foreign drivers (%):{' '}
-        <input type="number" min={0} max={100} step="0.5" value={share} placeholder={String(defaultShare)} style={{ width: '6rem' }}
-          onChange={(e) => setShare(e.target.value)} /></label>
-      <div className="country-grid">
-        {countries.filter((c) => c !== 'Europe').map((c) => (
-          <label key={c}>
-            <input type="checkbox" checked={picked.includes(c)}
-              onChange={(e) => setPicked((p) => (e.target.checked ? [...p, c] : p.filter((x) => x !== c)))} />
-            {c}
-          </label>
-        ))}
+      <table style={{ maxWidth: '24rem' }}>
+        <thead><tr><th>Country</th><th>%</th><th /></tr></thead>
+        <tbody>
+          {rows.map(([c, v], i) => (
+            <tr key={c}>
+              <td>{c}</td>
+              <td><input type="number" min={0} max={100} step="0.5" value={v} style={{ width: '5.5rem' }}
+                onChange={(e) => setPct(i, e.target.value)} /></td>
+              <td><button type="button" className="opt-btn" onClick={() => setRows((r) => r.filter((_, k) => k !== i))}>Remove</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className={Math.abs(total - 100) < 0.05 ? 'muted' : ''} style={{ margin: '0.25rem 0' }}>Total: {Math.round(total * 10) / 10}%</p>
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        <select value={adding} onChange={(e) => setAdding(e.target.value)}>
+          <option value="">Add a country...</option>
+          {options.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <button type="button" className="opt-btn active" disabled={!adding}
+          onClick={() => { setRows((r) => [...r, [adding, 0]]); setAdding(''); }}>Add</button>
       </div>
+      {used.includes('USA') && (
+        <div style={{ marginTop: '0.75rem' }}>
+          <label><input type="checkbox" checked={showStates} onChange={(e) => { setShowStates(e.target.checked); if (!e.target.checked) setStates([]); }} />
+            {' '}Only from certain U.S. states</label>
+          {showStates && (
+            <div className="country-grid">
+              {(usStates || []).map((sname) => (
+                <label key={sname}>
+                  <input type="checkbox" checked={states.includes(sname)}
+                    onChange={(e) => setStates((p) => (e.target.checked ? [...p, sname] : p.filter((x) => x !== sname)))} />
+                  {sname}
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <div className="cta-row" style={{ marginTop: '0.75rem' }}>
-        <button className="cta" disabled={busy}
-          onClick={() => onSave({ nationalities: picked.length ? picked : null, foreign_share: share === '' ? null : parseFloat(share) })}>SAVE</button>
-        <button className="cta secondary" disabled={busy} onClick={() => onSave({ nationalities: null, foreign_share: null })}>USE GAME DEFAULT</button>
+        <button className="cta" disabled={busy || total <= 0}
+          onClick={() => onSave({
+            nationality_mix: Object.fromEntries(rows.map(([c, v]) => [c, parseFloat(v) || 0])),
+            home_states: showStates && states.length ? states : null,
+          })}>SAVE</button>
+        <button className="cta secondary" disabled={busy}
+          onClick={() => onSave({ nationality_mix: null, home_states: null, nationalities: null, foreign_share: null })}>USE DEFAULT</button>
         <button className="cta secondary" onClick={onCancel}>CANCEL</button>
       </div>
     </div>
@@ -543,13 +596,12 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
       <SettingRow label="Driver Genders">
         <OptionGroup options={GENDER_OPTIONS} value={st.genders} onChange={(v) => set({ genders: v })} />
       </SettingRow>
-      {!intl && (
-        <SettingRow label="Common Nationalities"
-          note={(st.nationalities || []).length || st.foreign_share != null
+      <SettingRow label="Nationality Mix"
+        note={mixSummary(st.nationality_mix) ? `${mixSummary(st.nationality_mix)}${(st.home_states || []).length ? ` (U.S.: ${st.home_states.length} states)` : ''}`
+          : (!intl && ((st.nationalities || []).length || st.foreign_share != null))
             ? `${st.foreign_share ?? data.default_foreign_share}% foreign${(st.nationalities || []).length ? `: ${st.nationalities.join(', ')}` : ''}` : null}>
-          <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'nationalities', row })}>Edit</button>
-        </SettingRow>
-      )}
+        <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'nationalities', row })}>Edit</button>
+      </SettingRow>
     </>
   );
 
@@ -708,8 +760,8 @@ function SeriesTab() {
     }
     if (popup.kind === 'nationalities') {
       return (
-        <Modal title={`${row.name} — Common Nationalities`} onClose={closePopup}>
-          <NationalitiesEditor row={row} countries={current.countries} defaultShare={current.default_foreign_share}
+        <Modal title={`${row.name} — Nationality Mix`} onClose={closePopup}>
+          <NationalitiesEditor row={row} countries={current.countries} usStates={current.us_states} defaultShare={current.default_foreign_share}
             busy={busy} onSave={savePopup} onCancel={closePopup} />
           <ErrorBox error={popupError} />
         </Modal>

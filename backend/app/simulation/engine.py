@@ -263,6 +263,9 @@ def copy_race(race):
 
 schedule = [copy_race(race) for race in SCHEDULE_2027]
 potential_races = [copy_race(race) for race in POTENTIAL_RACES_2027]
+# Tracks the player keeps out of the Cup (and companion series') reserve
+# pool: schedule changes never add them (NMBeta 0.0.4.9).
+pool_excluded_tracks = []
 street_courses = [copy_race(race) for race in STREET_COURSES_2027]
 
 LOWER_SERIES_KEYS = ("national", "truck", "arca")
@@ -1047,7 +1050,8 @@ def is_legal_schedule_after_change(test_schedule, previous_track_counts=None):
 def choose_next_street_course():
     street_index = get_street_course_index()
     current_name = schedule[street_index].get("race_name") if street_index is not None else ""
-    choices = [copy_race(course) for course in street_courses if course.get("race_name") != current_name]
+    choices = [copy_race(course) for course in street_courses if course.get("race_name") != current_name
+               and course.get("name") not in (pool_excluded_tracks or [])]
     if not choices:
         choices = [copy_race(course) for course in street_courses]
     return random.choice(choices) if choices else None
@@ -1068,6 +1072,8 @@ def get_schedule_replacement_candidates(slot_index, previous_track_counts):
 
     for candidate in potential_races:
         if candidate.get("race_name") == old_race.get("race_name"):
+            continue
+        if candidate.get("name") in (pool_excluded_tracks or []):
             continue
         # Avoid adding a second date to a track unless that track already had two dates before.
         if candidate.get("name") in tracks_after_removal and previous_track_counts.get(candidate.get("name"), 0) < 2:
@@ -1150,6 +1156,7 @@ def apply_modern_schedule_bias(sched, swap_count=3):
     candidates = [
         r for r in potential_races
         if r["type"] in ("road_course", "short_track") and r["name"] not in used_names
+        and r["name"] not in (pool_excluded_tracks or [])
     ]
     random.shuffle(candidates)
     replaced = 0
@@ -21515,7 +21522,7 @@ def generate_prospects(target_series=None): #FUNCTION TO GENERATE NEW PROSPECTS 
         "gender": gender,
     }
     # Own generator, so adding homes didn't shift the game's random sequence.
-    prospect["home"] = pick_generated_home(random.Random(f"home:{prospect['name']}"))
+    prospect["home"] = series_generated_home(gen_series, random.Random(f"home:{prospect['name']}"))
     # A few prospects come from outside the U.S. (more once the
     # International Series run): their name and home from that country.
     nat_rng = random.Random(f"nationality:{league_start_year}:{current_year}:{current_race}:{len(prospects)}:{prospect['name']}")
@@ -24877,6 +24884,9 @@ def create_race_incidents(race_results, track_type, session=None):
         mechanical_chance *= player_reliability_factor(result)
         tire_chance = profile["tire"] * distance
         spin_chance = (profile["spin"] + max(0, aggression - 90) // 2) * distance
+        wreck_factor = player_wreck_factor(result)
+        wreck_chance *= wreck_factor
+        spin_chance *= wreck_factor
 
         roll = random.uniform(0, 100)
         if roll <= mechanical_chance:
@@ -25011,7 +25021,7 @@ def enforce_overtime_caution_timing(session):
 
 #OVAL RACES CAN BE RAIN SHORTENED
 #ROAD COURSE RACES CAN BE RAIN AFFECTED -- RC RATING MATTERS MORE
-def determine_race_weather(track_type, is_finale=False):
+def determine_race_weather(track_type, is_finale=False, rain_chance=None):
     # The season finale (winner-take-all Championship race) should never be
     # cut short by weather -- real NASCAR goes to real lengths to avoid
     # that exact scenario, and a title decided by a rain-shortened race
@@ -25020,7 +25030,7 @@ def determine_race_weather(track_type, is_finale=False):
         return {"type": "clear", "note": "", "variance_bonus": 0, "road_course_multiplier": 1.35 if track_type == "road_course" else 1.0}
 
     if track_type == "road_course":
-        if random.randint(1, 100) <= 22:
+        if random.randint(1, 100) <= (22 if rain_chance is None else rain_chance):
             return {
                 "type": "rain_affected",
                 "note": "The result of the race was affected by rain.",
@@ -25029,7 +25039,17 @@ def determine_race_weather(track_type, is_finale=False):
             }
         return {"type": "clear", "note": "", "variance_bonus": 0, "road_course_multiplier": 1.35}
 
-    rain_chance = 11 if track_type == "superspeedway" else 7
+    # Short tracks race on in light rain (wet-weather tires, NMBeta 0.0.4.8);
+    # heavier rain still shortens the race.
+    if track_type == "short_track":
+        if random.randint(1, 100) <= (7 if rain_chance is None else rain_chance):
+            return {
+                "type": "rain_affected",
+                "note": "Light rain fell during the race; teams ran wet-weather tires.",
+                "variance_bonus": 10,
+                "road_course_multiplier": 1.0,
+            }
+    rain_chance = 11 if track_type == "superspeedway" else (4 if track_type == "short_track" else 7)
     if random.randint(1, 100) <= rain_chance:
         return {
             "type": "rain_shortened",
@@ -28713,8 +28733,9 @@ def run_race(session):
     track_type = track["type"]
     is_finale = current_race == len(schedule) - 1
     session["is_finale"] = is_finale
-    weather = determine_race_weather(track_type, is_finale=is_finale)
+    weather = determine_race_weather(track_type, is_finale=is_finale, rain_chance=race_rain_forecast())
     session["weather_type"] = weather.get("type", "clear")
+    minigame_resolve_weather(session["weather_type"])
     session["weather_note"] = weather.get("note", "")
     race_results = []
 
@@ -28782,6 +28803,7 @@ def run_race(session):
         race_performance -= get_rookie_performance_penalty(result["driver"], track_type)
         # The player's cars: crew chief, chemistry, morale, pit crew.
         race_performance += player_staff_race_bonus(result["team"], result["number"], result["driver"])
+        race_performance += minigame_rival_bonus(result["driver"])
         race_results.append({
             "number": result["number"],
             "driver": result["driver"],
@@ -36480,7 +36502,58 @@ _BUILTIN_SPECIAL_SERIES_SPEC = {
     "iroc": {"name": "IROC", "rule": "iroc", "roster": "iroc",
              "race_miles": 100, "short_track_laps": 100, "full_time_range": [16, 16]},
 }
-BUILTIN_EXTRA_SERIES_KEYS = tuple(_BUILTIN_EXTRA_SERIES_SPEC) + tuple(_BUILTIN_SPECIAL_SERIES_SPEC)
+# Built-in U.S. standalone series (NMBeta 0.0.4.9): their own tracks and
+# schedules, off until turned on. Tracks: (name, length, type, shared) --
+# shared = a track the rest of the league already has.
+_SOUTHEAST_STATES = ["North Carolina", "South Carolina", "Virginia", "Georgia", "Tennessee", "Florida",
+                     "Alabama", "Kentucky", "West Virginia", "Mississippi"]
+_WESTERN_STATES = ["California", "Nevada", "Arizona", "Oregon", "Washington", "Idaho", "Utah", "Colorado",
+                   "New Mexico", "Montana", "Wyoming"]
+_BUILTIN_STANDALONE_SERIES_SPEC = {
+    "modified": {
+        "name": "NASCAR Modified Tour", "race_miles": 200, "short_track_laps": 200, "full_time_range": [20, 20],
+        "local_part_timers": [8, 12],
+        "tracks": [("Thompson", 0.625, "short_track"), ("Martinsville", 0.526, "short_track", True),
+                   ("Stafford", 0.5, "short_track"), ("Seekonk", 0.333, "short_track"),
+                   ("Riverhead", 0.25, "short_track", True), ("Thunder Road", 0.25, "short_track"),
+                   ("Claremont", 0.333, "short_track"), ("Monadnock", 0.25, "short_track"),
+                   ("Lancaster", 0.625, "short_track"), ("New Hampshire", 1.058, "short_track", True)],
+        "rounds": ["Thompson", "Martinsville", "Stafford", "Seekonk", "Riverhead", "Thunder Road", "Claremont",
+                   "Seekonk", "Monadnock", "Lancaster", "Thompson", "Stafford", "Riverhead", "New Hampshire",
+                   "Thompson"],
+        "settings": {"max_field_size": 26, "nationality_mix": {"USA": 75, "Canada": 25}},
+    },
+    "cars": {
+        "name": "CARS Tour", "race_miles": 150, "short_track_laps": 150, "full_time_range": [10, 10],
+        "local_part_timers": [18, 24],
+        "tracks": [("Bradenton", 0.375, "short_track", True), ("Southern National", 0.4, "short_track"),
+                   ("Wake County", 0.25, "short_track"), ("Nashville Fairgrounds", 0.596, "short_track", True),
+                   ("Caraway", 0.455, "short_track"), ("Ace", 0.4, "short_track"),
+                   ("North Wilkesboro", 0.625, "short_track", True), ("Langley", 0.4, "short_track"),
+                   ("Lonesome Pine", 0.375, "short_track"), ("Hickory", 0.363, "short_track"),
+                   ("Anderson", 0.375, "short_track"), ("Tri-County", 0.4, "short_track"),
+                   ("Newport", 0.4, "short_track"), ("South Boston", 0.4, "short_track", True)],
+        "rounds": ["Bradenton", "Southern National", "Wake County", "Nashville Fairgrounds", "Caraway", "Ace",
+                   "North Wilkesboro", "Langley", "Lonesome Pine", "Hickory", "Anderson", "Tri-County",
+                   "Newport", "South Boston"],
+        "settings": {"max_field_size": 26, "nationality_mix": {"USA": 100}, "home_states": _SOUTHEAST_STATES},
+    },
+    "carswest": {
+        "name": "CARS Tour West", "race_miles": 150, "short_track_laps": 150, "full_time_range": [10, 10],
+        "local_part_timers": [18, 24],
+        "tracks": [("Kern", 0.5, "short_track"), ("LV Bullring", 0.375, "short_track", True),
+                   ("Stateline", 0.34, "short_track"), ("Colorado", 0.375, "short_track", True),
+                   ("Mission Valley", 0.375, "short_track"), ("Evergreen", 0.625, "short_track", True),
+                   ("Wenatchee", 0.25, "short_track")],
+        "rounds": ["Kern", "LV Bullring", "Stateline", "Colorado", "Mission Valley", "Evergreen", "Wenatchee",
+                   "LV Bullring"],
+        "settings": {"max_field_size": 26, "nationality_mix": {"USA": 100}, "home_states": _WESTERN_STATES},
+    },
+}
+# Their Commissioner settings until the player changes them.
+BUILTIN_SERIES_SETTING_DEFAULTS = {k: dict(v["settings"]) for k, v in _BUILTIN_STANDALONE_SERIES_SPEC.items()}
+BUILTIN_EXTRA_SERIES_KEYS = (tuple(_BUILTIN_EXTRA_SERIES_SPEC) + tuple(_BUILTIN_SPECIAL_SERIES_SPEC)
+                             + tuple(_BUILTIN_STANDALONE_SERIES_SPEC))
 
 
 def builtin_extra_series_def(key):
@@ -36493,6 +36566,23 @@ def builtin_extra_series_def(key):
             "race_miles": spec["race_miles"], "short_track_laps": spec["short_track_laps"],
             "full_time_range": list(spec["full_time_range"]),
             "order": 10 + list(_BUILTIN_SPECIAL_SERIES_SPEC).index(key),
+        }
+    if key in _BUILTIN_STANDALONE_SERIES_SPEC:
+        spec = _BUILTIN_STANDALONE_SERIES_SPEC[key]
+        tracks = {}
+        for entry in spec["tracks"]:
+            tracks[entry[0]] = {"name": entry[0], "type": entry[2], "track_length": entry[1]}
+            if len(entry) > 3 and entry[3]:
+                tracks[entry[0]]["shared"] = True
+        return {
+            "key": key, "name": spec["name"], "category": "developmental", "country": "USA", "countries": ["USA"],
+            "builtin": True, "own_tracks": True, "races_per_weekend": 1, "tracks": tracks,
+            "rounds": list(spec["rounds"]), "weeks": [], "race_miles": spec["race_miles"],
+            "short_track_laps": spec.get("short_track_laps", spec["race_miles"]),
+            "miles_everywhere": bool(spec.get("miles_everywhere")),
+            "full_time_range": list(spec["full_time_range"]),
+            "local_part_timers": list(spec.get("local_part_timers") or EXTRA_SERIES_LOCAL_PART_TIMERS),
+            "order": 20 + list(_BUILTIN_STANDALONE_SERIES_SPEC).index(key),
         }
     spec = _BUILTIN_EXTRA_SERIES_SPEC[key]
     tracks = {}
@@ -36614,6 +36704,16 @@ def ensure_extra_series():
     for key in list(extra_series_state):
         if key not in extra_series_defs:
             extra_series_state.pop(key, None)
+    # NMBeta 0.0.4.9 ran the Modified Tour at 200 miles; it's 200 laps.
+    mod = extra_series_defs.get("modified")
+    if mod and mod.get("builtin") and mod.pop("miles_everywhere", None):
+        mod["short_track_laps"] = 200
+        refresh_series_keys()
+        try:
+            if _extra_state("modified")["plans"].get(current_year):
+                replan_extra_series("modified", force=True)
+        except Exception:
+            pass
     repair_doubleheader_rounds()
     refresh_series_keys()
     for key in EXTRA_SERIES_KEYS:
@@ -36678,7 +36778,7 @@ def extra_track_info(key, track_name):
 
 def extra_series_race_laps(key, track_type, length):
     d = extra_series_defs.get(key) or {}
-    if track_type == "short_track":
+    if track_type == "short_track" and not d.get("miles_everywhere"):
         return max(1, int(d.get("short_track_laps") or EXTRA_SERIES_SHORT_TRACK_LAPS))
     miles = float(d.get("race_miles") or EXTRA_SERIES_RACE_MILES)
     return max(1, int(round(miles / max(0.1, float(length or 1.0)))))
@@ -36731,7 +36831,8 @@ def _name_extra_slots(slots, key=None):
     for slot in slots:
         visit = visits.get(slot["track"], 0)
         visits[slot["track"]] = visit + 1
-        short = slot["type"] == "short_track"
+        # (A series run in miles everywhere -- the Modified Tour -- too.)
+        short = slot["type"] == "short_track" and not d.get("miles_everywhere")
         full = int((d.get("short_track_laps") if short else d.get("race_miles")) or 150)
         intl = extra_series_own_tracks(key)
         distance = max(EXTRA_SERIES_MIN_DISTANCE, full - EXTRA_SERIES_REPEAT_VISIT_CUT * visit) if visit and intl else full
@@ -37180,6 +37281,9 @@ def generate_extra_series_driver(key, rng):
             own.get("nationalities") or own.get("foreign_share") is not None):
         # The Commissioner's nationalities for this (U.S.) series.
         country = series_foreign_country(key, rng, 3, FOREIGN_PROSPECT_COUNTRY_WEIGHTS) or "USA"
+    mixed = series_mix_country(key, rng)
+    if mixed is not None:
+        country = mixed  # the series' nationality mix (any series)
     genders = get_series_setting(key, "genders")
     roll = rng.random()
     if roll < 0.55:
@@ -37220,7 +37324,7 @@ def generate_extra_series_driver(key, rng):
                 name = candidate
                 break
         driver["name"] = name or make_unique_driver_name(f"{rng.choice(firsts)} {rng.choice(PROSPECT_LAST_NAMES)}")
-        driver["home"] = pick_generated_home(rng)
+        driver["home"] = series_generated_home(key, rng)
     else:
         apply_nationality(driver, country, rng, known=get_all_known_driver_names())
     prospects.append(driver)
@@ -37290,7 +37394,8 @@ def ensure_extra_series_ready(key):
     if current_year not in st["full_time"]:
         rng = random.Random(f"extra-series:{key}:{league_start_year}:{current_year}")
         target = extra_series_full_time_target(key)
-        wanted = target + rng.randint(*EXTRA_SERIES_LOCAL_PART_TIMERS)
+        local = (extra_series_defs.get(key) or {}).get("local_part_timers") or EXTRA_SERIES_LOCAL_PART_TIMERS
+        wanted = target + rng.randint(*local)
         pool = get_extra_series_pool(key)
         adults = sum(1 for s in pool.values() if s.get("age", 99) >= EXTRA_SERIES_MIN_AGE)
         for _ in range(max(0, wanted - len(pool), target - adults)):
@@ -38270,7 +38375,37 @@ def series_setting_defaults(key):
         "genders": "female" if (extra_series_defs.get(key) or {}).get("roster") == "women" else "all",
         "nationalities": None,
         "foreign_share": None,
+        # {country: percent} (USA included) -- overrides the two above.
+        "nationality_mix": None,
+        # U.S. states its American drivers come from (None: anywhere).
+        "home_states": None,
+        **BUILTIN_SERIES_SETTING_DEFAULTS.get(key, {}),
     }
+
+
+def series_mix_country(key, rng):
+    """A generated driver's country from the series' nationality mix
+    ("USA" for an American), or None when it has no mix."""
+    mix = get_series_setting(key, "nationality_mix")
+    if not isinstance(mix, dict):
+        return None
+    weights = {c: float(v) for c, v in mix.items() if v and float(v) > 0}
+    if not weights:
+        return None
+    country = pick_weighted(rng, weights)
+    if country == "Europe":
+        return pick_weighted(rng, EUROPEAN_COUNTRY_WEIGHTS)
+    return country
+
+
+def series_generated_home(key, rng):
+    """An American driver generated for this series: a home state from the
+    series' list, else anywhere (weighted like real NASCAR)."""
+    states = get_series_setting(key, "home_states") if key else None
+    if isinstance(states, list) and states:
+        pool = {s: GENERATED_HOME_STATE_WEIGHTS.get(s, 0.5) or 0.5 for s in states}
+        return f"{pick_weighted(rng, pool)}, USA"
+    return pick_generated_home(rng)
 
 
 def get_series_setting(key, name):
@@ -38464,6 +38599,9 @@ def series_foreign_country(key, rng, default_percent, default_weights):
     """A driver generated for this series: the country they're from, or
     None (American). The player's nationalities (countries + share) for
     the series, else the game's."""
+    mixed = series_mix_country(key, rng)
+    if mixed is not None:
+        return None if mixed == "USA" else mixed
     share = get_series_setting(key, "foreign_share")
     share = default_percent if share is None else float(share)
     if rng.random() * 100 >= share:
@@ -39213,7 +39351,10 @@ def player_staff_qualifying_bonus(team_name, number, driver):
     if seat is None:
         return 0
     cc = player_crew_chief(seat)
-    return (cc.get("setup", 50) - NEUTRAL_STAFF_RATING) * 0.15
+    bonus = (cc.get("setup", 50) - NEUTRAL_STAFF_RATING) * 0.15 + minigame_effect("qual")
+    if ((_minigame_record() or {}).get("effects") or {}).get("rear"):
+        bonus -= 1000  # failed inspection: to the rear
+    return bonus
 
 
 def player_staff_race_bonus(team_name, number, driver):
@@ -39224,13 +39365,14 @@ def player_staff_race_bonus(team_name, number, driver):
     if seat is None:
         return 0
     cc = player_crew_chief(seat)
-    pit = (team.get("pit_crews") or {}).get(_car_key(seat), {}).get("rating", NEW_PIT_CREW_RATING)
+    pit = (team.get("pit_crews") or {}).get(_car_key(seat), {}).get("rating", NEW_PIT_CREW_RATING) + minigame_effect("pit")
     morale = (team.get("morale") or {}).get(driver, NEUTRAL_MORALE)
     bonus = (cc.get("setup", 50) - NEUTRAL_STAFF_RATING) * 0.06
     bonus += (cc.get("strategy", 50) - NEUTRAL_STAFF_RATING) * 0.05
     bonus += (crew_chief_chemistry(cc, driver) - 50) * 0.02
     bonus += (morale - NEUTRAL_MORALE) * 0.04
     bonus += (pit - NEUTRAL_STAFF_RATING) * 0.03
+    bonus += minigame_effect("race")  # this weekend's challenge
     return bonus
 
 
@@ -39243,7 +39385,7 @@ def apply_player_pit_crew_effects(session, race_results):
         seat = _player_seat_from_entry(result.get("team"), result.get("number"))
         if seat is None or str(result.get("status", "")).startswith("DNF"):
             continue
-        pit = (team.get("pit_crews") or {}).get(_car_key(seat), {}).get("rating", NEW_PIT_CREW_RATING)
+        pit = (team.get("pit_crews") or {}).get(_car_key(seat), {}).get("rating", NEW_PIT_CREW_RATING) + minigame_effect("pit")
         kept = []
         for setback in result.get("setbacks") or []:
             if setback.get("type") in ("slow_stop", "crew_penalty") and random.random() < max(0, (pit - NEUTRAL_STAFF_RATING) / 50):
@@ -39253,6 +39395,14 @@ def apply_player_pit_crew_effects(session, race_results):
                 continue
             kept.append(setback)
         result["setbacks"] = kept
+        speeding = minigame_effect("speeding")
+        if speeding and random.random() < speeding:
+            hit = random.randint(10, 20)
+            result["performance"] -= hit
+            lap = max(1, min(race_laps, int(random.uniform(0.1, 0.9) * race_laps)))
+            setback = {"type": "speeding", "lap": lap, "text": "was caught speeding on pit road"}
+            result.setdefault("setbacks", []).append(setback)
+            session.setdefault("race_setbacks", []).append({"driver": result["driver"], "number": result.get("number"), **setback})
         if random.random() < max(0, (NEUTRAL_STAFF_RATING - pit) / 120):
             hit = random.randint(5, 14)
             result["performance"] -= hit
@@ -40161,7 +40311,7 @@ def player_reliability_factor(result):
     if not player_team_exists() or result.get("team") != team.get("team_name"):
         return 1.0
     rel = (car_dev() or {}).get("reliability", RELIABILITY_NEUTRAL)
-    return max(0.35, min(2.0, 1 + (RELIABILITY_NEUTRAL - rel) / 50))
+    return max(0.35, min(2.0, 1 + (RELIABILITY_NEUTRAL - rel) / 50)) * minigame_effect("reliability")
 
 
 def _area_cost_factor(area):
@@ -40724,3 +40874,740 @@ def align_extra_series_plans_on_load():
                 replan_extra_series(key, force=True)
         except Exception:
             pass
+
+
+# =====================================================================
+# WEEKEND CHALLENGES (NMBeta 0.0.4.7)
+# ---------------------------------------------------------------------
+# One optional minigame a race weekend for a player with a team. Its result
+# nudges this weekend's race (and qualifying) for every player car -- a
+# small effect, about what a good or poor crew chief does. Skipping it
+# changes nothing.
+#   team["minigame"] = {"year", "race", "game", "done", "result": text,
+#                       "effects": {"race": pts, "qual": pts, "pit": rating,
+#                                   "reliability": factor}, "state": {...}}
+# Race points are on player_staff_race_bonus()'s scale (a car-rating point
+# is worth about 0.55); qualifying points on run_qualifying()'s.
+# =====================================================================
+
+MINIGAMES = {
+    "pit_stop": ("Pit Stop Practice", "Run the stop: tap jack, four tires and the drop in order, as fast as you can. "
+                 "A quick, clean stop sharpens the crew for Sunday; a fumbled one rattles them."),
+    "setup": ("Setup Call", "Set the downforce and tire pressure for this track from the engineers' notes. "
+              "Nail it and the car's quicker; miss badly and it's off."),
+    "engine": ("Engine Gamble", "Turn the engine up on the dyno. Each push adds speed for the race but makes "
+               "a failure more likely. Blow it on the dyno and the gains are gone. Stop whenever you like."),
+    "fuel": ("Fuel Window", "From practice mileage, call how many laps a tank lasts. Spot on gains time late in the race; "
+             "too greedy risks running dry, too safe costs an extra stop."),
+    "pep_talk": ("Driver Meeting", "Pick how to talk to your driver before the race. Read his mood right and he drives "
+                 "better; read it wrong and it gets in his head."),
+    "qual_lap": ("Hit Your Marks", "A practice qualifying lap: tap when the needle is in the green, once for each of the "
+                 "three corners. Clean corners help qualifying."),
+    "restart": ("Restart Drill", "Wait for the green light and tap as fast as you can -- but not before it. "
+                "Sharp restarts gain spots in the race."),
+}
+MINIGAME_MAX_RACE = 2.0     # biggest race nudge either way (performance points)
+MINIGAME_MAX_QUAL = 3.0     # biggest qualifying nudge
+MINIGAME_PIT_SWING = 15     # pit crew rating this weekend, +/-
+
+
+def _minigame_rng(*parts):
+    return random.Random(":".join(str(p) for p in (league_start_year, current_year, current_race, "minigame") + parts))
+
+
+def _minigame_record():
+    rec = team.get("minigame") if player_team_exists() else None
+    if isinstance(rec, dict) and rec.get("year") == current_year and rec.get("race") == current_race:
+        return rec
+    return None
+
+
+def minigame_effect(kind):
+    """This weekend's nudge of one kind for player cars (0 / 1.0 if none)."""
+    rec = _minigame_record()
+    effects = (rec or {}).get("effects") or {}
+    if kind == "reliability":
+        return float(effects.get("reliability", 1.0))
+    return float(effects.get(kind, 0))
+
+
+def _minigame_setup_targets():
+    """The setup call's hidden answers (1-10 each) and the notes shown."""
+    track = (schedule[current_race] if current_race < len(schedule) else {}) or {}
+    kind = track.get("type") or "intermediate"
+    base_df = {"superspeedway": 2, "intermediate": 5, "short_track": 7, "road_course": 9, "dirt_track": 6}.get(kind, 5)
+    rng = _minigame_rng("setup")
+    temp = rng.choice(["hot", "mild", "cool"])
+    grip = rng.choice(["slick", "normal", "grippy"])
+    df = max(1, min(10, base_df + {"slick": 1, "normal": 0, "grippy": -1}[grip] + rng.choice([-1, 0, 0, 1])))
+    pressure = max(1, min(10, {"hot": 4, "mild": 6, "cool": 8}[temp] + rng.choice([-1, 0, 0, 1])))
+    notes = [
+        f"Track: {track.get('name', 'this week')} ({kind.replace('_', ' ')}).",
+        f"It'll be {temp} -- " + {"hot": "the tires build heat fast.", "mild": "nothing unusual for the tires.",
+                                   "cool": "the tires will struggle to come in."}[temp],
+        "The surface is " + {"slick": "slick and worn: the car will slide.", "normal": "about normal.",
+                             "grippy": "fresh and grippy."}[grip],
+        {"superspeedway": "Drafting track: drag matters most.", "intermediate": "A balance of speed and grip.",
+         "short_track": "Tight corners: mechanical grip is king.", "road_course": "Lots of braking and turning.",
+         "dirt_track": "Dirt: the car has to turn on the slide."}.get(kind, ""),
+    ]
+    return df, pressure, [n for n in notes if n]
+
+
+def _minigame_fuel_numbers():
+    rng = _minigame_rng("fuel")
+    tank = 18
+    laps = rng.randint(22, 60)
+    used = round(tank * rng.uniform(0.55, 0.8), 1)
+    run = max(5, int(round(laps * used / tank)))   # practice run length
+    per_lap = used / run
+    return tank, used, run, int(tank / per_lap)
+
+
+def _minigame_driver():
+    seat = next((s for s in player_active_seats() if s.get("driver")), None)
+    return seat.get("driver") if seat else None
+
+
+def _minigame_driver_mood(driver):
+    """'fired_up' (on a high), 'tense' (after a bad run) or 'flat' -- what
+    the right talk depends on: details, calm, or firing him up."""
+    finishes = []
+    for race in reversed(race_history or []):
+        row = next((r for r in (race or {}).get("results", []) if r.get("driver") == driver), None)
+        if row and isinstance(row.get("position"), int):
+            finishes.append(row["position"])
+        if len(finishes) >= 3:
+            break
+    morale = (team.get("morale") or {}).get(driver, NEUTRAL_MORALE)
+    if finishes and (finishes[0] <= 10 or morale >= 75):
+        return "fired_up"
+    if (finishes and finishes[0] >= 25) or morale <= 40:
+        return "tense"
+    return "flat"
+
+
+def _minigame_view_base():
+    """The weekend's challenge for the Race Weekend page, or None."""
+    if not player_team_exists() or not player_team_driver_names() or current_race >= len(schedule):
+        return None
+    rec = _minigame_record()
+    game = (rec or {}).get("game") or _minigame_rng("pick").choice(minigames_for_week())
+    title, about = MINIGAMES[game]
+    view = {"game": game, "title": title, "about": about,
+            "done": bool(rec and rec.get("done")), "result": (rec or {}).get("result"),
+            "effects": (rec or {}).get("effects") or {}, "state": (rec or {}).get("state") or {}}
+    if game == "setup":
+        view["notes"] = _minigame_setup_targets()[2]
+    elif game == "fuel":
+        tank, used, run, _ = _minigame_fuel_numbers()
+        view["notes"] = [f"The tank holds {tank} gallons.", f"In practice the car used {used} gallons over a {run}-lap run."]
+    elif game == "pep_talk":
+        driver = _minigame_driver()
+        view["driver"] = driver
+        view["notes"] = [f"{driver} " + {"fired_up": "has been running well and is buzzing.",
+                                          "tense": "has had a rough few weeks and is quiet.",
+                                          "flat": "seems fine -- a bit flat, maybe."}[_minigame_driver_mood(driver)]]
+        view["choices"] = [{"key": "details", "label": "Go over the details"},
+                           {"key": "calm", "label": "Keep it calm and easy"},
+                           {"key": "fire", "label": "Fire him up"}]
+    return view
+
+
+def _minigame_finish(rec, effects, text):
+    clean = {}
+    if effects.get("race"):
+        clean["race"] = round(max(-MINIGAME_MAX_RACE, min(MINIGAME_MAX_RACE, effects["race"])), 2)
+    if effects.get("qual"):
+        clean["qual"] = round(max(-MINIGAME_MAX_QUAL, min(MINIGAME_MAX_QUAL, effects["qual"])), 2)
+    if effects.get("pit"):
+        clean["pit"] = int(max(-MINIGAME_PIT_SWING, min(MINIGAME_PIT_SWING, effects["pit"])))
+    if effects.get("reliability") and effects["reliability"] != 1.0:
+        clean["reliability"] = round(effects["reliability"], 2)
+    if effects.get("crash") and effects["crash"] != 1.0:
+        clean["crash"] = round(max(0.6, min(1.6, effects["crash"])), 2)
+    if effects.get("speeding"):
+        clean["speeding"] = round(max(0.0, min(0.8, effects["speeding"])), 2)
+    if effects.get("rear"):
+        clean["rear"] = True
+    if effects.get("rival"):
+        clean["rival"] = effects["rival"]
+    if effects.get("rain_setup"):
+        clean["rain_setup"] = effects["rain_setup"]
+    rec.update({"done": True, "effects": clean, "result": text})
+
+
+def _play_minigame_base(action, data=None):
+    """Plays this weekend's challenge. Returns (view, error)."""
+    data = data or {}
+    view = minigame_view()
+    if not view:
+        return None, "There's no challenge this weekend (you need a team with a driver)."
+    if view["done"]:
+        return None, "This weekend's challenge is already done."
+    rec = _minigame_record() or {"year": current_year, "race": current_race, "game": view["game"], "state": {}}
+    team["minigame"] = rec
+    game = rec["game"]
+    if action == "skip":
+        rec.update({"done": True, "effects": {}, "result": "Skipped -- no effect this weekend."})
+        return minigame_view(), None
+    if game == "pit_stop":
+        try:
+            secs = float(data.get("seconds"))
+        except (TypeError, ValueError):
+            return None, "No time came through."
+        mistakes = int(data.get("mistakes") or 0)
+        secs += 0.5 * mistakes
+        if secs <= 3.0:
+            pit, verdict = 15, "Lightning stop"
+        elif secs <= 4.0:
+            pit, verdict = 8, "Sharp stop"
+        elif secs <= 5.5:
+            pit, verdict = 0, "An ordinary stop"
+        elif secs <= 7.5:
+            pit, verdict = -6, "A sloppy stop"
+        else:
+            pit, verdict = -12, "A fumbled stop"
+        note = f" ({mistakes} wrong tap{'s' if mistakes != 1 else ''})" if mistakes else ""
+        _minigame_finish(rec, {"pit": pit}, f"{verdict}: {secs:.2f} s{note}. Pit crew {pit:+d} this weekend.")
+    elif game == "setup":
+        df_t, pr_t, _ = _minigame_setup_targets()
+        try:
+            df, pr = int(data.get("downforce")), int(data.get("pressure"))
+        except (TypeError, ValueError):
+            return None, "Pick both settings."
+        miss = abs(df - df_t) + abs(pr - pr_t)
+        race = {0: 2.0, 1: 1.3, 2: 0.6, 3: 0.0, 4: -0.6}.get(miss, -1.2)
+        verdict = {0: "Perfect setup", 1: "Very close", 2: "Close"}.get(miss, "Off" if miss <= 4 else "Way off")
+        _minigame_finish(rec, {"race": race, "qual": race * 0.8},
+                         f"{verdict} (the engineers wanted downforce {df_t}, pressure {pr_t}). "
+                         + ("The car's quicker this weekend." if race > 0 else "No gain this weekend." if race == 0
+                            else "The car's a bit off this weekend."))
+    elif game == "engine":
+        st = rec.setdefault("state", {})
+        pushes = int(st.get("pushes") or 0)
+        if action == "push":
+            if pushes >= 5:
+                action = "stop"
+            else:
+                blow_chance = [0.08, 0.12, 0.18, 0.25, 0.33][pushes]
+                if _minigame_rng("engine", pushes).random() < blow_chance:
+                    _minigame_finish(rec, {"race": -0.8, "reliability": 1.15},
+                                     f"Boom -- it let go on the dyno on push {pushes + 1}. The backup engine is down on power.")
+                    return minigame_view(), None
+                st["pushes"] = pushes + 1
+                st["log"] = (st.get("log") or []) + [f"Push {pushes + 1}: holding together."]
+                if st["pushes"] < 5:
+                    return minigame_view(), None
+                action = "stop"
+        if action == "stop":
+            pushes = int(st.get("pushes") or 0)
+            if not pushes:
+                rec.update({"done": True, "effects": {}, "result": "Left the engine as it was -- no change."})
+                return minigame_view(), None
+            _minigame_finish(rec, {"race": 0.45 * pushes, "reliability": 1 + 0.25 * pushes},
+                             f"Turned up {pushes} time{'s' if pushes > 1 else ''}: more speed, but a bigger chance of an engine failure.")
+        elif action != "push":
+            return None, "Push or stop."
+    elif game == "fuel":
+        _, _, _, actual = _minigame_fuel_numbers()
+        try:
+            guess = int(data.get("laps"))
+        except (TypeError, ValueError):
+            return None, "Enter a number of laps."
+        diff = guess - actual
+        if diff in (0, -1):
+            race, text = 1.6, "Spot on: you can stretch it late and skip a splash."
+        elif diff in (-2, -3):
+            race, text = -0.4, "Too safe: an extra stop for fuel you didn't need."
+        elif diff < -3:
+            race, text = -0.9, "Way too safe: you'll pit early every run."
+        elif diff == 1:
+            if _minigame_rng("fuel-dry").random() < 0.5:
+                race, text = 2.0, "Greedy, and it worked: the car makes it with fumes to spare."
+            else:
+                race, text = -1.6, "Greedy: the car will sputter on the last lap of a run."
+        else:
+            race, text = -2.0, "Way too greedy: the car will run dry."
+        _minigame_finish(rec, {"race": race}, f"You said {guess} laps; the real window is {actual}. {text}")
+    elif game == "pep_talk":
+        driver = _minigame_driver()
+        mood = _minigame_driver_mood(driver)
+        pick = data.get("choice")
+        right = {"fired_up": "details", "tense": "calm", "flat": "fire"}[mood]
+        if pick not in ("details", "calm", "fire"):
+            return None, "Pick a way to talk to him."
+        wrong_way = {"fired_up": "calm", "tense": "fire", "flat": "details"}[mood]
+        if pick == right:
+            race, morale_change, text = 1.4, 3, f"That's what {driver} needed to hear."
+        elif pick == wrong_way:
+            race, morale_change, text = -1.0, -3, f"That got in {driver}'s head."
+        else:
+            race, morale_change, text = 0.3, 0, f"{driver} nods along. It's fine."
+        morale = team.setdefault("morale", {})
+        morale[driver] = round(max(0, min(100, morale.get(driver, NEUTRAL_MORALE) + morale_change)), 1)
+        _minigame_finish(rec, {"race": race}, text)
+    elif game == "qual_lap":
+        hits = max(0, min(3, int(data.get("hits") or 0)))
+        qual = {3: 3.0, 2: 1.5, 1: 0.0, 0: -2.0}[hits]
+        _minigame_finish(rec, {"qual": qual}, f"{hits} of 3 corners clean. "
+                         + ("Ready for qualifying." if qual > 0 else "Nothing gained." if qual == 0 else "Not much confidence for qualifying."))
+    elif game == "restart":
+        if data.get("false_start"):
+            _minigame_finish(rec, {"race": -1.2}, "Jumped it! Restarts will be a struggle this race.")
+        else:
+            try:
+                ms = int(data.get("ms"))
+            except (TypeError, ValueError):
+                return None, "No time came through."
+            race = 1.6 if ms < 250 else 0.9 if ms < 330 else 0.3 if ms < 420 else 0 if ms < 550 else -0.5
+            _minigame_finish(rec, {"race": race}, f"{ms} ms. " + ("Sharp on restarts this race." if race > 0
+                             else "Nothing special." if race == 0 else "A bit slow on the restarts."))
+    return minigame_view(), None
+
+
+
+# --- More weekend challenges (NMBeta 0.0.4.8) -------------------------------
+
+MINIGAMES.update({
+    "tire_call": ("Tire Call", "Read the long-run data and the late-race outlook, then pick the plan for the final stop."),
+    "rain": ("Rain Gamble", "Rain's in the forecast. Set the car up for the wet or stay with the dry setup -- "
+             "a right call pays off big, a wrong one costs speed."),
+    "draft": ("Draft Partner", "Pick who you'll work with in the draft. A good partner pushes you forward; "
+              "a bad one can leave you hung out -- or in a wreck."),
+    "pit_speed": ("Pit Road Speed", "Tap to hold the speedometer just under the pit road limit. Too slow loses time; "
+                  "over the limit risks a speeding penalty in the race."),
+    "spotter": ("Spotter Calls", "Watch your spotter's calls, then repeat them back in order. "
+                "A sharp driver-spotter pair keeps out of trouble."),
+    "inspection": ("Inspection Gamble", "Decide how close to the rule limits to build the car. More speed if it passes -- "
+                   "fail and it starts at the rear."),
+    "wind_tunnel": ("Wind Tunnel", "Pick three aero tweaks for this track. Each right one adds qualifying speed."),
+    "brake_bias": ("Brake Bias", "Set the brake bias from your driver's feedback. Close means quicker laps; "
+                   "far off means spins."),
+    "practice": ("Practice Laps", "Run up to five practice laps, adjusting the balance between runs. Your best run sets "
+                 "the car; more than three laps wears the tires for the start."),
+    "sponsor": ("Sponsor Appearance", "Choose how your driver spends the day before the race: sponsor money against his mood."),
+    "rival": ("Rival Mind Games", "Say something in the press about a rival. It might rattle him, fire him up, or start a feud."),
+    "cc_huddle": ("Crew Chief Huddle", "Your crew chief has a race strategy. Agree, meet him halfway, or overrule him."),
+})
+RAIN_GAMBLE_TYPES = ("road_course", "short_track")
+
+
+def _minigame_track():
+    return (schedule[current_race] if current_race < len(schedule) else {}) or {}
+
+
+def minigames_for_week():
+    """The challenges that fit this week's track."""
+    kind = _minigame_track().get("type") or "intermediate"
+    games = []
+    for key in MINIGAMES:
+        if key == "rain" and kind not in RAIN_GAMBLE_TYPES:
+            continue
+        if key == "draft" and kind != "superspeedway":
+            continue
+        if key == "brake_bias" and kind != "road_course":
+            continue
+        if key == "cc_huddle" and all(player_crew_chief(s).get("interim") for s in player_active_seats()):
+            continue
+        games.append(key)
+    return sorted(games)
+
+
+def race_rain_forecast():
+    """This week's chance (%) of rain the race carries on through: a road
+    course in the wet, or light rain at a short track. Seeded, so the
+    forecast the player sees is the one the race uses."""
+    kind = _minigame_track().get("type")
+    rng = random.Random(f"rain-forecast:{league_start_year}:{current_year}:{current_race}")
+    if kind == "road_course":
+        return rng.choice([5, 10, 15, 20, 25, 30, 40, 55])
+    if kind == "short_track":
+        return rng.choice([2, 3, 5, 6, 8, 10, 14, 20])
+    return None
+
+
+def _minigame_rivals():
+    """Three drivers near the player's lead driver in the points."""
+    me = player_team_driver_names()
+    full_time = set(get_full_time_cup_seat_holder_names())
+    if any((standings or {}).values()):
+        ranked = sorted((standings or {}), key=lambda n: -(standings or {}).get(n, 0))
+    else:  # before the first race: last season's order
+        ranked = [e.get("driver") for e in sorted(standings_history.get(current_year - 1) or [],
+                                                  key=lambda e: e.get("position") or 999)]
+    ranked = [d for d in ranked if d in full_time or d in me] or sorted(full_time)
+    others = [d for d in ranked if d not in me]
+    primary = me[0] if me else None
+    if primary in ranked:
+        pos = ranked.index(primary)
+        near = [d for d in ranked[max(0, pos - 4):pos + 5] if d not in me]
+    else:
+        near = others[:8]
+    pool = near if len(near) >= 3 else others[:10]
+    return _minigame_rng("rivals").sample(pool, min(3, len(pool))) if pool else []
+
+
+def _minigame_tire_call():
+    rng = _minigame_rng("tires")
+    falloff = rng.choice(["high", "medium", "low"])
+    caution = rng.choice(["likely", "unlikely"])
+    best = "four" if falloff == "high" else "stay" if (falloff == "low" and caution == "likely") else "two"
+    return falloff, caution, best
+
+
+def _minigame_draft_partners():
+    rng = _minigame_rng("draft")
+    me = set(player_team_driver_names())
+    field = sorted(n for n in get_full_time_cup_seat_holder_names() if n not in me)
+    names = rng.sample(field, min(3, len(field))) if len(field) >= 3 else field
+    kinds = ["steady", "aggressive", "unreliable"]
+    rng.shuffle(kinds)
+    hints = {"steady": "smooth and patient in the pack", "aggressive": "pushes hard and makes big moves",
+             "unreliable": "known to leave partners hanging when it counts"}
+    return [{"key": str(i), "name": n, "kind": k, "hint": hints[k]} for i, (n, k) in enumerate(zip(names, kinds))]
+
+
+def _minigame_spotter_calls():
+    rng = _minigame_rng("spotter")
+    return [rng.choice(["CLEAR HIGH", "CAR LOW", "THREE WIDE", "STILL THERE", "CLEAR"]) for _ in range(5)]
+
+
+WIND_TUNNEL_TWEAKS = {
+    "trim_spoiler": "Trim the spoiler", "add_spoiler": "Add spoiler angle", "tape_grille": "Tape the grille",
+    "open_grille": "Open the grille", "lower_splitter": "Lower the splitter", "raise_splitter": "Raise the splitter",
+}
+WIND_TUNNEL_RIGHT = {
+    "superspeedway": {"trim_spoiler", "tape_grille", "raise_splitter"},
+    "intermediate": {"add_spoiler", "tape_grille", "lower_splitter"},
+    "short_track": {"add_spoiler", "open_grille", "lower_splitter"},
+    "road_course": {"add_spoiler", "open_grille", "lower_splitter"},
+    "dirt_track": {"add_spoiler", "open_grille", "raise_splitter"},
+}
+WIND_TUNNEL_NOTES = {
+    "superspeedway": ["Top speed is everything here.", "Long runs at full throttle, but the engine stays cool in the draft."],
+    "intermediate": ["Fast corners: downforce and low drag both count.", "Clean air on the nose matters; the engine runs cool."],
+    "short_track": ["Slow corners and heavy braking: grip is king.", "Lots of traffic: the engine needs cooling air."],
+    "road_course": ["Heavy braking and slow corners: grip is king.", "Hot brakes and engine: open things up."],
+    "dirt_track": ["The car has to turn on the slide.", "Dust and mud clog the nose: it needs air and ride height."],
+}
+
+
+def _minigame_brake_target():
+    rng = _minigame_rng("brakes")
+    target = rng.choice([2, 3, 4, 6, 7, 8])
+    gap = abs(target - 5)
+    if target > 5:
+        note = "The rear locks up into the corners: loose on entry" + (", badly." if gap >= 3 else ".")
+    else:
+        note = "The front locks up and it won't turn in: pushing on entry" + (", badly." if gap >= 3 else ".")
+    return target, note
+
+
+def _minigame_practice_target():
+    return _minigame_rng("practice").randint(2, 9)
+
+
+def minigame_view():
+    view = _minigame_view_base()
+    if not view:
+        return view
+    game = view["game"]
+    if game == "tire_call":
+        falloff, caution, _ = _minigame_tire_call()
+        view["notes"] = [f"Tire falloff on long runs: {falloff}.", f"A late caution looks {caution}."]
+        view["choices"] = [{"key": "two", "label": "Two tires late"}, {"key": "four", "label": "Four tires"},
+                           {"key": "stay", "label": "Stay out"}]
+    elif game == "rain":
+        view["notes"] = [f"Forecast: {race_rain_forecast()}% chance of rain during the race."]
+        view["choices"] = [{"key": "wet", "label": "Wet setup"}, {"key": "dry", "label": "Dry setup"}]
+    elif game == "draft":
+        partners = _minigame_draft_partners()
+        view["notes"] = [f"{p['name']}: {p['hint']}." for p in partners]
+        view["choices"] = [{"key": p["key"], "label": f"Work with {p['name']}"} for p in partners]
+    elif game == "spotter":
+        view["calls"] = _minigame_spotter_calls()
+        view["call_options"] = ["CLEAR HIGH", "CAR LOW", "THREE WIDE", "STILL THERE", "CLEAR"]
+    elif game == "inspection":
+        view["choices"] = [{"key": "safe", "label": "Play it safe"}, {"key": "edgy", "label": "Right on the edge"},
+                           {"key": "illegal", "label": "A little over the line"}]
+        view["notes"] = ["Safe: passes for sure, no gain.", "On the edge: some speed, some risk.",
+                         "Over the line: real speed, real risk."]
+    elif game == "wind_tunnel":
+        kind = _minigame_track().get("type") or "intermediate"
+        view["notes"] = WIND_TUNNEL_NOTES.get(kind, WIND_TUNNEL_NOTES["intermediate"])
+        view["tweaks"] = [{"key": k, "label": v} for k, v in WIND_TUNNEL_TWEAKS.items()]
+    elif game == "brake_bias":
+        view["notes"] = [_minigame_brake_target()[1]]
+    elif game == "practice":
+        view["notes"] = ["Set the balance and run a lap. The driver will tell you how it feels."]
+    elif game == "sponsor":
+        driver = _minigame_driver()
+        view["driver"] = driver
+        view["choices"] = [{"key": "media", "label": "Sponsor media day"}, {"key": "fans", "label": "Fan meet-and-greet"},
+                           {"key": "rest", "label": "A quiet day off"}]
+        view["notes"] = [f"Media day: the most sponsor money, but {driver} finds it draining.",
+                         "Meet-and-greet: some money, and he enjoys it.", "Quiet day: no money, he comes in fresh."]
+    elif game == "rival":
+        rivals = _minigame_rivals()
+        view["notes"] = ["Pick the rival to call out in the press."]
+        view["choices"] = [{"key": n, "label": n} for n in rivals]
+    elif game == "cc_huddle":
+        seat = next((s for s in player_active_seats() if not player_crew_chief(s).get("interim")), None)
+        cc = player_crew_chief(seat) if seat else {}
+        strat = cc.get("strategy", 50)
+        plan = _minigame_rng("cc-plan").choice(["an aggressive two-stop", "short-pitting every run",
+                                               "staying out for track position", "a long final run on fuel"])
+        view["notes"] = [f"{cc.get('name', 'Your crew chief')} wants to run {plan}.",
+                         "His calls have been sharp lately." if strat >= 70 else
+                         "His calls have been hit and miss." if strat >= 50 else "His calls have cost you lately."]
+        view["choices"] = [{"key": "agree", "label": "Go with it"}, {"key": "half", "label": "Meet him halfway"},
+                           {"key": "overrule", "label": "Overrule him"}]
+    return view
+
+
+def play_minigame(action, data=None):
+    data = data or {}
+    view = minigame_view()
+    if view and not view["done"] and action != "skip" and view["game"] in (
+            "tire_call", "rain", "draft", "pit_speed", "spotter", "inspection", "wind_tunnel",
+            "brake_bias", "practice", "sponsor", "rival", "cc_huddle"):
+        rec = _minigame_record() or {"year": current_year, "race": current_race, "game": view["game"], "state": {}}
+        team["minigame"] = rec
+        error = _play_more_minigames(rec, view, action, data)
+        if error:
+            return None, error
+        return minigame_view(), None
+    return _play_minigame_base(action, data)
+
+
+def _play_more_minigames(rec, view, action, data):
+    game = rec["game"]
+    pick = data.get("choice")
+    choice_keys = [c["key"] for c in view.get("choices") or []]
+    if view.get("choices") and pick not in choice_keys:
+        return "Pick one of the options."
+    if game == "tire_call":
+        _, _, best = _minigame_tire_call()
+        near = {"four": "two", "two": "four", "stay": "two"}[best]
+        race = 1.4 if pick == best else 0.3 if pick == near else -1.0
+        _minigame_finish(rec, {"race": race}, "The data backs that call." if race > 1 else
+                         "A reasonable call." if race > 0 else "The data says that's the wrong plan.")
+    elif game == "rain":
+        _minigame_finish(rec, {"rain_setup": pick},
+                         f"Locked in the {pick} setup. It pays off if the race goes {'wet' if pick == 'wet' else 'dry'}.")
+    elif game == "draft":
+        partner = next(p for p in _minigame_draft_partners() if p["key"] == pick)
+        effects = {"steady": {"race": 1.0, "crash": 0.9}, "aggressive": {"race": 1.6, "crash": 1.45},
+                   "unreliable": {"race": -0.8}}[partner["kind"]]
+        text = {"steady": f"{partner['name']} will be a solid drafting partner.",
+                "aggressive": f"{partner['name']} will push you forward -- hang on.",
+                "unreliable": f"{partner['name']} isn't likely to stick with you when it counts."}[partner["kind"]]
+        _minigame_finish(rec, effects, text)
+    elif game == "pit_speed":
+        try:
+            mph = float(data.get("mph"))
+        except (TypeError, ValueError):
+            return "No speed came through."
+        limit = float(data.get("limit") or 55)
+        diff = mph - limit
+        if diff > 1:
+            effects, text = {"race": 1.0, "speeding": 0.7}, "Well over the limit: fast, but a speeding penalty is likely."
+        elif diff > 0:
+            effects, text = {"race": 1.0, "speeding": 0.35}, "Just over the limit: quick, but you might get caught."
+        elif diff >= -1.5:
+            effects, text = {"race": 1.0}, "Right on the limit. Perfect."
+        elif diff >= -4:
+            effects, text = {"race": 0.4}, "A touch conservative. Fine."
+        else:
+            effects, text = {"race": -0.6}, "Way too slow on pit road."
+        _minigame_finish(rec, effects, f"{mph:.1f} mph (limit {limit:.0f}). {text}")
+    elif game == "spotter":
+        calls = _minigame_spotter_calls()
+        said = list(data.get("calls") or [])
+        right = sum(1 for a, b in zip(calls, said) if a == b)
+        crash = {5: 0.7, 4: 0.85, 3: 1.0}.get(right, 1.3)
+        _minigame_finish(rec, {"crash": crash}, f"{right} of 5 calls right. " + (
+            "You two are in sync -- fewer wrecks." if crash < 1 else "Nothing gained." if crash == 1
+            else "Miscommunication: more chances of getting caught up in wrecks."))
+    elif game == "inspection":
+        roll = _minigame_rng("inspection").random()
+        if pick == "safe":
+            rec.update({"done": True, "effects": {}, "result": "Passed inspection easily. No gain, no risk."})
+        elif pick == "edgy":
+            if roll < 0.25:
+                _minigame_finish(rec, {"rear": True}, "Failed inspection twice: the car starts at the rear.")
+            else:
+                _minigame_finish(rec, {"race": 1.2, "qual": 1.5}, "Passed -- with speed to spare.")
+        else:
+            if roll < 0.5:
+                _minigame_finish(rec, {"rear": True, "race": -1.0},
+                                 "Caught: the car starts at the rear and the confiscated parts slow it down.")
+            else:
+                _minigame_finish(rec, {"race": 2.0, "qual": 3.0}, "Slipped through. The car is fast.")
+    elif game == "wind_tunnel":
+        picks = [k for k in (data.get("tweaks") or []) if k in WIND_TUNNEL_TWEAKS][:3]
+        if len(picks) != 3:
+            return "Pick three tweaks."
+        right_set = WIND_TUNNEL_RIGHT.get(_minigame_track().get("type") or "intermediate", WIND_TUNNEL_RIGHT["intermediate"])
+        right = len(set(picks) & right_set)
+        qual = {3: 3.0, 2: 1.5, 1: 0.0}.get(right, -1.5)
+        _minigame_finish(rec, {"qual": qual}, f"{right} of 3 tweaks worked. The right ones: "
+                         + ", ".join(WIND_TUNNEL_TWEAKS[k].lower() for k in sorted(right_set)) + ".")
+    elif game == "brake_bias":
+        try:
+            bias = int(data.get("bias"))
+        except (TypeError, ValueError):
+            return "Set the brake bias."
+        target, _ = _minigame_brake_target()
+        miss = abs(bias - target)
+        effects = {0: {"race": 1.6, "crash": 0.85}, 1: {"race": 0.9}, 2: {"race": 0.2},
+                   3: {"race": -0.5, "crash": 1.15}}.get(miss, {"race": -1.0, "crash": 1.3})
+        _minigame_finish(rec, effects, f"The driver wanted {target}; you set {bias}. " + (
+            "It stops perfectly." if miss == 0 else "Close enough." if miss <= 2 else "He'll be fighting it all race."))
+    elif game == "practice":
+        st = rec.setdefault("state", {})
+        laps = st.setdefault("laps", [])
+        target = _minigame_practice_target()
+        if action == "lap":
+            if len(laps) >= 5:
+                action = "finish"
+            else:
+                try:
+                    balance = int(data.get("balance"))
+                except (TypeError, ValueError):
+                    return "Set the balance."
+                miss = abs(balance - target)
+                noise = _minigame_rng("practice-lap", len(laps)).uniform(-0.03, 0.03)
+                time = round(29.8 + miss * 0.12 + noise, 3)
+                feel = "good" if miss == 0 else ("tight" if balance < target else "loose")
+                laps.append({"balance": balance, "time": time,
+                             "feel": "It's really good." if feel == "good" else
+                             f"Still {feel}{' -- a lot' if miss >= 3 else ''}."})
+                if len(laps) < 5:
+                    return None
+                action = "finish"
+        if action == "finish":
+            if not laps:
+                return "Run at least one lap."
+            best = min(laps, key=lambda l: l["time"])
+            miss = abs(best["balance"] - target)
+            race, qual = {0: (1.4, 1.5), 1: (0.8, 0.8), 2: (0.2, 0.2)}.get(miss, (-0.4, -0.4))
+            race -= 0.3 * max(0, len(laps) - 3)
+            _minigame_finish(rec, {"race": race, "qual": qual},
+                             f"Best lap {best['time']:.3f} s at balance {best['balance']} after {len(laps)} lap"
+                             f"{'s' if len(laps) > 1 else ''}." + (" The tires took some wear." if len(laps) > 3 else ""))
+        elif action != "lap":
+            return "Run a lap or finish practice."
+    elif game == "sponsor":
+        driver = _minigame_driver()
+        money, morale_change, text = {"media": (60000, -3, "A long media day: good money, a tired driver."),
+                                      "fans": (25000, 2, "The fans loved it, and so did he."),
+                                      "rest": (0, 3, "A quiet day: he comes in fresh.")}[pick]
+        if money:
+            player_earn(money, "sponsor_appearance")
+        morale = team.setdefault("morale", {})
+        if driver:
+            morale[driver] = round(max(0, min(100, morale.get(driver, NEUTRAL_MORALE) + morale_change)), 1)
+        rec.update({"done": True, "effects": {}, "result": text + (f" +${money:,}." if money else "")})
+    elif game == "rival":
+        roll = _minigame_rng("rival", pick).random()
+        if roll < 0.45:
+            _minigame_finish(rec, {"rival": {"driver": pick, "race": -2.0}}, f"It got to {pick}. He'll be off his game.")
+        elif roll < 0.8:
+            _minigame_finish(rec, {"rival": {"driver": pick, "race": 1.5}}, f"That fired {pick} up. Oops.")
+        else:
+            _minigame_finish(rec, {"rival": {"driver": pick, "crash": 1.4}, "crash": 1.4},
+                             f"{pick} fired back. It's a feud: watch out for each other on track.")
+    elif game == "cc_huddle":
+        seat = next((s for s in player_active_seats() if not player_crew_chief(s).get("interim")), None)
+        cc = player_crew_chief(seat) if seat else {}
+        strat = cc.get("strategy", 50)
+        right = "agree" if strat >= 70 else "half" if strat >= 50 else "overrule"
+        far = {"agree": "overrule", "half": None, "overrule": "agree"}[right]
+        if pick == right:
+            race, chem, text = 1.2, 3, "Good call -- the plan fits."
+        elif pick == far:
+            race, chem, text = -0.8, -3, "That didn't go down well in the hauler."
+        else:
+            race, chem, text = 0.3, 0, "A workable compromise."
+        driver = seat.get("driver") if seat else None
+        if driver and chem and isinstance(cc, dict) and not cc.get("interim"):
+            chemistry = cc.setdefault("chemistry", {})
+            chemistry[driver] = max(0, min(100, chemistry.get(driver, 30) + chem))
+        _minigame_finish(rec, {"race": race}, text)
+    return None
+
+
+def minigame_resolve_weather(weather_type):
+    """The Rain Gamble pays off (or not) once the race's weather is known."""
+    rec = _minigame_record()
+    effects = (rec or {}).get("effects") or {}
+    setup = effects.get("rain_setup")
+    if not setup or "race" in effects:
+        return
+    wet = weather_type == "rain_affected"
+    race = (2.0 if setup == "wet" else -1.0) if wet else (-1.2 if setup == "wet" else 0.4)
+    effects["race"] = race
+    rec["result"] = (rec.get("result") or "") + (
+        " It rained -- " if wet else " It stayed dry -- ") + ("the call paid off." if race > 0 else "wrong call.")
+    add_team_news(f"Rain Gamble: the {setup} setup " + ("paid off" if race > 0 else "was the wrong call")
+                  + (" as rain fell." if wet else " on a dry day."))
+
+
+def player_wreck_factor(result):
+    """Multiplier on a car's wreck and spin chances from this weekend's
+    challenge (the player's cars, and a rival in a feud)."""
+    rec = _minigame_record()
+    effects = (rec or {}).get("effects") or {}
+    factor = 1.0
+    rival = effects.get("rival") or {}
+    if rival.get("crash") and result.get("driver") == rival.get("driver"):
+        factor *= rival["crash"]
+    if player_team_exists() and result.get("team") == team.get("team_name"):
+        factor *= float(effects.get("crash", 1.0))
+    return factor
+
+
+def minigame_rival_bonus(driver):
+    rival = ((_minigame_record() or {}).get("effects") or {}).get("rival") or {}
+    return float(rival.get("race", 0)) if rival.get("driver") == driver else 0.0
+
+
+
+def set_track_in_cup_pool(track_name, include):
+    """Editor: a track in or out of the Cup/companion reserve pool. A track
+    only another series races (a standalone series' own track) joins the
+    pool as a new race there. Returns an error or None."""
+    global pool_excluded_tracks
+    if not isinstance(pool_excluded_tracks, list):
+        pool_excluded_tracks = list(pool_excluded_tracks or [])
+    in_cup_pools = any(r.get("name") == track_name for pool in (schedule, potential_races, street_courses) for r in pool)
+    if not include:
+        if track_name not in pool_excluded_tracks:
+            pool_excluded_tracks.append(track_name)
+        return None
+    if track_name in pool_excluded_tracks:
+        pool_excluded_tracks.remove(track_name)
+    if in_cup_pools:
+        return None
+    info = None
+    for key, d in (extra_series_defs or {}).items():
+        t = (d.get("tracks") or {}).get(track_name)
+        if t and not t.get("shared"):
+            info = extra_track_info(key, track_name)
+            break
+    if not info:
+        return f"Track '{track_name}' not found."
+    length = float(info.get("track_length") or 1.0)
+    kind = info.get("type") or "short_track"
+    if kind == "short_track":
+        laps = 400 if length < 0.6 else 300
+    else:
+        laps = max(1, int(round((400 if kind != "road_course" else 220) / max(0.1, length))))
+    race = {"name": track_name, "type": kind, "track_length": length, "laps": laps,
+            "race_name": f"{track_name} {laps if kind == 'short_track' else 400}"}
+    for series in LOWER_SERIES_KEYS:
+        race[series] = lower_series_race_info(race, series)
+    potential_races.append(race)
+    return None

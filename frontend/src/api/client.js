@@ -227,6 +227,7 @@ export const api = {
   editorSchedule: () => get('/api/editor/schedule'),
   editorSaveSchedule: (weeks, allstarBeforeRace) => post('/api/editor/schedule', { weeks, allstar_before_race: allstarBeforeRace }),
   editorTrackCatalog: () => get('/api/editor/track-catalog'),
+  editorTrackPool: (track, include) => post('/api/editor/track-pool', { key: null, data: { track, include } }),
   editorUpdateTrackInfo: (track, updates) => post('/api/editor/track-catalog/track', { track, updates }),
   editorUpdateRaceInfo: (race_name, updates) => post('/api/editor/track-catalog/race', { race_name, updates }),
   editorAddCatalogRace: (track, race) => post('/api/editor/track-catalog/race/add', { track, race }),
@@ -427,6 +428,8 @@ export const api = {
   // International / player-made series: create, get, update, add_track,
   // update_track, remove_track, delete.
   extraSeries: (action, key, data) => post(`/api/commissioner/extra-series/${action}`, { key: key ?? null, data: data || {} }),
+  minigame: () => get('/api/team/minigame'),
+  playMinigame: (data) => post('/api/team/minigame', { key: null, data }),
   exportSeries: (key) => get(`/api/commissioner/series-export/${encodeURIComponent(key)}`),
   importSeries: (data) => post('/api/commissioner/series-import', { key: null, data }),
   knownDriverNames: () => get('/api/known-driver-names'),

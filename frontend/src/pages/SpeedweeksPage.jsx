@@ -9,6 +9,7 @@ import NumberBadge from '../components/NumberBadge';
 import RaceResultSummary, { RaceEventsModal } from '../components/RaceResultSummary';
 import { RaceResultsView, LowerSeriesResultView, EntryListView, DevelopmentSeriesBox, QualifyingWatch } from './RaceWeekendPage';
 import { getSettings } from '../settings';
+import WeekendChallenge from '../components/WeekendChallenge';
 
 // type "view" -> repeatable, just displays a panel, never "runs" anything.
 // type "run"  -> fires the corresponding sim once; the backend is
@@ -230,6 +231,7 @@ export default function SpeedweeksPage({ onDone }) {
         )}
       </div>
 
+      <WeekendChallenge weekKey={`${raceInfo.race_number}`} qualifyingDone={false} />
       <DevelopmentSeriesBox weekKey="speedweeks" active={active} setActive={setActive} openDriver={openDriver} />
 
       {active === 'clash_field' && panelData.clash_field && (

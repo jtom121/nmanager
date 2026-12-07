@@ -1108,6 +1108,45 @@ function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
   );
 }
 
+// In or out of the reserve pool the Cup schedule (and so the companion
+// series, which follow it) draws new races from.
+function PoolToggle({ track, onSaved }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const set = async (include) => {
+    setBusy(true); setError(null);
+    try { onSaved(await api.editorTrackPool(track.name, include)); }
+    catch (err) { setError(errText(err)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div style={{ marginBottom: '0.5rem' }}>
+      <label style={{ fontSize: '0.9rem' }}>
+        <input type="checkbox" checked={track.in_pool !== false} disabled={busy} onChange={(e) => set(e.target.checked)} />
+        {' '}In the Cup / Companion Series pool
+      </label>
+      <div className="muted" style={{ fontSize: '0.8rem' }}>
+        {track.in_pool !== false
+          ? 'Schedule changes can add races here (companion series race on Cup weekends).'
+          : 'Kept out: schedule changes never add it (a race already on this season\'s schedule stays).'}
+      </div>
+      {error && <p style={{ color: 'var(--red)' }}>{error}</p>}
+    </div>
+  );
+}
+
+function SeriesOnlyTrackRow({ track, onSaved }) {
+  return (
+    <tr>
+      <td>{track.name}</td>
+      <td>{(track.series || []).join(', ')}</td>
+      <td>{TRACK_TYPE_LABEL[track.type] || track.type}</td>
+      <td>{track.track_length} mi</td>
+      <td><PoolToggle track={track} onSaved={onSaved} /></td>
+    </tr>
+  );
+}
+
 function TrackCard({ track, onSaved }) {
   const [open, setOpen] = useState(false);
   const [edits, setEdits] = useState({});
@@ -1131,12 +1170,15 @@ function TrackCard({ track, onSaved }) {
             {track.road_course?.has_road_course ? `road course ${track.road_course.road_course_length} mi · ` : ''}
             {track.races.length} race{track.races.length === 1 ? '' : 's'}
             {track.on_schedule.length ? ` · Race ${track.on_schedule.join(', ')}` : ''}
+            {(track.series || []).length ? ` · also ${track.series.join(', ')}` : ''}
+            {track.in_pool === false ? ' · out of the Cup pool' : ''}
           </span>
         </div>
         <button className="cta secondary" style={{ padding: '1px 8px' }} aria-label={open ? 'Collapse' : 'Expand'}>{open ? '▲' : '▼'}</button>
       </div>
       {open && (
         <div style={{ padding: '0.5rem 0.5rem 0' }}>
+          <PoolToggle track={track} onSaved={onSaved} />
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(10rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
             <label style={{ fontSize: '0.9rem' }}>Track name:<br />
               <input type="text" value={merged.name} style={{ width: '100%' }} onChange={(e) => setEdits((p) => ({ ...p, name: e.target.value }))} /></label>
@@ -1215,9 +1257,12 @@ function TracksEditor() {
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   const catalog = fresh || data;
   const q = search.trim().toLowerCase();
-  const tracks = catalog.tracks.filter((t) =>
+  const matches = catalog.tracks.filter((t) =>
     (!typeFilter || t.type === typeFilter)
-    && (!q || t.name.toLowerCase().includes(q) || t.races.some((r) => r.race_name.toLowerCase().includes(q))));
+    && (!q || t.name.toLowerCase().includes(q) || t.races.some((r) => r.race_name.toLowerCase().includes(q))
+      || (t.series || []).some((n) => n.toLowerCase().includes(q))));
+  const tracks = matches.filter((t) => !t.series_only);
+  const seriesOnly = matches.filter((t) => t.series_only);
   return (
     <div className="box">
       <div className="box-title">TRACKS EDITOR</div>
@@ -1234,22 +1279,17 @@ function TracksEditor() {
       </div>
       {tracks.length === 0 && <p className="muted">No tracks match.</p>}
       {tracks.map((t) => <TrackCard key={t.name} track={t} onSaved={setFresh} />)}
-      {(catalog.intl_tracks || []).length > 0 && (
+      {seriesOnly.length > 0 && (
         <>
-          <div className="section-heading" style={{ fontSize: '1.1rem', marginTop: '0.75rem' }}>INTERNATIONAL SERIES TRACKS</div>
-          <p className="muted" style={{ marginTop: 0 }}>Raced only by their series; edit them and their schedules under Commissioner.</p>
+          <div className="section-heading" style={{ fontSize: '1.1rem', marginTop: '0.75rem' }}>OTHER SERIES' TRACKS</div>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Raced only by standalone series (edit them and their schedules under Commissioner). Tick one to add it to
+            the Cup / Companion Series pool, so schedule changes can bring the Cup Series there.
+          </p>
           <div className="table-scroll">
             <table>
-              <thead><tr><th>Track</th><th>Series</th><th>Type</th><th>Length</th></tr></thead>
-              <tbody>
-                {catalog.intl_tracks.map((t) => (
-                  <tr key={`${t.series}-${t.name}`}>
-                    <td>{t.name}</td><td>{t.series_name}</td>
-                    <td>{(TRACK_TYPES.find((x) => x.key === t.type) || {}).label || t.type}</td>
-                    <td>{t.track_length} mi</td>
-                  </tr>
-                ))}
-              </tbody>
+              <thead><tr><th>Track</th><th>Series</th><th>Type</th><th>Length</th><th>Pool</th></tr></thead>
+              <tbody>{seriesOnly.map((t) => <SeriesOnlyTrackRow key={t.name} track={t} onSaved={setFresh} />)}</tbody>
             </table>
           </div>
         </>

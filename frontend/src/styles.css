@@ -1526,3 +1526,17 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
 .hierarchy li:first-child{ border-top: none; }
 .hierarchy li > span:first-child{ margin-right: 0.5rem; }
 .hierarchy li.you > span:first-child{ color: var(--gold); font-weight: 600; }
+
+/* Weekend Challenge minigames (NMBeta 0.0.4.7) */
+.minigame-notes{ margin: 0.25rem 0 0.5rem; padding-left: 1.1rem; }
+.minigame-notes li{ margin: 0.15rem 0; }
+.minigame-grid{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; max-width: 22rem; }
+.minigame-grid .opt-btn{ padding: 0.9rem 0; font-size: 1rem; }
+.minigame-slider{ display: block; margin: 0.5rem 0; }
+.minigame-slider input{ display: block; width: 100%; max-width: 22rem; }
+.minigame-track{ position: relative; height: 2rem; max-width: 26rem; background: var(--panel-light); border-radius: 6px; overflow: hidden; margin: 0.5rem 0; }
+.minigame-zone{ position: absolute; top: 0; bottom: 0; background: rgba(60, 200, 90, 0.55); }
+.minigame-needle{ position: absolute; top: 0; bottom: 0; width: 4px; margin-left: -2px; background: var(--gold, #e6b84a); }
+.minigame-light{ display: block; width: 100%; max-width: 22rem; padding: 1.6rem 0; border: none; border-radius: 10px;
+  font-size: 1.3rem; font-weight: 700; color: #fff; background: #8b1d1d; cursor: pointer; }
+.minigame-light.green{ background: #1f8f3a; }

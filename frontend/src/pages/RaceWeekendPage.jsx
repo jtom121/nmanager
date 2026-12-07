@@ -9,6 +9,7 @@ import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
 import RaceResultSummary, { RaceEventsModal, PostRaceStandings } from '../components/RaceResultSummary';
 import NumberBadge from '../components/NumberBadge';
+import WeekendChallenge from '../components/WeekendChallenge';
 import { getSettings } from '../settings';
 
 // Race results whose events already opened on their own (Watch Races), so
@@ -674,6 +675,8 @@ export default function RaceWeekendPage() {
       </div>
 
       <DevelopmentSeriesBox weekKey={`${raceInfo.race_number}`} active={activePanel} setActive={setActivePanel} openDriver={openDriver} />
+
+      <WeekendChallenge weekKey={`${raceInfo.race_number}`} qualifyingDone={qualifyingDone} />
 
       <ChaseDriversContext.Provider value={cupChase}>
         {activePanel === 'entry' && entryListData && <EntryListView data={entryListData} openDriver={openDriver} openTeam={openTeam} />}

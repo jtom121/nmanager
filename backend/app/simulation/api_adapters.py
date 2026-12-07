@@ -7548,6 +7548,7 @@ LEDGER_LABELS = {
     "expansion": "New cars", "driver_development": "Driver development", "signing": "Signing costs",
     "development_salaries": "Development program", "transfer_fees": "Release fees",
     "manufacturer_support": "Manufacturer support", "manufacturer_deal": "Manufacturer deal",
+    "sponsor_appearance": "Sponsor appearances",
     "car_parts": "Car parts", "car_rnd": "R&D projects", "facilities": "Facilities", "facility_upkeep": "Facility upkeep",
 }
 
@@ -9101,6 +9102,7 @@ SERIES_SETTING_LABELS = {
     "eliminations": "eliminations per round", "win_and_in": "win-and-in", "playoff_start_points": "playoff starting points",
     "playoff_points": "playoff points", "po_per_win": "playoff points per win", "po_per_stage": "playoff points per stage",
     "genders": "driver genders", "nationalities": "nationalities", "foreign_share": "foreign driver share",
+    "nationality_mix": "nationalities", "home_states": "home states",
 }
 # Changing these mid-Chase/Playoffs would leave its field in a state that
 # doesn't match the format.
@@ -9136,6 +9138,8 @@ def _series_settings_row(key):
         "chase_start_points": chase_start,
         "playoff_start_points": engine.playoff_round_bases(key),
         "nationalities": engine.get_series_setting(key, "nationalities") or [],
+        "nationality_mix": engine.get_series_setting(key, "nationality_mix"),
+        "home_states": engine.get_series_setting(key, "home_states") or [],
     })
     out = {
         "key": key,
@@ -9218,6 +9222,7 @@ def api_series_settings():
         "default_points": list(engine.DEFAULT_POINTS_SYSTEM),
         "default_stage_points": list(engine.DEFAULT_STAGE_POINTS_SYSTEM),
         "default_foreign_share": engine.foreign_prospect_percent(),
+        "us_states": sorted(engine.GENERATED_HOME_STATE_WEIGHTS),
         "silly_season_enabled": engine.silly_season_enabled,
     }
 
@@ -9352,6 +9357,44 @@ def api_update_series_settings(key, data):
                 raise ValueError("Pick Male, Female or All.")
             set_(key, "genders", value)
             changed.append(f"driver genders: {value}")
+        if "nationality_mix" in data:
+            mix = data.pop("nationality_mix")
+            if mix:
+                if not isinstance(mix, dict):
+                    raise ValueError("Nationalities must be countries with percentages.")
+                clean = {}
+                for country, pct in mix.items():
+                    if country != "USA" and country not in engine.FOREIGN_COUNTRIES and country != "Europe":
+                        raise ValueError(f"Unknown country: {country}.")
+                    try:
+                        pct = float(pct)
+                    except (TypeError, ValueError):
+                        raise ValueError("Each percentage must be a number.")
+                    if pct < 0:
+                        raise ValueError("Percentages can't be negative.")
+                    if pct > 0:
+                        clean[country] = pct
+                total = sum(clean.values())
+                if not total:
+                    raise ValueError("Give at least one country a share.")
+                # Stored as percentages of 100.
+                mix = {c: round(v * 100 / total, 1) for c, v in clean.items()}
+            if mix:
+                set_(key, "nationality_mix", mix)
+            else:  # back to the series' default
+                (engine.series_settings.get(key) or {}).pop("nationality_mix", None)
+            changed.append("nationalities")
+        if "home_states" in data:
+            states = data.pop("home_states") or None
+            if states:
+                states = [st for st in dict.fromkeys(states)]
+                if any(st not in engine.GENERATED_HOME_STATE_WEIGHTS for st in states):
+                    raise ValueError("Unknown state.")
+            if states:
+                set_(key, "home_states", states)
+            else:  # back to the series' default
+                (engine.series_settings.get(key) or {}).pop("home_states", None)
+            changed.append("home states")
         if "nationalities" in data or "foreign_share" in data:
             countries = data.pop("nationalities", engine.get_series_setting(key, "nationalities"))
             share = data.pop("foreign_share", engine.get_series_setting(key, "foreign_share"))
@@ -10775,10 +10818,35 @@ def _track_catalog_rows():
                 {k: v for k, v in race.items() if k not in engine.LOWER_SERIES_KEYS}, series)
             row[series] = {"race_name": info.get("race_name"), "laps": info.get("laps")} if info else None
         track["races"].append(row)
+    excluded = set(engine.pool_excluded_tracks or [])
+    # Which other series race each track (their own or a shared one).
+    raced_by = {}
+    for key, d in (engine.extra_series_defs or {}).items():
+        for tname in (d.get("tracks") or {}):
+            raced_by.setdefault(tname, []).append(engine.get_series_name(key))
     for track in tracks.values():
         track["races"].sort(key=lambda r: r["race_name"])
         track["on_schedule"] = sorted(w for r in track["races"] for w in r["on_schedule"])
+        track["in_pool"] = track["name"] not in excluded
+        track["series"] = raced_by.get(track["name"], [])
+    # Tracks only another series races (no Cup race there yet).
+    for key, d in (engine.extra_series_defs or {}).items():
+        for tname, t in sorted((d.get("tracks") or {}).items()):
+            if t.get("shared") or tname in tracks:
+                continue
+            info = engine.extra_track_info(key, tname)
+            tracks[tname] = {"name": tname, "type": info.get("type"), "track_length": info.get("track_length"),
+                             "street": False, "races": [], "road_course": None, "ev_race_name": None,
+                             "junior_race_name": None, "on_schedule": [], "in_pool": False,
+                             "series_only": True, "series": raced_by.get(tname, [])}
     return sorted(tracks.values(), key=lambda t: (t["name"] or "").lower())
+
+
+def api_editor_set_track_pool(track_name, include):
+    err = engine.set_track_in_cup_pool(track_name, bool(include))
+    if err:
+        return None, err
+    return api_editor_get_track_catalog(), None
 
 
 def api_editor_get_track_catalog():
@@ -11476,7 +11544,9 @@ def api_track_history(series="cup"):
     for name in sorted(set(wins_by_track) | set(scheduled), key=str.lower):
         per = wins_by_track.get(name) or {}
         best = max(per.values()) if per else 0
-        track_type = types.get(name) or scheduled.get(name)
+        # The series' own version of the track: the EV Series always runs
+        # the road course (an oval's infield course included).
+        track_type = "road_course" if series == "ev" else (scheduled.get(name) or types.get(name))
         rows.append({
             "track": name, "type": track_type,
             "category": "street_race" if name in street else track_type,
