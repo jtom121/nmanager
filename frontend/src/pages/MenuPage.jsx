@@ -9,38 +9,55 @@ import { useNameCardModals } from '../components/useNameCardModals';
 import NumberBadge from '../components/NumberBadge';
 import HofVoteModal from '../components/HofVoteModal';
 import CustomizeLeaguePage from './CustomizeLeaguePage';
+import SaveNamePrompt from '../components/SaveNamePrompt';
 
 function StartScreen() {
   const { startNewLeague } = useGame();
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState(null);
   const [customizing, setCustomizing] = useState(false);
+  // Settings waiting on a save name (undefined = defaults; null = no prompt).
+  const [naming, setNaming] = useState(null);
 
-  const handleStart = async (settings) => {
+  const handleStart = (settings) => {
+    setError(null);
+    setNaming({ settings });
+  };
+
+  const startNamed = async (saveName) => {
     setStarting(true);
     setError(null);
     try {
-      await startNewLeague(settings);
+      await startNewLeague({ ...(naming?.settings || {}), save_name: saveName });
     } catch (err) {
       setError(err);
       setStarting(false);
+      setNaming(null);
     }
   };
 
+  const prompt = naming && (
+    <SaveNamePrompt busy={starting} onConfirm={startNamed} onCancel={() => setNaming(null)} />
+  );
+
   if (customizing) {
     return (
-      <CustomizeLeaguePage
-        starting={starting}
-        startError={error}
-        onStart={handleStart}
-        onCancel={() => { setCustomizing(false); setError(null); }}
-      />
+      <>
+        <CustomizeLeaguePage
+          starting={starting}
+          startError={error}
+          onStart={handleStart}
+          onCancel={() => { setCustomizing(false); setError(null); }}
+        />
+        {prompt}
+      </>
     );
   }
 
   return (
     <div className="box">
       <div className="box-title">WELCOME</div>
+      {prompt}
       <p>
         No league is currently active. Start a new Cup Series league to seed
         a fresh field of teams and drivers and begin the season, or load a

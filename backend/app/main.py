@@ -206,6 +206,9 @@ class NewLeagueRequest(BaseModel):
     charter_system_enabled: Optional[bool] = None
     silly_season_enabled: Optional[bool] = None
     stages_enabled: Optional[bool] = None
+    # The name the new game is saved under right away (later saves and its
+    # autosave follow it).
+    save_name: Optional[str] = None
 
 
 @app.post("/api/new-league")
@@ -215,10 +218,14 @@ def new_league(req: Optional[NewLeagueRequest] = None):
     see NewLeagueRequest for available customization at creation."""
     global CURRENT_STATE, CURRENT_SLOT_NAME
     settings = req.dict(exclude_none=True) if req else {}
+    save_name = (settings.pop("save_name", None) or "").strip() or None
     with game_lock:
         CURRENT_SLOT_NAME = None
         CURRENT_STATE = state.new_state_dict(settings)
         state.load_state(CURRENT_STATE)
+        if save_name:
+            db.save_game_state(save_name, CURRENT_STATE, CURRENT_STATE["current_year"], CURRENT_STATE["current_race"])
+            CURRENT_SLOT_NAME = save_name
         result = api.api_menu_state()
     return result
 

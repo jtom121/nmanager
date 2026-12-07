@@ -544,8 +544,8 @@ def api_view_drivers():
             make = (dev_team or {}).get("manufacturer") or source.get("manufacturer")
             if series_key in engine.OWN_CAR_SERIES:
                 # EV / Junior numbers are their own (no teams there).
-                if series_key == "iroc":
-                    number, colors = engine.iroc_field_numbers(list(engine.get_iroc_field())).get(name, (None, None))
+                if engine.extra_series_roster(series_key) == "iroc":
+                    number, colors = engine.iroc_field_numbers(list(engine.get_iroc_field(series_key)), series_key).get(name, (None, None))
                 else:
                     own_numbers = engine.own_car_numbers_dict(series_key)
                     ev_entry = (own_numbers.get(engine.current_year) or {}).get(name) or {}

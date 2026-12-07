@@ -36687,17 +36687,18 @@ _extra_active_slot = {}
 # Cup, National, Truck, ARCA, EV, W, Senior, Junior, IROC, the player's own
 # U.S. series, then the International Series (Canada, Mexico, Euro, Brasil)
 # and the player's own International ones.
-SERIES_DISPLAY_RANK = {"cup": 0, "national": 1, "truck": 2, "arca": 3, "ev": 4, "wseries": 5, "senior": 6,
-                       "junior": 7, "canada": 20, "mexico": 21, "euro": 22, "brasil": 23}
+SERIES_DISPLAY_RANK = {"cup": 0, "national": 1, "truck": 2, "arca": 3, "cars": 4, "carswest": 5,
+                       "modified": 6, "dirt": 7, "ev": 8, "wseries": 9, "senior": 10, "junior": 11,
+                       "canada": 20, "mexico": 21, "euro": 22, "brasil": 23, "iroc": 50, "olympics": 51}
 
 
 def _extra_series_sort_key(key):
     d = extra_series_defs[key]
     if d.get("category") == "tournament":
         # Tournaments come last, everywhere (IROC, the Olympics, then yours).
-        return (50 + 0.001 * d.get("order", 99), key)
+        return (SERIES_DISPLAY_RANK.get(key, 52 + 0.001 * d.get("order", 99)), key)
     intl = d.get("category") == "international"
-    rank = SERIES_DISPLAY_RANK.get(key, (30 if intl else 10) + 0.001 * d.get("order", 99))
+    rank = SERIES_DISPLAY_RANK.get(key, (30 if intl else 12) + 0.001 * d.get("order", 99))
     return (rank, key)
 
 
@@ -38297,6 +38298,12 @@ def iroc_field_numbers(names, tkey="iroc"):
             continue
         out[name] = (str(number), colors)
         taken.add(str(number))
+    if is_olympics(tkey):
+        # Everyone in his country's flag colors (the numbers stay his own).
+        for name in list(out):
+            flag = flag_number_colors(name)
+            if flag:
+                out[name] = (out[name][0], flag)
     numbers = own_car_numbers_dict(tkey).setdefault(current_year, {})
     for name in later:
         entry = numbers.get(name)
@@ -38307,7 +38314,7 @@ def iroc_field_numbers(names, tkey="iroc"):
             number = pick_own_car_number(name, taken, rng) or str(rng.randint(100, 199))
             colors = get_lower_series_fallback_colors(number, f"{tkey}:{name}")
             numbers[name] = {"number": number, "colors": colors}
-        out[name] = (str(number), colors)
+        out[name] = (str(number), (flag_number_colors(name) if is_olympics(tkey) else None) or colors)
         taken.add(str(number))
     return out
 
@@ -42074,3 +42081,41 @@ def is_true_prospect(p):
     driver of the W/International/standalone/Commissioner series (those
     live in the same pool at any age)."""
     return isinstance(p, dict) and not p.get("series_only") and (p.get("age") or 0) <= 25
+
+
+
+# A number badge in a country's flag colors (the Olympics): background,
+# number, border.
+FLAG_NUMBER_COLORS = {
+    "USA": ("#0A3161", "#FFFFFF", "#B31942"), "Argentina": ("#74ACDF", "#FFFFFF", "#F6B40E"),
+    "Australia": ("#012169", "#FFFFFF", "#E4002B"), "Austria": ("#ED2939", "#FFFFFF", "#FFFFFF"),
+    "Belgium": ("#000000", "#FDDA24", "#EF3340"), "Brazil": ("#009C3B", "#FFDF00", "#002776"),
+    "Canada": ("#FFFFFF", "#D80621", "#D80621"), "China": ("#EE1C25", "#FFFF00", "#FFFF00"),
+    "Czechia": ("#11457E", "#FFFFFF", "#D7141A"), "England": ("#FFFFFF", "#CE1124", "#CE1124"),
+    "Finland": ("#FFFFFF", "#002F6C", "#002F6C"), "France": ("#002395", "#FFFFFF", "#ED2939"),
+    "Germany": ("#000000", "#FFCE00", "#DD0000"), "Greece": ("#0D5EAF", "#FFFFFF", "#FFFFFF"),
+    "India": ("#FF9933", "#FFFFFF", "#138808"), "Ireland": ("#169B62", "#FFFFFF", "#FF883E"),
+    "Italy": ("#009246", "#FFFFFF", "#CE2B37"), "Japan": ("#FFFFFF", "#BC002D", "#BC002D"),
+    "Mexico": ("#006847", "#FFFFFF", "#CE1126"), "Netherlands": ("#AE1C28", "#FFFFFF", "#21468B"),
+    "New Zealand": ("#012169", "#FFFFFF", "#C8102E"), "Poland": ("#FFFFFF", "#DC143C", "#DC143C"),
+    "Puerto Rico": ("#ED0000", "#FFFFFF", "#0050F0"), "Russia": ("#FFFFFF", "#0039A6", "#D52B1E"),
+    "South Africa": ("#007749", "#FFB81C", "#000000"), "South Korea": ("#FFFFFF", "#000000", "#CD2E3A"),
+    "Spain": ("#AA151B", "#F1BF00", "#F1BF00"), "Sweden": ("#006AA7", "#FECC02", "#FECC02"),
+    "Scotland": ("#005EB8", "#FFFFFF", "#FFFFFF"), "Wales": ("#00B140", "#FFFFFF", "#D30731"),
+    "Denmark": ("#C8102E", "#FFFFFF", "#FFFFFF"), "Switzerland": ("#DA291C", "#FFFFFF", "#FFFFFF"),
+    "Norway": ("#BA0C2F", "#FFFFFF", "#00205B"), "Portugal": ("#006600", "#FFFF00", "#FF0000"),
+    "Colombia": ("#FCD116", "#003893", "#CE1126"), "Venezuela": ("#FFCC00", "#00247D", "#CF142B"),
+    "Chile": ("#0039A6", "#FFFFFF", "#D52B1E"), "Thailand": ("#2D2A4A", "#FFFFFF", "#A51931"),
+    "Hungary": ("#CE2939", "#FFFFFF", "#477050"), "Ukraine": ("#0057B7", "#FFD700", "#FFD700"),
+}
+
+
+def flag_number_colors(name):
+    """{bg, text, border} in the driver's country's flag colors, or None."""
+    source = get_driver_data(name) or next((p for p in prospects if p.get("name") == name), None) \
+        or next((o for o in iroc_outsiders() if o.get("name") == name), None)
+    country = driver_country(source)
+    if country == "United States":
+        country = "USA"
+    trio = FLAG_NUMBER_COLORS.get(country)
+    return {"bg": trio[0], "text": trio[1], "border": trio[2]} if trio else None

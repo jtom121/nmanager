@@ -4,6 +4,7 @@ import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, EmptyState } from '../components/Common';
+import SaveNamePrompt from '../components/SaveNamePrompt';
 
 function formatTimestamp(iso) {
   try {
@@ -37,16 +38,20 @@ export default function SavesPage() {
   const [confirmingNewGame, setConfirmingNewGame] = useState(false);
   const [startingNewGame, setStartingNewGame] = useState(false);
 
-  const handleNewGame = async () => {
+  const [namingNewGame, setNamingNewGame] = useState(false);
+  const handleNewGame = () => setNamingNewGame(true);
+
+  const startNamedGame = async (name) => {
     setStartingNewGame(true);
     try {
-      await startNewLeague();
+      await startNewLeague({ save_name: name });
       navigate('/');
     } catch (err) {
       setLoadError(err);
     } finally {
       setStartingNewGame(false);
       setConfirmingNewGame(false);
+      setNamingNewGame(false);
     }
   };
 
@@ -142,6 +147,10 @@ export default function SavesPage() {
     <div>
       <div className="box">
         <div className="box-title">NEW GAME</div>
+        {namingNewGame && (
+          <SaveNamePrompt busy={startingNewGame} onConfirm={startNamedGame}
+            onCancel={() => { setNamingNewGame(false); setConfirmingNewGame(false); }} />
+        )}
         {!confirmingNewGame ? (
           <button className="cta" onClick={() => setConfirmingNewGame(true)}>
             START NEW GAME
