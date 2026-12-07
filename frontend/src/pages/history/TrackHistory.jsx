@@ -25,7 +25,7 @@ function Leaders({ leaders, openDriver }) {
   ));
 }
 
-function TrackDetail({ track, onBack, openDriver }) {
+function TrackDetail({ track, seriesKey, onBack, openDriver }) {
   const { data, error, loading, refetch } = useApiData(() => api.historyTrackDetail(track), [track]);
   const [openRace, setOpenRace] = useState(null);
   const [openLower, setOpenLower] = useState(null);
@@ -33,12 +33,16 @@ function TrackDetail({ track, onBack, openDriver }) {
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data) return null;
-  // Cup (at a Cup track), the series running now, and any other series
-  // that has raced here.
-  const sections = [...(data.cup_track === false ? [] : ['cup']),
-    ...series.allLower.filter((key) => series.lower.includes(key) || (data[key] || []).length)]
-    .filter((key) => key === 'cup' || data.cup_track !== false || (data[key] || []).length || (data.series_here || []).includes(key))
-    .map((key) => ({ key, label: series.name(key).toUpperCase() }));
+  // Only the series picked on the track list.
+  const sections = [{ key: seriesKey, label: series.name(seriesKey).toUpperCase() }];
+  let leaders = data.leaders;
+  let wins = data.wins;
+  if (seriesKey !== 'cup') {
+    const per = {};
+    (data[seriesKey] || []).forEach((r) => { if (r.driver) per[r.driver] = (per[r.driver] || 0) + 1; });
+    wins = Math.max(0, ...Object.values(per));
+    leaders = Object.keys(per).filter((d) => per[d] === wins).sort();
+  }
   return (
     <div className="box">
       <div className="box-title">{data.track.toUpperCase()}</div>
@@ -47,8 +51,8 @@ function TrackDetail({ track, onBack, openDriver }) {
       </div>
       <div className="stat-strip">
         <div><span className="label">TYPE</span><span className="value" style={{ textTransform: 'capitalize' }}>{typeLabel(data.type) || '—'}</span></div>
-        <div><span className="label">MOST CUP WINS</span><span className="value"><Leaders leaders={data.leaders} openDriver={openDriver} /></span></div>
-        <div><span className="label">WINS</span><span className="value">{data.wins || '—'}</span></div>
+        <div><span className="label">MOST WINS</span><span className="value"><Leaders leaders={leaders} openDriver={openDriver} /></span></div>
+        <div><span className="label">WINS</span><span className="value">{wins || '—'}</span></div>
       </div>
       {openRace && (
         <RaceResultSummary raceIndex={openRace.index} year={openRace.year} onClose={() => setOpenRace(null)} />
@@ -71,8 +75,15 @@ function TrackDetail({ track, onBack, openDriver }) {
   );
 }
 
+const SERIES_PICK_KEY = 'nmanager_track_history_series';
+
 export default function TrackHistory() {
-  const { data, error, loading, refetch } = useApiData(() => api.historyTracks(), []);
+  const series = useSeriesInfo();
+  const seriesOptions = ['cup', ...series.allLower.filter((key) => series.enabled(key))];
+  const [picked, setPicked] = useState(() => { try { return localStorage.getItem(SERIES_PICK_KEY) || 'cup'; } catch { return 'cup'; } });
+  const seriesKey = seriesOptions.includes(picked) ? picked : 'cup';
+  const pickSeries = (key) => { setPicked(key); try { localStorage.setItem(SERIES_PICK_KEY, key); } catch { /* ignore */ } };
+  const { data, error, loading, refetch } = useApiData(() => api.historyTracks(seriesKey), [seriesKey]);
   const { openDriver, Modals } = useNameCardModals();
   const [track, setTrack] = useState(null);
   const [filter, setFilter] = useState('');
@@ -82,7 +93,7 @@ export default function TrackHistory() {
   if (track) {
     return (
       <>
-        <TrackDetail track={track} onBack={() => setTrack(null)} openDriver={openDriver} />
+        <TrackDetail track={track} seriesKey={seriesKey} onBack={() => setTrack(null)} openDriver={openDriver} />
         <Modals />
       </>
     );
@@ -100,6 +111,10 @@ export default function TrackHistory() {
   return (
     <div className="box">
       <div className="box-title">TRACK HISTORY</div>
+      <select value={seriesKey} onChange={(e) => pickSeries(e.target.value)} style={{ width: '100%', marginBottom: '0.5rem' }}
+        aria-label="Series">
+        {seriesOptions.map((key) => <option key={key} value={key}>{series.name(key)}</option>)}
+      </select>
       <input type="text" placeholder="Filter tracks..." value={filter} onChange={(e) => setFilter(e.target.value)}
         style={{ width: '100%', marginBottom: '0.75rem' }} />
       {sections.map((s) => (
@@ -121,7 +136,7 @@ export default function TrackHistory() {
           </div>
         </div>
       ))}
-      {rows.length === 0 && <EmptyState>No tracks match that filter.</EmptyState>}
+      {rows.length === 0 && <EmptyState>{q ? 'No tracks match that filter.' : `No ${series.name(seriesKey)} races or scheduled tracks yet.`}</EmptyState>}
       <Modals />
     </div>
   );

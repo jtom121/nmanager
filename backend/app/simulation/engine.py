@@ -7634,7 +7634,9 @@ def finish_lower_series_events(session, final_order, stage_winners, fastest_lap_
     if full:
         record_flip_incidents_for_session(session)
         maybe_process_race_injuries(session)
+        assign_random_takeouts(session)
         maybe_process_race_suspensions(session)
+        session.pop("takeouts_changed", None)
     decide_red_flags(session)
     events = build_race_events(session)
     if full:
@@ -22318,6 +22320,16 @@ def maybe_process_race_suspensions(session):
                 candidates = eligible(wreck_cars)
             if candidates:
                 offender = max(candidates, key=suspension_offender_score)
+                # The race events tell it: "[offender] takes out [victim]".
+                incs = session.get("incidents") or []
+                wreck = next((inc for inc in incs if inc.get("lap") and (
+                    victim in (inc.get("dnf_drivers") or []) or (inc.get("driver") == victim and inc.get("drivers")))), None)
+                # Else his own crash (on the lap he went out).
+                wreck = wreck or next((inc for inc in incs if inc.get("lap") and inc.get("driver") == victim
+                                       and inc.get("type") in ("Crash", "Spin", "Flip")), None)
+                if wreck:
+                    wreck["takeout"] = {"by": offender.get("driver"), "victim": victim}
+                    session["takeouts_changed"] = True
                 races = random.choice([1, 1, 1, 2])
                 note = record_suspension(
                     offender.get("driver"), races, "Wrecking another driver", race_name,
@@ -27552,8 +27564,11 @@ def build_race_events(session):
 
     piece_order = {"Big One": 0, "Multi-Car Crash": 1, "Crash": 2, "Tire": 3, "Flip": 4, "Spin": 5, "Late Caution": 6}
     pieces_by_lap = {}
+    takeouts_by_lap = {}
     for inc, group_drivers in groups:
         lap = inc.get("lap")
+        if lap and inc.get("takeout"):
+            takeouts_by_lap[lap] = inc["takeout"]
         kind = inc.get("type")
         driver = inc.get("driver")
         many = len(group_drivers) > 1
@@ -27657,6 +27672,8 @@ def build_race_events(session):
             tag = {"Flip": "Flip", "Spin": "Spin", "Tire": "Tire", "Damage": "Damage"}.get(pieces[0]["kind"], "Crash")
         text = _compose_lap_incident_text(pieces, lap, by_name, names)
         add("race", lap, 0, tag, text, badges[0] if len(badges) == 1 else None, badges if len(badges) > 1 else None)
+        if lap in takeouts_by_lap:
+            events[-1]["_takeout"] = takeouts_by_lap[lap]
         if len({n for p in pieces for n in p["involved"] if n}) >= 2:
             # Reworded once the running order is known (attach_running_orders()):
             # who was ahead of whom, where in the field it happened, and who
@@ -27764,7 +27781,49 @@ def build_race_events(session):
     attach_running_orders(session, events, leader_on)
     for ev in events:
         ev.pop("_recompose", None)
+        takeout = ev.pop("_takeout", None)
+        if takeout and takeout.get("by") and takeout.get("victim"):
+            by, victim = takeout["by"], takeout["victim"]
+            cars = list(ev.get("drivers") or ([ev["driver"]] if ev.get("driver") else []))
+            for name in (by, victim):
+                if name not in cars:
+                    cars.append(name)
+            # Just who took out whom, who else was in it, and who's out --
+            # no other description of the contact.
+            text = f"{by} takes out {victim}!"
+            others = [n for n in cars if n not in (by, victim)]
+            if others:
+                text += f" {_join_list(others)} {'is' if len(others) == 1 else 'are'} also involved."
+            out = [n for n in [victim, by] + others
+                   if _result_is_dnf(by_name.get(n) or {}) and (by_name.get(n) or {}).get("dnf_lap") == ev.get("lap")]
+            if out:
+                text += f" {_join_list(out)} {'is' if len(out) == 1 else 'are'} out of the race."
+            ev["text"] = re.sub(r"(?<=[A-Za-z])\.\.(?!\.)", ".", text)
+            if len(cars) > 1:
+                ev["drivers"], ev["driver"], ev["number"] = cars, None, None
     return events
+
+
+def assign_random_takeouts(session):
+    """Now and then a crash is one driver taking out another, told in the
+    race events as "[driver] takes out [victim]" -- without a suspension
+    (those mark their own wreck; see maybe_process_race_suspensions())."""
+    for inc in session.get("incidents") or []:
+        if inc.get("takeout") or not inc.get("lap"):
+            continue
+        kind = inc.get("type")
+        out = list(inc.get("dnf_drivers") or [])
+        involved = list(inc.get("drivers") or [])
+        if kind in ("Crash", "Spin") and inc.get("driver"):
+            victims = [n for n in out if n != inc["driver"] and n in involved]
+            if victims and random.random() < 0.18:
+                inc["takeout"] = {"by": inc["driver"], "victim": random.choice(victims)}
+        elif kind == "Multi-Car Crash" and out and len(involved) >= 2:
+            victim = random.choice(out)
+            others = [n for n in involved if n != victim]
+            pool = [n for n in others if n not in out] or others
+            if pool and random.random() < 0.10:
+                inc["takeout"] = {"by": random.choice(pool), "victim": victim}
 
 
 # Incidents that cost the cars in them track position (the ones that keep
@@ -28818,6 +28877,7 @@ def run_race(session):
     determine_fastest_lap(session)
     move_fastest_lap_off_cautions(session)
     decide_red_flags(session)
+    assign_random_takeouts(session)
     session["race_events"] = build_race_events(session)
     session["race_done"] = True
 
@@ -28896,6 +28956,9 @@ def run_race(session):
         decide_red_flags(session)
         session["race_events"] = build_race_events(session)
     new_suspensions = maybe_process_race_suspensions(session)
+    if session.pop("takeouts_changed", False):
+        # A suspension names who took out whom: rebuild the events with it.
+        session["race_events"] = build_race_events(session)
     session["rookie_of_race"] = get_rookie_of_race(session)
     add_cup_playoff_points(session)
     if championship_format == "playoffs":
@@ -36572,6 +36635,14 @@ def is_international_series(key):
     return (extra_series_defs.get(key) or {}).get("category") == "international"
 
 
+def extra_series_own_tracks(key):
+    """Whether a series races its own tracks on its own schedule: every
+    International Series, and a Development Series set to (NMBeta 0.0.4.5)
+    -- the rest race at the Cup track on the weekends they're given."""
+    d = extra_series_defs.get(key) or {}
+    return d.get("category") == "international" or bool(d.get("own_tracks"))
+
+
 # --- Tracks and schedules -------------------------------------------------------
 
 def _cup_track_copy(track_name):
@@ -36662,7 +36733,7 @@ def _name_extra_slots(slots, key=None):
         visits[slot["track"]] = visit + 1
         short = slot["type"] == "short_track"
         full = int((d.get("short_track_laps") if short else d.get("race_miles")) or 150)
-        intl = d.get("category") == "international"
+        intl = extra_series_own_tracks(key)
         distance = max(EXTRA_SERIES_MIN_DISTANCE, full - EXTRA_SERIES_REPEAT_VISIT_CUT * visit) if visit and intl else full
         if short:
             slot["laps"] = distance
@@ -36682,10 +36753,10 @@ def build_extra_series_plan(key):
     d = extra_series_defs[key]
     weeks_in_season = len(schedule)
     slots = []
-    if d.get("category") == "international":
+    if extra_series_own_tracks(key):
         weekends = extra_series_weekends(key)
         weeks = extra_series_season_weeks(key, len(weekends))
-        for week, group in zip(weeks, weekends):
+        for week, group in align_weekends_with_cup(list(zip(weeks, weekends))):
             for j, track_name in enumerate(group):
                 slots.append(_make_extra_slot(key, extra_track_info(key, track_name), week, j + 1, len(group)))
     else:
@@ -36755,7 +36826,7 @@ def extra_series_season_weeks(key, count=None):
     d = extra_series_defs[key]
     year = current_year
     candidates = _extra_week_candidates(key)
-    intl = d.get("category") == "international"
+    intl = extra_series_own_tracks(key)
 
     def initial():
         if intl:
@@ -36852,6 +36923,59 @@ def fit_extra_series_results_history(key):
         st["results_history"] = kept + [None] * (len(plan) - len(kept))
 
 
+def align_weekends_with_cup(pairs, min_week=0):
+    """[(week, weekend's tracks)] -> the same weekends, sorted by week, with
+    each weekend at a track Cup races this season moved to Cup's weekend
+    there (NMBeta 0.0.4.6): Cup at Mexico City puts the Mexico Series'
+    Mexico City race on that weekend too. The other weekends keep their
+    order over the weeks left. A track it races more often than Cup does
+    keeps its other weekends with the rest."""
+    pairs = [(int(w), g) for w, g in pairs]
+    cup_weeks = {}
+    for i, race in enumerate(schedule):
+        if i >= min_week and race.get("name"):
+            cup_weeks.setdefault(race["name"], []).append(i)
+    claimed, matched = set(), {}
+    for idx, (week, group) in enumerate(pairs):
+        options = [w for w in cup_weeks.get(group[0] if group else None, []) if w not in claimed]
+        if options:
+            target = min(options, key=lambda w: (abs(w - week), w))
+            claimed.add(target)
+            matched[idx] = target
+    if not matched:
+        return sorted(pairs, key=lambda p: p[0])
+    # The weeks for the rest: the original ones, less Cup's weeks now taken,
+    # plus the weeks the moved weekends left.
+    pool = [w for idx, (w, _g) in enumerate(pairs) if idx not in matched]
+    for idx, target in matched.items():
+        if target in pool:
+            pool.remove(target)
+            pool.append(pairs[idx][0])
+    pool = sorted(w for w in pool if w not in claimed) + sorted(w for w in pool if w in claimed)
+    out = [(target, pairs[idx][1]) for idx, target in matched.items()]
+    rest = [g for idx, (_w, g) in enumerate(pairs) if idx not in matched]
+    out += list(zip(pool, rest))
+    return sorted(out, key=lambda p: p[0])
+
+
+def _cup_weekend_misses(plan, ran):
+    """Whether a not-yet-run race of a series on its own tracks could sit on
+    a Cup weekend at its track and doesn't."""
+    future = {}
+    for i in range(current_race, len(schedule)):
+        if schedule[i].get("name"):
+            future.setdefault(schedule[i]["name"], set()).add(i)
+    open_slots = [s for i, s in enumerate(plan) if i not in ran and s.get("race_in_weekend", 1) == 1]
+    for track, weeks in future.items():
+        mine = [s for s in open_slots if s["track"] == track]
+        if not mine:
+            continue
+        on_cup = sum(1 for s in mine if s["week"] in weeks)
+        if on_cup < min(len(mine), len(weeks)):
+            return True
+    return False
+
+
 def replan_extra_series(key, force=False):
     """After the Cup schedule (or this series' schedule) changes mid-
     season: races already run stay; the rest are laid out again over the
@@ -36862,9 +36986,13 @@ def replan_extra_series(key, force=False):
     ran = [i for i, slot in enumerate(plan) if i < len(history) and history[i]]
     weeks_in_season = len(schedule)
     stale = any(s["week"] >= weeks_in_season for s in plan)
-    if extra_series_defs[key].get("category") != "international":
+    if not extra_series_own_tracks(key):
         stale = stale or any(s["week"] < weeks_in_season and s["track"] != schedule[s["week"]].get("name")
                              for i, s in enumerate(plan) if i not in ran)
+    else:
+        # A track it shares with Cup whose race isn't on the Cup weekend
+        # there (the Cup schedule changed): lay the rest out again.
+        stale = stale or _cup_weekend_misses(plan, ran)
     if not (force or stale):
         return False
     fresh = build_extra_series_plan(key)
@@ -36874,7 +37002,7 @@ def replan_extra_series(key, force=False):
         kept = plan[:max(ran) + 1]
         first_open = kept[-1]["week"] + (0 if kept[-1]["race_in_weekend"] < kept[-1]["weekend_races"] else 1)
         first_open = max(first_open, current_race)
-        if extra_series_defs[key].get("category") == "international":
+        if extra_series_own_tracks(key):
             done = len(kept)
             rest_rounds = [s["track"] for s in fresh][done:] if len(fresh) > done else []
             per = max(1, int(extra_series_defs[key].get("races_per_weekend") or 1))
@@ -36887,7 +37015,7 @@ def replan_extra_series(key, force=False):
             groups = [rest_rounds[i:i + per] for i in range(0, len(rest_rounds), per)]
             span = max(0, weeks_in_season - first_open)
             weeks = [first_open + w for w in spread_weeks(len(groups), span)]
-            for week, group in zip(weeks, groups):
+            for week, group in align_weekends_with_cup(list(zip(weeks, groups)), first_open):
                 for j, track_name in enumerate(group):
                     tail.append(_make_extra_slot(key, extra_track_info(key, track_name), week, j + 1, len(group)))
             new_plan = kept + tail
@@ -37111,7 +37239,7 @@ def extra_series_track_mix(key):
     """{track type: share of the series' races} (dirt counts as short
     track)."""
     d = extra_series_defs.get(key) or {}
-    if d.get("category") == "international":
+    if extra_series_own_tracks(key):
         types = [extra_track_info(key, t)["type"] for t in d.get("rounds") or [] if t in (d.get("tracks") or {})]
     else:
         types = [slot["type"] for slot in extra_series_plan(key)]
@@ -37451,7 +37579,7 @@ def apply_extra_series_definition_change(key):
     return False
 
 
-def create_extra_series(name, category, country=None, races_per_weekend=1, countries=None):
+def create_extra_series(name, category, country=None, races_per_weekend=1, countries=None, own_tracks=False):
     """A new (empty) series of the player's: International (in a country,
     or "Europe") or Development (U.S. drivers, at Cup weekends). Off until
     turned on. Returns its key."""
@@ -37470,6 +37598,8 @@ def create_extra_series(name, category, country=None, races_per_weekend=1, count
         "tracks": {}, "rounds": [], "weeks": [], "race_miles": EXTRA_SERIES_RACE_MILES,
         "short_track_laps": EXTRA_SERIES_SHORT_TRACK_LAPS,
         "full_time_range": list(EXTRA_SERIES_FULL_TIME_RANGE), "order": 100 + n, "created_year": current_year,
+        # A Development Series on its own tracks (International ones always are).
+        "own_tracks": bool(own_tracks) and category != "international",
     }
     series_enabled[key] = False
     _extra_state(key)
@@ -40493,7 +40623,7 @@ def repair_doubleheader_rounds():
     those rounds becomes a weekend of its own with two races at its track
     (from the next plan on; a season already laid out keeps its races)."""
     for key, d in (extra_series_defs or {}).items():
-        if d.get("category") != "international" or int(d.get("races_per_weekend") or 1) < 2 or d.get("doubleheaders_checked"):
+        if not extra_series_own_tracks(key) or int(d.get("races_per_weekend") or 1) < 2 or d.get("doubleheaders_checked"):
             continue
         d["doubleheaders_checked"] = True
         rounds = [t for t in d.get("rounds") or []]
@@ -40574,3 +40704,23 @@ def repair_owner_chase_seed_points():
         table.sort(reverse=True)
         if all(1000 <= v <= 100000 for v in table):
             chase["seed_points"] = table
+
+
+def align_extra_series_plans_on_load():
+    """Saves from before NMBeta 0.0.4.6: a series on its own tracks that
+    hasn't raced yet this season gets its season laid out again, so its
+    races at Cup tracks fall on Cup's weekends there (one that has raced
+    keeps this season as it is; next season lines up)."""
+    for key in EXTRA_SERIES_KEYS:
+        try:
+            if not extra_series_own_tracks(key):
+                continue
+            plans = _extra_state(key)["plans"]
+            plan = plans.get(current_year)
+            history = _extra_state(key)["results_history"]
+            if not plan or any(history[:len(plan)]):
+                continue
+            if _cup_weekend_misses(plan, []):
+                replan_extra_series(key, force=True)
+        except Exception:
+            pass

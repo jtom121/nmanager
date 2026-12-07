@@ -8522,6 +8522,7 @@ def api_series_info():
             # The label its results and stats are saved under.
             "label": engine.LOWER_SERIES_LABELS.get(key, "Cup Series"),
             "category": "cup" if key == "cup" else extra.get("category", "developmental"),
+            "own_tracks": key != "cup" and engine.extra_series_own_tracks(key),
             "country": ", ".join(engine.extra_series_countries(key)) if extra else None,
             "custom": bool(extra) and not extra.get("builtin"),
             "races_per_weekend": extra.get("races_per_weekend", 1),
@@ -8564,6 +8565,7 @@ def _extra_series_detail(key):
         "key": key,
         "name": engine.get_series_name(key),
         "category": d.get("category"),
+        "own_tracks": engine.extra_series_own_tracks(key),
         "country": d.get("country"),
         "countries": engine.extra_series_countries(key),
         "builtin": bool(d.get("builtin")),
@@ -8631,7 +8633,8 @@ def api_extra_series_action(action, key=None, data=None):
             if category == "international" and (not countries or any(c not in (["Europe"] + engine.FOREIGN_COUNTRIES) for c in countries)):
                 return None, "Pick the countries the series' drivers come from."
             key = engine.create_extra_series(name, category, countries[0] if countries else None,
-                                             data.get("races_per_weekend") or 1, countries=countries)
+                                             data.get("races_per_weekend") or 1, countries=countries,
+                                             own_tracks=bool(data.get("own_tracks")))
             engine.log_commissioner_action("series", f"{name} created ({'International' if category == 'international' else 'Development'})", series=key)
             return {"series": api_series_info(), "detail": _extra_series_detail(key)}, None
         if key not in engine.extra_series_defs:
@@ -8690,6 +8693,11 @@ def api_extra_series_action(action, key=None, data=None):
                     return None, "Full-time drivers: between 5 and 36 (fewest first)."
                 d["full_time_range"] = [low, high]
                 changed.append("full-time drivers")
+            if "own_tracks" in data and not d.get("builtin") and d.get("category") != "international":
+                own = bool(data.get("own_tracks"))
+                if own != bool(d.get("own_tracks")):
+                    d["own_tracks"] = own
+                    changed.append("own tracks" if own else "Cup schedule")
             if "countries" in data and not d.get("builtin") and d.get("category") == "international":
                 countries = list(dict.fromkeys(data.get("countries") or []))
                 if not countries or any(c not in (["Europe"] + engine.FOREIGN_COUNTRIES) for c in countries):
@@ -9133,6 +9141,7 @@ def _series_settings_row(key):
         "key": key,
         "name": engine.get_series_name(key),
         "category": "cup" if key == "cup" else extra.get("category", "developmental"),
+        "own_tracks": key != "cup" and bool(extra) and engine.extra_series_own_tracks(key),
         "builtin": key == "cup" or not extra or bool(extra.get("builtin")),
         "custom": bool(extra) and not extra.get("builtin"),
         "enabled": engine.is_series_enabled(key),
@@ -9273,6 +9282,15 @@ def api_update_series_settings(key, data):
                 engine.refresh_series_keys()
                 engine.apply_extra_series_definition_change(key)
                 changed.append(f"type set to {'International' if category == 'international' else 'Developmental'}")
+        if "own_tracks" in data:
+            own = bool(data.pop("own_tracks"))
+            extra = engine.extra_series_defs.get(key)
+            if not extra or extra.get("builtin") or extra.get("category") == "international":
+                raise ValueError("Only a Development Series you made can choose its schedule.")
+            if own != bool(extra.get("own_tracks")):
+                extra["own_tracks"] = own
+                engine.apply_extra_series_definition_change(key)
+                changed.append("schedule set to " + ("its own tracks" if own else "follow the Cup schedule"))
         if "countries" in data:
             extra = engine.extra_series_defs.get(key) or {}
             if extra.get("category") != "international":
@@ -11407,24 +11425,65 @@ def _street_track_names():
     return {r.get("name") or r.get("track") for r in races if engine.is_street_course({"name": r.get("name") or r.get("track"), "race_name": r.get("race_name", "")})}
 
 
-def api_track_history():
-    """History -> Track History: every track in the game and its Cup Series
-    wins leader(s) (pre-league totals plus in-game wins)."""
-    counts = _cup_track_win_counts()
+def _series_scheduled_tracks(series):
+    """This season's tracks for a series other than Cup: {name: type}."""
+    out = {}
+    if series in engine.EXTRA_SERIES_KEYS:
+        for slot in engine.extra_series_plan(series) or []:
+            if slot.get("track"):
+                out.setdefault(slot["track"], slot.get("type"))
+        return out
+    if not engine.is_series_enabled(series):
+        return out
+    for i in range(len(engine.schedule)):
+        if engine.is_lower_series_week(series, i):
+            track = engine.get_series_track(series, i) or {}
+            if track.get("name") and track["name"] != "Unknown":
+                out.setdefault(track["name"], track.get("type"))
+    return out
+
+
+def api_track_history(series="cup"):
+    """History -> Track History for one series: the tracks it has raced at
+    or has on this season's schedule, with its wins leader(s) at each (for
+    Cup, pre-league totals plus in-game wins)."""
     street = _street_track_names()
+    types = _all_track_names()
     rows = []
-    for name, track_type in sorted(_all_track_names().items(), key=lambda kv: kv[0].lower()):
-        leaders, wins = _track_wins_leaders(name, counts)
+    if series == "cup" or series not in engine.ALL_LOWER_SERIES_KEYS:
+        counts = _cup_track_win_counts()
+        scheduled = {r.get("name") for r in engine.schedule}
+        for name, track_type in sorted(types.items(), key=lambda kv: kv[0].lower()):
+            leaders, wins = _track_wins_leaders(name, counts)
+            raced = sum((counts.get(name) or {}).values()) or bool(_seed_track_wins(name))
+            if not raced and name not in scheduled:
+                continue
+            rows.append({
+                "track": name, "type": track_type,
+                # Street courses are road courses in the game, but get their own section.
+                "category": "street_race" if name in street else track_type,
+                "leaders": leaders, "wins": wins,
+                "cup_races": sum((counts.get(name) or {}).values()),
+                "on_schedule": name in scheduled,
+            })
+        return rows
+    wins_by_track = {}
+    for win in _lower_series_win_stream(series):
+        if win.get("track") and win.get("driver"):
+            per = wins_by_track.setdefault(win["track"], {})
+            per[win["driver"]] = per.get(win["driver"], 0) + 1
+    scheduled = _series_scheduled_tracks(series)
+    for name in sorted(set(wins_by_track) | set(scheduled), key=str.lower):
+        per = wins_by_track.get(name) or {}
+        best = max(per.values()) if per else 0
+        track_type = types.get(name) or scheduled.get(name)
         rows.append({
-            "track": name,
-            "type": track_type,
-            # Track History's sections: street courses are road courses in
-            # the game, but get their own section.
+            "track": name, "type": track_type,
             "category": "street_race" if name in street else track_type,
-            "leaders": leaders,
-            "wins": wins,
-            "cup_races": sum((counts.get(name) or {}).values()),
-            "on_schedule": any(r.get("name") == name for r in engine.schedule),
+            "leaders": sorted(d for d, w in per.items() if w == best) if per else [],
+            "wins": best,
+            "races": sum(per.values()),
+            "on_schedule": name in scheduled,
         })
     return rows
 
@@ -11848,6 +11907,7 @@ def api_export_series(key):
         "category": d.get("category"),
         "countries": list(d.get("countries") or []),
         "races_per_weekend": int(d.get("races_per_weekend") or 1),
+        "own_tracks": bool(d.get("own_tracks")),
         "tracks": tracks,
         "rounds": list(d.get("rounds") or []),
         "weeks": [int(w) + 1 for w in d.get("weeks") or []],
@@ -11879,7 +11939,8 @@ def api_import_series(data):
         name, n = f"{base} ({n})", n + 1
     try:
         key = engine.create_extra_series(name, category, countries[0] if countries else None,
-                                         data.get("races_per_weekend") or 1, countries=countries or None)
+                                         data.get("races_per_weekend") or 1, countries=countries or None,
+                                         own_tracks=bool(data.get("own_tracks")))
     except ValueError as exc:
         return None, str(exc)
     d = engine.extra_series_defs[key]

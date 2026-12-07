@@ -114,6 +114,8 @@ export function useSeriesInfo() {
     // Every lower series, running or not (their stats stay on drivers' pages).
     allLower: order,
     category,
+    // Races its own tracks (International, or a Development Series set to).
+    ownTracks: (key) => category(key) === 'international' || !!byKey[key]?.own_tracks,
     row: (key) => byKey[key],
     // The series whose results/stats are saved under this label.
     keyForLabel: (label) => byLabel[label] || DEFAULT_KEY_BY_LABEL[label] || null,

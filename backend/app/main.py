@@ -1651,11 +1651,11 @@ def history_race_winner_lower(series: str, q: str = ""):
 
 
 @app.get("/api/history/tracks")
-def history_tracks():
+def history_tracks(series: str = "cup"):
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return api.api_track_history()
+        return api.api_track_history(series)
 
 
 @app.get("/api/history/tracks/{track_name}")

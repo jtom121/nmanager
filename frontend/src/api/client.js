@@ -372,7 +372,7 @@ export const api = {
   historyRaceWinnerByDriver: (q) => get(`/api/history/race-winner/by-driver?q=${encodeURIComponent(q)}`),
   historyRaceWinnerMulti: (q) => get(`/api/history/race-winner/multi?q=${encodeURIComponent(q)}`),
   historyRaceWinnerLower: (series, q) => get(`/api/history/race-winner/lower/${series}?q=${encodeURIComponent(q || '')}`),
-  historyTracks: () => get('/api/history/tracks'),
+  historyTracks: (series = 'cup') => get(`/api/history/tracks?series=${encodeURIComponent(series)}`),
   historyTrackDetail: (track) => get(`/api/history/tracks/${encodeURIComponent(track)}`),
   historySeasonRecap: (year) => get(`/api/history/season-recap/${year}`),
   historySeasonRecapLatest: () => get('/api/history/season-recap-latest'),

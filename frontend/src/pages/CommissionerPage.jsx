@@ -522,6 +522,15 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
   const schedule = (
     <>
       <div className="setting-section">SCHEDULE</div>
+      {!isCup && row.custom && !intl && (
+        <SettingRow label="Tracks">
+          <select className="setting-select" value={row.own_tracks ? 'own' : 'cup'}
+            onChange={(e) => set({ own_tracks: e.target.value === 'own' })}>
+            <option value="cup">Follows the Cup schedule</option>
+            <option value="own">Its own tracks</option>
+          </select>
+        </SettingRow>
+      )}
       <SettingRow label="Track Pool">
         <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'track', row })}>Edit</button>
       </SettingRow>
@@ -822,14 +831,15 @@ function ImportSeriesForm({ onImported }) {
 }
 
 function CreateSeriesForm({ countries, onCreated }) {
-  const [form, setForm] = useState({ name: '', category: 'international', countries: [], races_per_weekend: 1 });
+  const [form, setForm] = useState({ name: '', category: 'international', countries: [], races_per_weekend: 1, own_tracks: false });
+  const ownTracks = form.category === 'international' || form.own_tracks;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const set = (patch) => setForm((p) => ({ ...p, ...patch }));
   const create = async () => {
     setBusy(true); setError(null);
     try {
-      const res = await api.extraSeries('create', null, form);
+      const res = await api.extraSeries('create', null, { ...form, own_tracks: form.category === 'developmental' && form.own_tracks });
       await refreshSeriesInfo();
       setForm((p) => ({ ...p, name: '' }));
       onCreated(res.detail.key);
@@ -841,7 +851,8 @@ function CreateSeriesForm({ countries, onCreated }) {
       <div className="section-heading">CREATE A SERIES</div>
       <p className="muted" style={{ marginTop: 0 }}>
         An International Series races its own tracks with drivers from the countries you pick; a
-        Development Series races at the Cup track on the weekends you pick, with its own U.S. drivers. Both work like
+        Development Series races with its own U.S. drivers, either at the Cup track on the weekends you pick or, if you
+        give it its own tracks, on a schedule of its own like an International Series. Both work like
         the EV and Junior Series: drivers in their own cars, no stages or Chase. A new series starts off -- add its
         tracks and schedule, then turn it on.
       </p>
@@ -853,7 +864,14 @@ function CreateSeriesForm({ countries, onCreated }) {
             <option value="international">International Series</option>
             <option value="developmental">Development Series</option>
           </select></label>
-        {form.category === 'international' && (
+        {form.category === 'developmental' && (
+          <label style={{ fontSize: '0.9rem' }}>Schedule:<br />
+            <select value={form.own_tracks ? 'own' : 'cup'} style={{ width: '100%' }} onChange={(e) => set({ own_tracks: e.target.value === 'own' })}>
+              <option value="cup">Follow the Cup schedule</option>
+              <option value="own">Its own tracks</option>
+            </select></label>
+        )}
+        {ownTracks && (
           <>
             <label style={{ fontSize: '0.9rem' }}>Races per weekend:<br />
               <select value={form.races_per_weekend} style={{ width: '100%' }} onChange={(e) => set({ races_per_weekend: parseInt(e.target.value, 10) })}>
@@ -931,6 +949,8 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
   if (error && !detail) return <ErrorBox error={error} />;
   if (!detail) return <Loading />;
   const intl = detail.category === 'international';
+  // Its own tracks and schedule (International, or a Development Series set to).
+  const own = !!detail.own_tracks || intl;
   const move = (i, d) => setRounds((r) => {
     const next = [...r]; const j = i + d;
     if (j < 0 || j >= next.length) return r;
@@ -947,7 +967,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
 
       <div className="section-heading">SETTINGS</div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(9rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
-        {intl && (
+        {own && (
           <label style={{ fontSize: '0.9rem' }}>Races per weekend:<br />
             <select value={per} style={{ width: '100%' }} onChange={(e) => setSettings((p) => ({ ...p, races_per_weekend: parseInt(e.target.value, 10) }))}>
               <option value={1}>One</option><option value={2}>Two</option>
@@ -973,13 +993,13 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
       {intl && detail.builtin && <p className="muted" style={{ marginTop: 0 }}>Drivers from: {detail.countries.join(', ')}</p>}
       <div className="cta-row">
         <button className="cta secondary" disabled={busy || (intl && !detail.builtin && !(settings.countries || []).length)} onClick={() => call('update', {
-          ...(intl ? { races_per_weekend: per } : {}), race_miles: settings.race_miles, short_track_laps: settings.short_track_laps,
+          ...(own ? { races_per_weekend: per } : {}), race_miles: settings.race_miles, short_track_laps: settings.short_track_laps,
           full_time_range: [settings.ft_low, settings.ft_high],
           ...(intl && !detail.builtin ? { countries: settings.countries } : {}),
         }, 'Settings saved.')}>SAVE SETTINGS</button>
       </div>
 
-      {intl ? (
+      {own ? (
         <>
           <div className="section-heading">TRACKS</div>
           <div className="table-scroll">

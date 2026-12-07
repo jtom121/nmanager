@@ -435,11 +435,12 @@ function SeriesRaceBox({ title, keys, weekKey, active, setActive, openDriver, in
     const name = series.name(key).toUpperCase();
     if (status?.races && status.races.length) {
       status.races.forEach((race) => {
-        const where = international ? `${name} @ ${race.track.toUpperCase()}` : name;
+        const own = international || series.ownTracks(key);
+        const where = own ? `${name} @ ${race.track.toUpperCase()}` : name;
         buttons.push({
           id: `${key}:${race.slot}`, key, slot: race.slot, on: true, done: race.already_run,
           // A doubleheader's two races by their names ("@ SPAIN 150", "@ SPAIN 125").
-          label: race.weekend_races > 1 && international ? `${name} @ ${race.race_name.toUpperCase()}` : where,
+          label: race.weekend_races > 1 && own ? `${name} @ ${race.race_name.toUpperCase()}` : where,
         });
       });
     } else if (!international || !status) {

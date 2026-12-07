@@ -831,6 +831,7 @@ def load_state(state: dict):
     engine.ensure_prospect_potentials()
     engine.repair_owner_bonus_points()
     engine.repair_owner_chase_seed_points()
+    engine.align_extra_series_plans_on_load()
     if engine.player_team_exists():
         engine.ensure_crew_chief_market()
     # Caches built from the previous game's history don't carry over (ids
