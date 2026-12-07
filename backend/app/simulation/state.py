@@ -899,6 +899,7 @@ def load_state(state: dict):
     engine.apply_late_cup_career_seeds()
     # Every driver's home state/country (added later; same value each load).
     engine.ensure_driver_homes()
+    engine.normalize_family_links()
     # The league's charter count (added later), so lost charters come back.
     engine.init_league_charter_total(from_save=True)
     # ARCA Series (added later): results list sized to the schedule, and a

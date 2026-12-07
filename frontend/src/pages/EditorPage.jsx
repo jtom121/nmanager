@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../api/client';
-import { useApiData } from '../api/useApiData';
+import { useApiData, useSeriesInfo } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
 import NumberBadge from '../components/NumberBadge';
 import ConfirmDialog, { isConfirmSkipped } from '../components/ConfirmDialog';
@@ -177,6 +177,40 @@ export function randomizeDriverRatings(setEdits) {
   }));
 }
 
+// The series a driver races (Editor + driver card). Cup is by a seat (Move
+// to Team / Promote); picking another series for a Cup driver frees his seat.
+export function SeriesField({ currentKey, isPlayer, setEdits }) {
+  const series = useSeriesInfo();
+  const options = (series.info?.series || []).filter((row) => row.editor_pick);
+  const [value, setValue] = useState(currentKey || '');
+  if (isPlayer || !options.length) return null;
+  const known = options.some((o) => o.key === currentKey) || currentKey === 'cup';
+  return (
+    <div style={{ marginBottom: '0.5rem' }}>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>SERIES</div>
+      <select value={value} style={{ width: '100%' }}
+        onChange={(e) => {
+          setValue(e.target.value);
+          setEdits((p) => {
+            const next = { ...p };
+            if (e.target.value && e.target.value !== currentKey) next.series = e.target.value;
+            else delete next.series;
+            return next;
+          });
+        }}>
+        {currentKey === 'cup' && <option value="cup">Cup Series</option>}
+        {!known && <option value={currentKey || ''}>{currentKey ? series.name(currentKey) : '—'}</option>}
+        {options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}
+      </select>
+      {currentKey === 'cup' && value && value !== 'cup' && (
+        <p className="muted" style={{ fontSize: '0.9rem', margin: '0.25rem 0 0' }}>
+          Saving takes this driver out of their Cup seat and makes them a free agent racing there.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function DriverRow({ driver, teams, nameLists, onRefresh }) {
   const [expanded, setExpanded] = useState(false);
   const [edits, setEdits] = useState({});
@@ -255,6 +289,9 @@ function DriverRow({ driver, teams, nameLists, onRefresh }) {
                 </button>
               </div>
             </>
+          )}
+          {!driver.is_retired && (
+            <SeriesField currentKey={driver.series_key} isPlayer={driver.is_player} setEdits={setEdits} />
           )}
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>GENDER</div>
           <select defaultValue={driver.gender || 'male'} style={{ width: '100%', marginBottom: '0.5rem' }}

@@ -4717,6 +4717,9 @@ def get_driver_lower_series(name):
     """
     if is_ev_specialist(get_lower_series_source(name)):
         return "EV Series"
+    pinned = pinned_lower_series(get_lower_series_source(name))
+    if pinned:
+        return pinned
     own_series = extra_series_of(get_lower_series_source(name))
     if own_series:
         return LOWER_SERIES_LABELS[own_series]
@@ -8471,6 +8474,8 @@ def update_lower_series_advancement():
         else:
             text = f"{name} moves up to the Truck Series after finishing P{row['position']} in ARCA points."
         record_offseason_event("lower_series_promotion", text, driver=name)
+
+    promoted += promote_from_feeder_series(next_year)
 
     # Keep the National Series from overfilling (see
     # NATIONAL_SERIES_FULL_TIME_CEILING). Only drivers who'd be in Trucks
@@ -34977,6 +34982,15 @@ def get_driver_family_links(driver_name):
                 if b not in brothers:
                     brothers.append(b)
 
+    # Siblings both ways: anyone who lists him, and anyone with the same
+    # parent (see normalize_family_links(), which also saves these).
+    for record in _all_family_records():
+        other = record.get("name")
+        if not other or other == driver_name or other in brothers:
+            continue
+        if driver_name in (record.get("brothers") or []) or (own_father and record.get("father") == own_father):
+            brothers.append(other)
+
     sons = []
     for record in drivers:
         if record.get("father") == driver_name and record.get("name") not in sons:
@@ -35116,7 +35130,6 @@ def get_driver_bio_info(driver_name):
             "birth_year": birth_year,
             "age": age,
             "team": development_team if development_team.lower() != "none" else "Unsigned",
-            "display_team": None if true_prospect or not own_series else get_series_name(own_series),
             "manufacturer": prospect_record.get("manufacturer", "Unknown"),
             "number": None,
             # A W/International/Commissioner series driver (any age) or
@@ -41926,6 +41939,17 @@ def driver_country(source):
     return home.split(", ")[-1].strip() or None
 
 
+def country_of_driver(name):
+    """Any driver's country by name -- active, prospect, retired or a
+    tournament invitee (a retired driver keeps his)."""
+    for record in _driver_home_records(name):
+        country = driver_country(record)
+        if country:
+            return country
+    home = get_driver_home(name)
+    return home.split(", ")[-1].strip() if home else None
+
+
 def _tournament_candidates():
     """{name: source} of everyone who could be invited: the Cup list (free
     agents too), every series' drivers and prospects, and the generated
@@ -42055,9 +42079,12 @@ def olympic_medals():
             if not rows or (int(year) == current_year and any(not x for x in _extra_state(key)["results_history"])):
                 continue  # this year's Games still running
             rows.sort(key=lambda kv: (-(kv[1].get("points") or 0), -(kv[1].get("wins") or 0), kv[0]))
-            sources = _tournament_candidates()
-            out[int(year)] = [(n, driver_country(sources.get(n) or get_driver_data(n) or get_lower_series_source(n) or {}))
-                              for n, _r in rows[:3]]
+            # Each medalist's country is kept as it was when he won it.
+            kept = _extra_state(key).setdefault("medal_countries", {}).setdefault(str(year), {})
+            for n, _r in rows[:3]:
+                if not kept.get(n):
+                    kept[n] = driver_country(_tournament_candidates().get(n)) or country_of_driver(n)
+            out[int(year)] = [(n, kept.get(n)) for n, _r in rows[:3]]
     return out
 
 
@@ -42112,10 +42139,257 @@ FLAG_NUMBER_COLORS = {
 
 def flag_number_colors(name):
     """{bg, text, border} in the driver's country's flag colors, or None."""
-    source = get_driver_data(name) or next((p for p in prospects if p.get("name") == name), None) \
-        or next((o for o in iroc_outsiders() if o.get("name") == name), None)
-    country = driver_country(source)
+    country = country_of_driver(name)
     if country == "United States":
         country = "USA"
     trio = FLAG_NUMBER_COLORS.get(country)
     return {"bg": trio[0], "text": trio[1], "border": trio[2]} if trio else None
+
+
+
+# --- Editor: a driver's series ----------------------------------------------------
+# A driver put in the National, Truck or ARCA Series from the Editor stays
+# there (series_pin) -- except that he still moves up on results the way
+# everyone does (update_lower_series_advancement()).
+PINNABLE_LOWER_SERIES = ("national", "truck", "arca")
+
+
+def pinned_lower_series(source):
+    if not isinstance(source, dict):
+        return None
+    pin = source.get("series_pin")
+    if pin not in PINNABLE_LOWER_SERIES:
+        return None
+    if pin == "national" or is_national_series_locked_in(source):
+        return "National Series"
+    if pin == "truck" or source.get("earned_truck_series"):
+        return "Truck Series"
+    return "ARCA Series"
+
+
+def editor_series_options():
+    """Series a driver can be put in from the Editor (Cup is by a seat;
+    Junior goes by age, Senior by retirement; tournaments are invitations)."""
+    keys = [k for k in ALL_LOWER_SERIES_KEYS
+            if k not in ("junior", "senior") and not is_tournament(k) and is_series_enabled(k)
+            and (k in PINNABLE_LOWER_SERIES or extra_series_roster(k) not in ("senior", "iroc"))]
+    return [{"key": k, "label": get_series_name(k)} for k in keys]
+
+
+def driver_series_key(name):
+    """'cup' for a Cup seat holder, else his lower series' key (or None)."""
+    if name in get_full_time_cup_seat_holder_names():
+        return "cup"
+    label = get_driver_lower_series(name)
+    if label:
+        return LOWER_SERIES_KEY_BY_LABEL.get(label)
+    return "cup" if name in get_cup_seat_holder_names() else None
+
+
+def set_driver_series(name, key):
+    """Put a driver in another series (from the Editor). A Cup driver loses
+    his seat and becomes a free agent racing there. Returns an error or None."""
+    if key not in {o["key"] for o in editor_series_options()}:
+        return f"Can't put a driver in {get_series_name(key) if key in SERIES_KEYS else key}."
+    source = get_lower_series_source(name)
+    if not source:
+        return f"Driver '{name}' not found."
+    if source.get("is_player"):
+        return "Your own driver can't be moved to another series."
+    if name in get_cup_seat_holder_names():
+        remove_driver_from_all_teams(name)
+        if not any(p is source for p in prospects) and name not in free_agents:
+            free_agents.append(name)
+    old_extra = extra_series_of(source)
+    for flag in ("series_only", "ev_only", "series_pin"):
+        source.pop(flag, None)
+    if key == "ev":
+        source["ev_only"] = True
+    elif key in PINNABLE_LOWER_SERIES:
+        source["series_pin"] = key
+        if key != "national":
+            source.pop("national_series_since", None)
+            source.pop("earned_national_series", None)
+        if key == "arca":
+            source.pop("earned_truck_series", None)
+    else:
+        source["series_only"] = key
+    # A series already under way this season takes him full-time now.
+    for k in EXTRA_SERIES_KEYS:
+        chosen = _extra_state(k)["full_time"].get(current_year)
+        if chosen is None:
+            continue
+        if k == old_extra and name in chosen:
+            chosen.remove(name)
+        if k == key and name not in chosen:
+            chosen.append(name)
+    try:
+        reset_current_year_lower_series_numbers(name=name)
+    except Exception:
+        pass
+    return None
+
+
+
+def _all_family_records():
+    return [r for r in list(drivers) + list(prospects) + list(retired_drivers_history) if isinstance(r, dict) and r.get("name")]
+
+
+def normalize_family_links():
+    """Make every sibling link two-way (and whole): brothers/sisters listed on
+    either side, sharing a parent, or siblings of siblings all list each
+    other on every record they have. Idempotent."""
+    records = _all_family_records()
+    by_name = {}
+    for r in records:
+        by_name.setdefault(r["name"], []).append(r)
+    parent_of = {}
+    for r in records:
+        if r.get("father") and r["name"] not in parent_of:
+            parent_of[r["name"]] = r["father"]
+    groups = {name: name for name in by_name}
+
+    def find(x):
+        while groups[x] != x:
+            groups[x] = groups[groups[x]]
+            x = groups[x]
+        return x
+
+    def union(a, b):
+        if a in groups and b in groups:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                groups[ra] = rb
+
+    first_child = {}
+    for r in records:
+        for b in r.get("brothers") or []:
+            union(r["name"], b)
+        father = parent_of.get(r["name"])
+        if father:
+            if father in first_child:
+                union(r["name"], first_child[father])
+            else:
+                first_child[father] = r["name"]
+    members = {}
+    for name in by_name:
+        members.setdefault(find(name), []).append(name)
+    for family in members.values():
+        if len(family) > 1:
+            _sync_sibling_parent_and_home(family, by_name)
+    for name, recs in by_name.items():
+        family = members[find(name)]
+        # Keep any listed sibling we have no record of (a real-life one).
+        for r in recs:
+            extra = [b for b in (r.get("brothers") or []) if b not in by_name and b != name]
+            siblings = sorted(n for n in family if n != name) + extra
+            if siblings or r.get("brothers"):
+                r["brothers"] = siblings
+
+
+
+def _sync_sibling_parent_and_home(family, by_name, home_from=None):
+    """Siblings share one parent and one home: the parent most of them list
+    (ties: the eldest's), and the home of the real-life one among them
+    (else their parent's, if he's in the game, else the eldest's) -- or
+    home_from's, when the Editor just changed his."""
+    ages = {n: max((r.get("age") or 0) for r in by_name[n]) for n in family}
+    eldest_first = sorted(family, key=lambda n: (-ages[n], n))
+    fathers = [next((r.get("father") for r in by_name[n] if r.get("father")), None) for n in eldest_first]
+    named = [f for f in fathers if f]
+    father = max(named, key=lambda f: (named.count(f), -named.index(f))) if named else None
+    real = [n for n in eldest_first if get_real_driver_home(n)]
+    if home_from in family:
+        home_name = home_from
+    elif real:
+        home_name = real[0]
+    elif father and (father in by_name or get_real_driver_home(father)):
+        home_name = father
+    else:
+        home_name = eldest_first[0]
+    home = get_driver_home(home_name)
+    nationality = next((r.get("nationality") for r in by_name.get(home_name, []) if r.get("nationality")), None)
+    for n in family:
+        for r in by_name[n]:
+            if father and r.get("father") != father and n != father:
+                r["father"] = father
+            if not home:
+                continue
+            r["home"] = home
+            if nationality:
+                r["nationality"] = nationality
+            elif r.get("nationality") and r["nationality"] != home.split(", ")[-1]:
+                r.pop("nationality", None)
+
+
+def sync_siblings_home(name):
+    """After the Editor changes a driver's home: his siblings move with him."""
+    _father, _sons, siblings = get_driver_family_links(name)
+    if not siblings:
+        return
+    by_name = {}
+    for r in _all_family_records():
+        by_name.setdefault(r["name"], []).append(r)
+    family = [n for n in [name] + list(siblings) if n in by_name]
+    if len(family) > 1:
+        _sync_sibling_parent_and_home(family, by_name, home_from=name)
+
+
+
+# Young standouts in the series with their own drivers (CARS Tour, Modified
+# Tour, Dirt Series, W Series, the International series, yours...) move up
+# to ARCA (or Trucks, if they're already good enough for it) at season's end.
+FEEDER_PROMOTION_MAX_AGE = 25
+FEEDER_RATING_PROMOTION = (68, 23)   # rating, max age: has outgrown the series
+
+
+def promote_from_feeder_series(next_year=None):
+    """Run in the offseason (from update_lower_series_advancement()). In a
+    development series: a full-time champion, 3+ race winner or top-3 points
+    finisher aged 25 or under; in an International series, only its
+    champion. Plus, in either, the best young driver rated past the series
+    (one a year). Returns the names moved up."""
+    moved = []
+    for key in EXTRA_SERIES_KEYS:
+        if is_tournament(key) or extra_series_roster(key) in ("senior", "iroc") or not is_series_enabled(key):
+            continue
+        pool = get_extra_series_pool(key)
+        if not pool:
+            continue
+        intl = is_international_series(key)
+        tiers = ("champion",) if intl else ("champion", "three_wins", "top3")
+        picks = []
+        for row in get_lower_series_standings_rows(key, year=current_year):
+            name = row["driver"]
+            source = pool.get(name)
+            if not source or source.get("is_player") or source.get("age", 99) > FEEDER_PROMOTION_MAX_AGE:
+                continue
+            tier = get_lower_series_season_tier(name, key, current_year)
+            if tier in tiers:
+                picks.append((name, source, tier, row))
+        rating, max_age = FEEDER_RATING_PROMOTION
+        outgrown = sorted((n for n, src in pool.items()
+                           if src.get("skill", 0) >= rating and src.get("age", 99) <= max_age
+                           and not src.get("is_player") and n not in {p[0] for p in picks}),
+                          key=lambda n: (-pool[n].get("skill", 0), n))
+        if outgrown:
+            picks.append((outgrown[0], pool[outgrown[0]], "rating", None))
+        series_name = get_series_name(key)
+        for name, source, tier, row in picks:
+            target = "arca" if get_lower_series_name(source.get("skill", 70)) == "ARCA Series" else "truck"
+            source.pop("series_only", None)
+            source["series_pin"] = target
+            if target == "truck":
+                source["earned_truck_series"] = True
+            moved.append(name)
+            dest = get_series_name(target)
+            if tier == "champion":
+                text = f"{series_name} champion {name} moves up to the {dest}."
+            elif tier == "three_wins":
+                text = f"{name} moves up to the {dest} after a {row['wins']}-win {series_name} season."
+            elif tier == "top3":
+                text = f"{name} moves up to the {dest} after finishing P{row['position']} in {series_name} points."
+            else:
+                text = f"{name} has outgrown the {series_name} and moves up to the {dest}."
+            record_offseason_event("lower_series_promotion", text, driver=name)
+    return moved

@@ -4328,7 +4328,8 @@ def api_driver_lookup(driver_name: str):
             bio["hall_of_fame"] = f"Class of {hof_class}" if hof_class else "No"
     return {
         "name": driver_name,
-        "bio": bio,
+        "bio": {**bio, "series_key": engine.driver_series_key(driver_name),
+                "is_player": bool((engine.get_lower_series_source(driver_name) or {}).get("is_player"))} if isinstance(bio, dict) else bio,
         "card": _driver_card_series_info(driver_name, bio, number_colors),
         "number_colors": number_colors,
         "career_totals": total or {},
@@ -8515,6 +8516,7 @@ def api_series_info():
     """Every series' name and whether it runs this season (and any change
     waiting for next season)."""
     rows = []
+    editor_keys = {o["key"] for o in engine.editor_series_options()}
     for key in engine.SERIES_KEYS:
         extra = engine.extra_series_defs.get(key) or {}
         has_history = key == "cup" or any((engine.lower_series_standings_dict(key) or {}).values())
@@ -8538,6 +8540,8 @@ def api_series_info():
             # Has it ever raced in this save (its stats stay on driver pages).
             "has_history": has_history,
             "can_delete": bool(extra) and not extra.get("builtin") and not engine.extra_series_has_raced(key),
+            # A driver can be put in it from the Editor.
+            "editor_pick": key in editor_keys,
         })
     return {"series": rows, "applies_now": engine.series_toggle_applies_now(),
             "countries": ["Europe"] + sorted(engine.FOREIGN_COUNTRIES)}
@@ -9615,6 +9619,7 @@ def api_editor_get_drivers():
             "brothers": d.get("brothers", []),
             "sons": sons,
             "lower_series": engine.get_driver_lower_series(name),
+            "series_key": engine.driver_series_key(name),
             "lower_series_number": d.get("lower_series_number"),
             "lower_series_number_colors": d.get("lower_series_number_colors"),
         })
@@ -9644,6 +9649,7 @@ def api_editor_get_drivers():
             "brothers": p.get("brothers", []),
             "sons": sons,
             "lower_series": engine.get_driver_lower_series(p.get("name", "")),
+            "series_key": engine.driver_series_key(p.get("name", "")),
             "lower_series_number": p.get("lower_series_number"),
             "lower_series_number_colors": p.get("lower_series_number_colors"),
         })
@@ -9800,7 +9806,17 @@ def api_editor_update_driver(name: str, updates: dict):
                 brothers_list = [str(b).strip() for b in raw if str(b).strip()]
             else:
                 brothers_list = []
+            me = driver_data.get("name", name)
+            # Only the listed ones keep him as a sibling (and get him if new
+            # -- normalize below); a shared parent still makes siblings.
+            for record in engine._all_family_records():
+                if record.get("name") not in brothers_list and me in (record.get("brothers") or []):
+                    record["brothers"] = [b for b in record["brothers"] if b != me]
+                if record.get("name") == me:
+                    record["brothers"] = list(brothers_list)
             driver_data["brothers"] = brothers_list
+        if "father" in updates or "brothers" in updates:
+            engine.normalize_family_links()
 
     def _apply_celebration():
         # Free text that follows "[Winner] celebrates the win" in the Race
@@ -9818,6 +9834,7 @@ def api_editor_update_driver(name: str, updates: dict):
             else:
                 driver_data.pop("home", None)
                 driver_data["home"] = engine.get_driver_home(driver_data.get("name"))
+            engine.sync_siblings_home(driver_data.get("name"))
 
     def _apply_gender():
         if "gender" in updates:
@@ -9857,6 +9874,10 @@ def api_editor_update_driver(name: str, updates: dict):
         _apply_celebration()
         return {"action": "updated", "driver": driver_data.get("name", name), "is_retired": True}, None
 
+    if is_prospect and updates.get("series") and updates["series"] != engine.driver_series_key(name):
+        error = engine.set_driver_series(name, updates["series"])
+        if error:
+            return None, error
     if is_prospect:
         error = _apply_rename()
         if error:
@@ -9871,6 +9892,12 @@ def api_editor_update_driver(name: str, updates: dict):
         _apply_lower_series_number()
         _apply_celebration()
         return {"action": "updated", "driver": driver_data.get("name", name), "is_prospect": True}, None
+
+    # Another series
+    if updates.get("series") and updates["series"] != engine.driver_series_key(name):
+        error = engine.set_driver_series(name, updates["series"])
+        if error:
+            return None, error
 
     # Retire
     if updates.get("retire"):

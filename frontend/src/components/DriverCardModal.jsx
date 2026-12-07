@@ -7,7 +7,7 @@ import LowerSeriesStatsSections from './LowerSeriesStatsSections';
 import CareerTotalsLine from './CareerTotalsLine';
 import LowerSeriesWinsSections from './LowerSeriesWinsSections';
 import StarRating from './StarRating';
-import { DRIVER_STATS, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField } from '../pages/EditorPage';
+import { DRIVER_STATS, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField, SeriesField } from '../pages/EditorPage';
 import ConfirmDialog, { isConfirmSkipped } from './ConfirmDialog';
 import { getSettings } from '../settings';
 
@@ -74,7 +74,9 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver }) {
   const bio = driver.bio || {};
   const card = driver.card || {};
   const showRatings = !bio.is_retired && driver.ratings;
-  const teamLabel = bio.display_team ? 'Series' : bio.is_prospect && bio.seat_status !== 'Injury Substitute' ? 'Affiliated Team' : 'Team';
+  // A prospect's team is his Cup affiliate; any other series driver's is
+  // just his team ("Unsigned" without one).
+  const teamLabel = bio.is_prospect && bio.shows_as_prospect !== false && bio.seat_status !== 'Injury Substitute' ? 'Affiliated Team' : 'Team';
   const teamClickable = onOpenTeam && bio.team && !NON_TEAM_VALUES.includes(bio.team);
   const car = carText(card.car_number, card.car_status);
   const cupCar = card.cup_number !== null && card.cup_number !== undefined ? carText(card.cup_number, card.cup_status) : null;
@@ -88,7 +90,7 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver }) {
       ['Hall of Fame', bio.hall_of_fame],
     ]
     : [
-      [teamLabel, bio.display_team ? bio.display_team : teamClickable
+      [teamLabel, teamClickable
         ? <button className="driver-name-link" onClick={() => onOpenTeam(bio.team)}>{bio.team}</button>
         : bio.team],
       ['Manufacturer', bio.manufacturer && bio.manufacturer !== 'Unknown' ? bio.manufacturer : null],
@@ -195,6 +197,9 @@ function DriverEditPanel({ driverName, isProspect, isRetired, initial, onSaved, 
         onCancel={() => setShowRandomizeConfirm(false)}
       />
 
+      {!isRetired && (
+        <SeriesField currentKey={initial.seriesKey} isPlayer={initial.isPlayer} setEdits={setEdits} />
+      )}
       {isProspect && (
         <>
           <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.5rem' }}>
@@ -342,6 +347,8 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
               contract_years: driver.bio.contract_years,
               team: driver.bio.team,
               showsAsProspect: driver.bio.shows_as_prospect,
+              seriesKey: driver.bio.series_key,
+              isPlayer: !!driver.bio.is_player,
               gender: driver.bio.gender,
               home: driver.bio.home,
               signature_celebration: driver.bio.signature_celebration || '',
