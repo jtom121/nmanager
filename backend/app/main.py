@@ -553,11 +553,12 @@ class NegotiateDriverRequest(BaseModel):
     car_number: str
     salary: int
     years: int
+    stake: bool = False
 
 
 @app.post("/api/team/negotiate-driver")
 def team_negotiate_driver(req: NegotiateDriverRequest):
-    return _team_action(api.api_negotiate_driver, req.driver_name, req.car_number, req.salary, req.years)
+    return _team_action(api.api_negotiate_driver, req.driver_name, req.car_number, req.salary, req.years, req.stake)
 
 
 class CarNumberRequest(BaseModel):
@@ -620,7 +621,7 @@ def team_poach_market(car_number: str):
 
 @app.post("/api/team/poach-offer")
 def team_poach_offer(req: NegotiateDriverRequest):
-    return _team_action(api.api_poach_offer, req.driver_name, req.car_number, req.salary, req.years)
+    return _team_action(api.api_poach_offer, req.driver_name, req.car_number, req.salary, req.years, req.stake)
 
 
 @app.post("/api/team/cancel-poach")
@@ -838,18 +839,71 @@ def race_weekend_run_qualifying():
 
 
 @app.post("/api/race-weekend/race")
-def race_weekend_run_race():
-    """Step 3: Run Race. Completes the race weekend and advances current_race."""
+def race_weekend_run_race(hold: bool = False):
+    """Step 3: Run Race. Completes the race weekend and advances current_race
+    -- or, with hold (the Race Weekend page), keeps the week open until
+    NEXT WEEKEND."""
     global CURRENT_STATE
     require_active_game()
     with game_lock, guarded_state():
         state.load_state(CURRENT_STATE)
         pending = CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY)
-        result, session = api.api_race_weekend_run_race(pending)
+        result, session = api.api_race_weekend_run_race(pending, hold=hold)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
         CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = session
+    return result
+
+
+@app.get("/api/race-weekend/overview")
+def race_weekend_overview(history: str = "cup"):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result = api.api_race_weekend_overview(CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY), history)
+        if result is None:
+            raise HTTPException(status_code=409, detail="Season is complete. Proceed to offseason.")
+        return result
+
+
+@app.post("/api/race-weekend/next-weekend")
+def race_weekend_next_weekend():
+    """NEXT WEEKEND: run whatever's left this week, then move on."""
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock, guarded_state():
+        state.load_state(CURRENT_STATE)
+        pending = CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY)
+        result, _ = api.api_race_weekend_next_weekend(pending)
+        if result is None:
+            raise HTTPException(status_code=409, detail="Season is already complete.")
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+        CURRENT_STATE[state.PENDING_RACE_SESSION_KEY] = None
+    return result
+
+
+@app.get("/api/race-weekend/lower-series/{series}/entry-list")
+def lower_series_entry_list(series: str, slot: Optional[int] = None):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_lower_series_entry_list(series, slot)
+        if error:
+            raise HTTPException(status_code=409, detail=error)
+        return result
+
+
+@app.post("/api/race-weekend/lower-series/{series}/qualify")
+def lower_series_qualify(series: str, slot: Optional[int] = None):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock, guarded_state():
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_lower_series_qualify(series, slot)
+        if error:
+            raise HTTPException(status_code=409, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
 
 

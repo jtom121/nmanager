@@ -263,8 +263,8 @@ export const api = {
   teamManufacturers: () => get('/api/team/manufacturers'),
   manufacturerDecision: (make) => post('/api/team/manufacturer-decision', { make }),
   driverMarket: () => get('/api/team/driver-market'),
-  negotiateDriver: (driverName, carNumber, salary, years) =>
-    post('/api/team/negotiate-driver', { driver_name: driverName, car_number: String(carNumber), salary: Math.round(salary), years }),
+  negotiateDriver: (driverName, carNumber, salary, years, stake = false) =>
+    post('/api/team/negotiate-driver', { driver_name: driverName, car_number: String(carNumber), salary: Math.round(salary), years, stake }),
   releaseDriver: (carNumber) => post('/api/team/release-driver', { car_number: String(carNumber) }),
   offerDecision: (driverName, decision) => post('/api/team/offer-decision', { driver_name: driverName, decision }),
   crewChiefMarket: () => get('/api/team/crew-chief-market'),
@@ -273,8 +273,8 @@ export const api = {
   hireCrewChief: (ccId, carNumber) => post('/api/team/hire-crew-chief', { cc_id: ccId, car_number: String(carNumber) }),
   fireCrewChief: (carNumber) => post('/api/team/fire-crew-chief', { car_number: String(carNumber) }),
   poachMarket: (carNumber) => get(`/api/team/poach-market?car_number=${encodeURIComponent(carNumber)}`),
-  poachOffer: (driverName, carNumber, salary, years) =>
-    post('/api/team/poach-offer', { driver_name: driverName, car_number: String(carNumber), salary: Math.round(salary), years }),
+  poachOffer: (driverName, carNumber, salary, years, stake = false) =>
+    post('/api/team/poach-offer', { driver_name: driverName, car_number: String(carNumber), salary: Math.round(salary), years, stake }),
   cancelPoach: (driverName) => post('/api/team/cancel-poach', { driver_name: driverName }),
   signDevProspect: (driverName) => post('/api/team/sign-dev-prospect', { driver_name: driverName }),
   releaseDevProspect: (driverName) => post('/api/team/release-dev-prospect', { driver_name: driverName }),
@@ -307,7 +307,11 @@ export const api = {
   raceWeekendInfo: () => get('/api/race-weekend'),
   raceWeekendEntryList: () => post('/api/race-weekend/entry-list'),
   raceWeekendRunQualifying: () => post('/api/race-weekend/qualifying'),
-  raceWeekendRunRace: () => post('/api/race-weekend/race'),
+  raceWeekendRunRace: (hold = false) => post(`/api/race-weekend/race${hold ? '?hold=true' : ''}`),
+  raceWeekendOverview: (history = 'cup') => get(`/api/race-weekend/overview?history=${encodeURIComponent(history)}`),
+  raceWeekendNextWeekend: () => post('/api/race-weekend/next-weekend', {}),
+  lowerSeriesEntryList: (series, slot) => get(`/api/race-weekend/lower-series/${series}/entry-list${slot != null ? `?slot=${slot}` : ''}`),
+  lowerSeriesQualify: (series, slot) => post(`/api/race-weekend/lower-series/${series}/qualify${slot != null ? `?slot=${slot}` : ''}`, {}),
   lowerSeriesStatus: (series) => get(`/api/race-weekend/lower-series/${series}/status`),
   lowerSeriesRun: (series, slot) => post(`/api/race-weekend/lower-series/${series}/run${slot != null ? `?slot=${slot}` : ''}`, {}),
   lowerSeriesLastResult: (series) => get(`/api/race-weekend/lower-series/${series}/last-result`),

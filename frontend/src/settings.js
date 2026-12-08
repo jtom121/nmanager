@@ -32,6 +32,32 @@ export const BG_COLORS = {
   teal: { label: 'Teal', base: '#1f4040' },
 };
 
+// Text and heading color presets (the first of each is the default and
+// isn't stored). Text color is --white (all regular text); heading color is
+// --gold, the accent color: headings, buttons, links and highlights.
+export const TEXT_COLORS = {
+  white: { label: 'White', hex: '#e8e6dd' },
+  bright: { label: 'Bright white', hex: '#ffffff' },
+  cream: { label: 'Cream', hex: '#f2e6c4' },
+  silver: { label: 'Silver', hex: '#c4c6cc' },
+  blue: { label: 'Ice blue', hex: '#cfe3ff' },
+  green: { label: 'Mint', hex: '#cdf2d8' },
+};
+export const HEADING_COLORS = {
+  gold: { label: 'Gold', hex: '#c9a04e' },
+  yellow: { label: 'Yellow', hex: '#f0c419' },
+  orange: { label: 'Orange', hex: '#f08a3c' },
+  red: { label: 'Red', hex: '#e0605a' },
+  blue: { label: 'Blue', hex: '#6fa8ff' },
+  green: { label: 'Green', hex: '#5cc489' },
+  white: { label: 'White', hex: '#e8e6dd' },
+};
+
+function resolveColor(value, presets, defaultKey) {
+  if (!value || value === defaultKey) return null;
+  return value.startsWith('#') ? value : presets[value]?.hex || null;
+}
+
 function clampByte(n) {
   return Math.max(0, Math.min(255, n));
 }
@@ -112,6 +138,18 @@ export function applySettings(settings) {
     html.style.removeProperty('--bg-accent');
     html.style.removeProperty('--bg-base');
   }
+
+  applyColorVar(html, '--white', resolveColor(settings.textColor, TEXT_COLORS, 'white'));
+  // The heading color is the app's accent: headings, buttons, links, stars
+  // and every other gold touch (--heading follows --gold).
+  const accent = resolveColor(settings.headingColor, HEADING_COLORS, 'gold');
+  applyColorVar(html, '--gold', accent);
+  applyColorVar(html, '--gold-dim', accent ? scaleHex(accent, 0.62) : null);
+}
+
+function applyColorVar(html, name, hex) {
+  if (hex) html.style.setProperty(name, hex);
+  else html.style.removeProperty(name);
 }
 
 export function saveSettings(partial) {

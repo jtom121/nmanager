@@ -16,6 +16,9 @@ function effectLines(effects) {
   if (effects.speeding) out.push(`Risk of a pit road speeding penalty: ${Math.round(effects.speeding * 100)}%`);
   if (effects.rear) out.push('Starts at the rear (failed inspection)');
   if (effects.rival) out.push(`${effects.rival.driver}: ${effects.rival.race > 0 ? 'fired up' : effects.rival.race < 0 ? 'rattled' : 'in a feud with you'} this race`);
+  if (effects.pit_cars) {
+    Object.entries(effects.pit_cars).forEach(([car, v]) => out.push(`#${car} pit crew: ${v > 0 ? '+' : ''}${v} this weekend`));
+  }
   if (effects.rain_setup) out.push(`${effects.rain_setup === 'wet' ? 'Wet' : 'Dry'} setup: decided by the weather on race day`);
   if (effects.reliability && effects.reliability !== 1) {
     out.push(`Engine failure risk: ${effects.reliability > 1 ? 'higher' : 'lower'} (x${effects.reliability})`);
@@ -283,25 +286,131 @@ function BrakeBiasGame({ view, onSubmit, busy }) {
   );
 }
 
-function PracticeGame({ view, onSend, busy }) {
-  const [balance, setBalance] = useState(5);
-  const laps = view.state?.laps || [];
+function LugNutGame({ onSubmit, busy }) {
+  const [started, setStarted] = useState(null);
+  const [count, setCount] = useState(0);
+  const [misses, setMisses] = useState(0);
+  const [lit, setLit] = useState(0);
+  const next = () => setLit(Math.floor(Math.random() * 5));
+  const tap = (i) => {
+    if (!started) return;
+    if (i !== lit) { setMisses((m) => m + 1); return; }
+    if (count + 1 >= 20) {
+      onSubmit({ seconds: (performance.now() - started) / 1000, misses });
+      setStarted(null);
+      return;
+    }
+    setCount(count + 1);
+    next();
+  };
+  if (!started) {
+    return <div className="cta-row"><button className="cta" disabled={busy} onClick={() => { setCount(0); setMisses(0); next(); setStarted(performance.now()); }}>START THE DRILL</button></div>;
+  }
+  return (
+    <div>
+      <p className="muted" style={{ margin: '0.25rem 0' }}>Wheel {Math.floor(count / 5) + 1} of 4 — nut {(count % 5) + 1} of 5{misses ? ` — ${misses} missed` : ''}</p>
+      <div className="minigame-grid" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
+        {[0, 1, 2, 3, 4].map((i) => (
+          <button key={i} type="button" className={`opt-btn${i === lit ? ' active' : ''}`} onClick={() => tap(i)}>{i === lit ? '●' : '○'}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function FuelPourGame({ onSubmit, busy }) {
+  const [fill, setFill] = useState(0);
+  const [pouring, setPouring] = useState(false);
+  const frame = useRef(null);
+  const level = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  const start = () => {
+    if (busy) return;
+    setPouring(true);
+    const t0 = performance.now() - (level.current / 110) * 2200;
+    const tick = (t) => {
+      const v = Math.min(115, ((t - t0) / 2200) * 110);
+      level.current = v;
+      setFill(v);
+      if (v < 115) frame.current = requestAnimationFrame(tick);
+    };
+    frame.current = requestAnimationFrame(tick);
+  };
+  const stop = () => {
+    if (!pouring) return;
+    cancelAnimationFrame(frame.current);
+    setPouring(false);
+    onSubmit({ fill: level.current });
+  };
+  return (
+    <div>
+      <p style={{ margin: '0.25rem 0', fontSize: '1.4rem', fontWeight: 700 }}>{Math.round(fill)}%</p>
+      <div className="minigame-track">
+        <div className="minigame-zone" style={{ left: `${(93 / 115) * 100}%`, width: `${(7 / 115) * 100}%` }} />
+        <div className="minigame-needle" style={{ left: `${Math.min(100, (fill / 115) * 100)}%` }} />
+      </div>
+      <div className="cta-row">
+        <button className="cta" disabled={busy} style={{ touchAction: 'none', userSelect: 'none' }}
+          onPointerDown={start} onPointerUp={stop} onPointerLeave={stop}>
+          {pouring ? 'POURING… LET GO AT THE LINE' : 'HOLD TO POUR'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function TireAllocGame({ view, onSubmit, busy }) {
+  const [used, setUsed] = useState(3);
   return (
     <div>
       <ul className="minigame-notes">{(view.notes || []).map((n) => <li key={n}>{n}</li>)}</ul>
-      {laps.length > 0 && (
-        <table style={{ maxWidth: '26rem' }}>
-          <thead><tr><th>Lap</th><th>Balance</th><th>Time</th><th>Driver</th></tr></thead>
-          <tbody>{laps.map((l, i) => <tr key={i}><td>{i + 1}</td><td>{l.balance}</td><td>{l.time.toFixed(3)}</td><td>{l.feel}</td></tr>)}</tbody>
-        </table>
-      )}
-      <label className="minigame-slider">Balance: <b>{balance}</b>
-        <input type="range" min="1" max="10" value={balance} onChange={(e) => setBalance(Number(e.target.value))} />
-        <span className="muted">tighter ← → looser</span>
+      <label className="minigame-slider">Sets for practice: <b>{used}</b> (race: {6 - used})
+        <input type="range" min="0" max="6" value={used} onChange={(e) => setUsed(Number(e.target.value))} />
+        <span className="muted">save for the race ← → better qualifying</span>
       </label>
-      <div className="cta-row">
-        <button className="cta" disabled={busy || laps.length >= 5} onClick={() => onSend({ action: 'lap', balance })}>RUN LAP {laps.length + 1}{laps.length >= 3 ? ' (tire wear)' : ''}</button>
-        <button className="cta secondary" disabled={busy || !laps.length} onClick={() => onSend({ action: 'finish' })}>DONE PRACTICING</button>
+      <div className="cta-row"><button className="cta" disabled={busy} onClick={() => onSubmit({ practice_sets: used })}>LOCK IN</button></div>
+    </div>
+  );
+}
+
+function PracticePlanGame({ view, onSubmit, busy }) {
+  const [q, setQ] = useState(50);
+  return (
+    <div>
+      <ul className="minigame-notes">{(view.notes || []).map((n) => <li key={n}>{n}</li>)}</ul>
+      <label className="minigame-slider">Qualifying runs: <b>{q}%</b> · Race runs: <b>{100 - q}%</b>
+        <input type="range" min="0" max="100" step="10" value={q} onChange={(e) => setQ(Number(e.target.value))} />
+        <span className="muted">race runs ← → qualifying runs</span>
+      </label>
+      <div className="cta-row"><button className="cta" disabled={busy} onClick={() => onSubmit({ qual_share: q })}>SET THE PLAN</button></div>
+    </div>
+  );
+}
+
+function TrackWalkGame({ view, onSubmit, busy }) {
+  const [cols, rows] = view.grid || [5, 4];
+  const bumps = view.bumps || [];
+  const [steps, setSteps] = useState([]);
+  const found = steps.filter((i) => bumps.includes(i)).length;
+  const near = (i) => bumps.some((b) => Math.abs((b % cols) - (i % cols)) <= 1 && Math.abs(Math.floor(b / cols) - Math.floor(i / cols)) <= 1);
+  const tap = (i) => {
+    if (steps.includes(i) || busy) return;
+    const next = [...steps, i];
+    setSteps(next);
+    const f = next.filter((x) => bumps.includes(x)).length;
+    if (next.length >= (view.steps || 6) || f >= bumps.length) setTimeout(() => onSubmit({ steps: next }), 500);
+  };
+  return (
+    <div>
+      <p className="muted" style={{ margin: '0.25rem 0' }}>
+        Steps left: {(view.steps || 6) - steps.length} — bumps found: {found} of {bumps.length}. A miss tells you if a bump is close (warm) or not (cold).
+      </p>
+      <div className="minigame-grid" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }}>
+        {Array.from({ length: cols * rows }, (_, i) => {
+          const done = steps.includes(i);
+          const label = !done ? '' : bumps.includes(i) ? 'BUMP' : near(i) ? 'warm' : 'cold';
+          return <button key={i} type="button" className={`opt-btn${done && bumps.includes(i) ? ' active' : ''}`} onClick={() => tap(i)}>{label || '·'}</button>;
+        })}
       </div>
     </div>
   );
@@ -333,9 +442,13 @@ export default function WeekendChallenge({ weekKey, qualifyingDone }) {
     spotter: <SpotterGame view={view} onSubmit={submit} busy={busy} />,
     wind_tunnel: <WindTunnelGame view={view} onSubmit={submit} busy={busy} />,
     brake_bias: <BrakeBiasGame view={view} onSubmit={submit} busy={busy} />,
-    practice: <PracticeGame view={view} onSend={send} busy={busy} />,
     qual_lap: <QualLapGame onSubmit={submit} busy={busy} />,
     restart: <RestartGame onSubmit={submit} busy={busy} />,
+    lug_nuts: <LugNutGame onSubmit={submit} busy={busy} />,
+    fuel_pour: <FuelPourGame onSubmit={submit} busy={busy} />,
+    tire_alloc: <TireAllocGame view={view} onSubmit={submit} busy={busy} />,
+    practice_plan: <PracticePlanGame view={view} onSubmit={submit} busy={busy} />,
+    track_walk: <TrackWalkGame view={view} onSubmit={submit} busy={busy} />,
   };
   return (
     <div className="box">
@@ -359,7 +472,7 @@ export default function WeekendChallenge({ weekKey, qualifyingDone }) {
       ) : (
         <>
           <p className="muted" style={{ marginTop: 0 }}>{view.about}</p>
-          {qualifyingDone && ['qual_lap'].includes(view.game) && (
+          {qualifyingDone && ['qual_lap', 'track_walk'].includes(view.game) && (
             <p className="muted">Qualifying has already run, so this one won't count this week.</p>
           )}
           {games[view.game] || (view.choices ? <ChoiceGame view={view} onSubmit={submit} busy={busy} /> : null)}

@@ -628,7 +628,9 @@ def api_view_free_agents():
         if not driver_name or driver_name in seen:
             continue
         seen.add(driver_name)
-        driver_data = engine.get_driver_data(driver_name)
+        # A free agent's record can be in the prospect pool (a lower-series
+        # regular who's on the market).
+        driver_data = engine.get_driver_data(driver_name) or engine.get_driver_or_prospect_record(driver_name)[0]
         if not driver_data:
             continue
         rows.append({
@@ -1403,7 +1405,7 @@ def _with_playback_type(series, result):
     return {**result, "playback_type": kind} if kind else result
 
 
-def api_race_weekend_run_race(pending_session: dict):
+def api_race_weekend_run_race(pending_session: dict, hold=False):
     """Step 3: Run Race. Runs qualifying first if it somehow hasn't
     happened yet (matches run_race()'s own safety check), then the race
     itself, saves race history, advances current_race, and clears the
@@ -1413,6 +1415,12 @@ def api_race_weekend_run_race(pending_session: dict):
         return None, None
 
     race_index = session["race_index"]
+    if session.get("race_saved"):
+        # Already run this week (held for NEXT WEEKEND): just show it again.
+        result = _session_to_dict(session, race_index)
+        result["season_complete"] = False
+        result["held"] = True
+        return result, session
     if not session["race_done"]:
         engine.run_race(session)
 
@@ -1425,6 +1433,15 @@ def api_race_weekend_run_race(pending_session: dict):
             engine.apply_playoffs_reset()
         else:
             engine.apply_chase_reset()
+
+    if hold:
+        # The Race Weekend page: the week stays open (the other series can
+        # still race) until NEXT WEEKEND -- api_race_weekend_next_weekend().
+        session["race_saved"] = True
+        result = _session_to_dict(session, race_index)
+        result["season_complete"] = False
+        result["held"] = True
+        return result, session
 
     # Catch any National/Truck Series race for this week the player didn't
     # already run manually via the Race Weekend page's own buttons --
@@ -3248,6 +3265,12 @@ def _run_one_race_quietly():
     if engine.current_race >= len(engine.schedule):
         return None
     race_index = engine.current_race
+    if race_index < len(engine.race_history) and engine.race_history[race_index]:
+        # The Race Weekend page already ran this week's Cup race (it waits
+        # for NEXT WEEKEND): finish the week instead of running it again.
+        api_run_all_lower_series_this_week()
+        engine.current_race = race_index + 1
+        return engine.race_history[race_index]
     track = engine.schedule[race_index]
     session = engine.create_race_session(track, engine.team)
     engine.run_qualifying(session)
@@ -5296,7 +5319,7 @@ def build_offseason_recap(year, events, recap):
         if m:
             driver = m.group(1)
             announced.add(driver)
-            retirements.append({"driver": driver, "headline": f"{driver} announces {m.group(2)} will be his final season.",
+            retirements.append({"driver": driver, "headline": f"{driver} announces {m.group(2)} will be {engine.get_pronoun(driver, 'possessive')} final season.",
                                 "detail": _recap_no_hash(m.group(3)[:1].upper() + m.group(3)[1:]),
                                 "sort": (1, 0, driver), **_recap_last_number(driver, year)})
             continue
@@ -7548,7 +7571,10 @@ def _car_summary(team_data, seat, primary_number):
             "morale": round(morale if morale is not None else engine.NEUTRAL_MORALE),
             "morale_label": _morale_label(morale if morale is not None else engine.NEUTRAL_MORALE),
             "buyout": engine.driver_buyout_cost(driver_name),
-            "expiring": (contract or {}).get("years", 1) <= 1 and not (contract or {}).get("starts_next_season"),
+            "expiring": (contract or {}).get("years", 1) <= 1 and not (contract or {}).get("starts_next_season")
+                        and not (contract or {}).get("owner_stake"),
+            "owner_stake": engine.has_owner_stake(driver_name),
+            "stake_demand": engine.owner_stake_demand(driver_name),
             "starts_next_season": bool((contract or {}).get("starts_next_season")),
             "extension_salary": _extension_terms(driver_name)[0],
             "extension_years": _extension_terms(driver_name)[1],
@@ -7565,7 +7591,7 @@ LEDGER_LABELS = {
     "development_salaries": "Development program", "transfer_fees": "Release fees",
     "manufacturer_support": "Manufacturer support", "manufacturer_deal": "Manufacturer deal",
     "sponsor_appearance": "Sponsor appearances",
-    "car_parts": "Car parts", "car_rnd": "R&D projects", "facilities": "Facilities", "facility_upkeep": "Facility upkeep",
+    "logistics": "Travel & logistics", "car_parts": "Car parts", "car_rnd": "R&D projects", "facilities": "Facilities", "facility_upkeep": "Facility upkeep",
 }
 
 
@@ -7713,6 +7739,7 @@ def api_driver_market():
             "closed_this_week": this_week and talk.get("rejections", 0) >= 2,
             "injured": engine.is_driver_injured(name),
             "cup_eligible": cup_eligible,
+            "stake_demand": engine.owner_stake_demand(name) if cup_eligible else 0,
         }
         if kind == "prospect":
             dev_salary, dev_years, dev_note = engine.dev_asking_terms(name)
@@ -7723,7 +7750,7 @@ def api_driver_market():
             })
         rows.append(row)
     rows.sort(key=lambda r: (-(r["skill"] or 0), r["name"]))
-    free = [r for r in rows if r["type"] == "free_agent"][:40]
+    free = [r for r in rows if r["type"] == "free_agent"]
     prospects = [r for r in rows if r["type"] == "prospect"]
     return {"drivers": sorted(free + prospects, key=lambda r: (-(r["skill"] or 0), r["name"])),
             "appeal": engine.player_team_appeal(), "budget": engine.team.get("budget"),
@@ -7759,12 +7786,13 @@ def api_poach_market(car_number):
                 "asking_salary": salary, "asking_years": years, "interested": salary is not None, "note": note,
                 "counter": talk.get("counter") if this_week else None,
                 "closed_this_week": this_week and talk.get("rejections", 0) >= 2,
+                "stake_demand": engine.owner_stake_demand(name),
             })
     rows.sort(key=lambda r: (-(r["skill"] or 0), r["name"]))
     return {"drivers": rows, "appeal": engine.player_team_appeal(), "budget": engine.team.get("budget"), "car": car_number}
 
 
-def api_poach_offer(driver_name, car_number, salary, years):
+def api_poach_offer(driver_name, car_number, salary, years, stake=False):
     """Offer a driver on another team a deal to join the player next season
     in car_number (which must be free next season). He accepts, counters or
     turns it down, like any negotiation; an accepted deal is binding and
@@ -7799,14 +7827,22 @@ def api_poach_offer(driver_name, car_number, salary, years):
     if ask is None:
         return {"result": "refused", "message": note}, None
     ask = engine._round_money(ask * engine._years_premium(years, pref_years))
-    floor = talk.get("counter") or ask
+    demand = engine.owner_stake_demand(driver_name)
+    if demand and stake:
+        ask = engine._round_money(ask * 0.9)
+    floor = min(talk.get("counter") or ask, ask)
+    if (salary >= floor or salary >= ask) and demand and not stake:
+        return _stake_demand_result(driver_name, demand), None
     if salary >= floor or salary >= ask:
         fee = engine.poach_release_fee(driver_name)
         if engine.team.get("budget", 0) < salary // 4 + fee // 2:
             return None, f"You need ${salary // 4 + fee // 2:,} in the bank (a quarter of his salary and half the release fee) to agree this deal."
+        if demand and stake:
+            salary = min(salary, ask)
         from_team, _ = engine.find_team_and_seat(driver_name)
         deals[driver_name] = {"car": str(car_number), "salary": salary, "years": years, "fee": fee,
-                              "from_team": (from_team or {}).get("name"), "year": engine.current_year}
+                              "from_team": (from_team or {}).get("name"), "year": engine.current_year,
+                              "stake": demand if stake else 0}
         talks.pop(driver_name, None)
         fee_text = f", plus a ${fee:,} release fee to {deals[driver_name]['from_team']}" if fee else ""
         engine.add_team_news(f"{driver_name} agrees to join {engine.team['team_name']} next season in the #{car_number}: "
@@ -7936,7 +7972,7 @@ def _extension_terms(name):
     return max(engine._round_money(base * factor), current), engine._preferred_years(d.get("age", 30))
 
 
-def api_negotiate_driver(driver_name, car_number, salary, years):
+def api_negotiate_driver(driver_name, car_number, salary, years, stake=False):
     """Offer a driver a contract for one of the player's cars (an empty car,
     or the car he already drives, to extend). He accepts, counters, or turns
     it down; two turned-down offers and he won't talk again until next week."""
@@ -7979,11 +8015,18 @@ def api_negotiate_driver(driver_name, car_number, salary, years):
     if extending:
         ask, pref_years = _extension_terms(driver_name)
     ask = engine._round_money(ask * engine._years_premium(years, pref_years))
-    floor = talk.get("counter") or ask
+    demand = engine.owner_stake_demand(driver_name)
+    if demand and stake:
+        ask = engine._round_money(ask * 0.9)  # a piece of the team is worth some salary
+    floor = min(talk.get("counter") or ask, ask)
+    if (salary >= floor or salary >= ask) and demand and not stake:
+        return _stake_demand_result(driver_name, demand), None
     if salary >= floor or salary >= ask:
         if not extending and engine.team.get("budget", 0) < salary // 4:
             return None, f"You need a quarter of his first season's salary (${salary // 4:,}) in the bank to sign him."
-        engine.sign_player_driver(driver_name, seat, salary, years)
+        if demand and stake:
+            salary = min(salary, ask)  # the stake comes with his 10% discount
+        engine.sign_player_driver(driver_name, seat, salary, years, stake=demand if stake else 0)
         verb = "extends with" if extending else "signs with"
         engine.add_team_news(f"{driver_name} {verb} {engine.team['team_name']}: {years} season{'s' if years != 1 else ''} at ${salary:,} a season.")
         talks.pop(driver_name, None)
@@ -8002,6 +8045,14 @@ def api_negotiate_driver(driver_name, car_number, salary, years):
     return {"result": "rejected", "message": msg}, None
 
 
+def _stake_demand_result(driver_name, demand):
+    pron = engine.get_pronoun(driver_name, "subject")
+    return {"result": "stake_demand", "stake": demand,
+            "message": f"{driver_name} likes the money, but {pron} wants {'an' if demand in (8, 11, 18) else 'a'} {demand}% ownership stake in the team to sign. "
+                       f"Give it and {pron} takes 10% less salary, but {pron} can't be released and drives "
+                       f"{engine.get_pronoun(driver_name, 'possessive')} car until {pron} retires."}
+
+
 def api_release_driver(car_number):
     """Release the driver of one of the player's cars; the team pays half of
     what's left on his contract."""
@@ -8011,9 +8062,12 @@ def api_release_driver(car_number):
     if not seat or not seat.get("driver"):
         return None, f"Car #{car_number} doesn't have a driver to release."
     name = seat["driver"]
+    if engine.has_owner_stake(name):
+        return None, (f"{name} owns {engine.has_owner_stake(name)}% of the team and can't be released: "
+                      f"{engine.get_pronoun(name, 'subject')} drives the #{car_number} until {engine.get_pronoun(name, 'subject')} retires.")
     cost = engine.driver_buyout_cost(name)
     if engine.team.get("budget", 0) < cost:
-        return None, f"Releasing {name} means paying ${cost:,} of his contract. You don't have it."
+        return None, f"Releasing {name} means paying ${cost:,} of {engine.get_pronoun(name, 'possessive')} contract. You don't have it."
     if cost:
         engine.player_spend(cost, "buyouts")
     engine.release_player_driver(name, reason="released_by_owner")
@@ -12235,3 +12289,269 @@ def api_olympic_medals():
     return {"games": games,
             "table": sorted(table.values(), key=lambda r: order(r) + (r["country"],)),
             "drivers": sorted(drivers_table.values(), key=lambda r: order(r) + (r["driver"],))}
+
+
+# ---------------------------------------------------------------------------
+# Race Weekend overview (NMBeta 0.0.7.9): the week's track, forecast and
+# track history, and a card per series -- racing this week first.
+# ---------------------------------------------------------------------------
+
+def _with_slot(series, slot, fn):
+    """Run fn() with an International/player-made series' race `slot` active."""
+    if series in engine.EXTRA_SERIES_KEYS and slot is not None:
+        engine._extra_active_slot[series] = int(slot)
+        try:
+            return fn()
+        finally:
+            engine._extra_active_slot.pop(series, None)
+    return fn()
+
+
+def _qualifying_kept(series, slot):
+    s = engine.current_race if slot is None else slot
+    return engine.lower_series_qualifying_runs.get(f"{series}|{engine.current_year}|{s}")
+
+
+def _winner_badge(name, number=None, colors=None):
+    if not name:
+        return None
+    return {"driver": name, "number": number, "number_colors": colors}
+
+
+def _series_card_weekly(key, week):
+    race = engine.schedule[week]
+    status = api_lower_series_status(key)
+    slots = list(engine.lower_series_season_slots(key) or [])
+    track = engine.get_series_track(key)
+    if status["races_this_week"]:
+        info = engine.lower_series_race_info(race, key) or {}
+        laps = info.get("laps") or track.get("laps")
+        last = engine.lower_series_last_result(key) if status["already_run"] else None
+        win = None
+        if last:
+            top = (last.get("full_results") or last.get("results") or [{}])[0]
+            win = _winner_badge(top.get("driver"), top.get("number"), top.get("number_colors"))
+        return {
+            "id": key, "series": key, "slot": None, "name": engine.get_series_name(key), "racing": True,
+            "race_name": info.get("race_name") or engine.get_series_name(key),
+            "track": track.get("name"), "laps": laps,
+            "miles": round(float(laps or 0) * float(track.get("track_length") or 0), 1),
+            "race_number": (slots.index(week) + 1) if week in slots else None, "races_total": len(slots),
+            "qualifying_done": _qualifying_kept(key, None) is not None, "race_done": status["already_run"],
+            "winner": win, "season_final": status["season_final"],
+        }
+    nxt = next((w for w in slots if w > week), None)
+    return {
+        "id": key, "series": key, "slot": None, "name": engine.get_series_name(key), "racing": False,
+        "next_race": (engine.lower_series_race_info(engine.schedule[nxt], key) or {}).get("race_name") if nxt is not None else None,
+        "next_week": nxt + 1 if nxt is not None else None,
+    }
+
+
+def _series_cards_extra(key, week):
+    plan = engine.extra_series_plan(key)
+    history = engine.lower_series_results_history_list(key)
+    slots = list(engine.extra_series_week_slots(key))
+    cards = []
+    for slot in slots:
+        info = plan[slot]
+        done = bool(slot < len(history) and history[slot])
+        win = None
+        if done:
+            top = (history[slot].get("full_results") or history[slot].get("results") or [{}])[0]
+            win = _winner_badge(top.get("driver"), top.get("number"), top.get("number_colors"))
+        laps = info.get("laps")
+        cards.append({
+            "id": f"{key}:{slot}", "series": key, "slot": slot, "name": engine.get_series_name(key), "racing": True,
+            "race_name": info.get("race_name"), "track": info.get("track"), "laps": laps,
+            "miles": round(float(laps or 0) * float(info.get("track_length") or 0), 1),
+            "race_number": slot + 1, "races_total": len(plan),
+            "qualifying_done": _qualifying_kept(key, slot) is not None, "race_done": done,
+            "winner": win, "season_final": slot == len(plan) - 1,
+        })
+    if cards:
+        return cards
+    if engine.is_tournament(key):
+        return []  # a tournament shows only while it's on
+    nxt = next((i for i, p in enumerate(plan) if p.get("week", 0) > week and not (i < len(history) and history[i])), None)
+    return [{
+        "id": key, "series": key, "slot": None, "name": engine.get_series_name(key), "racing": False,
+        "next_race": plan[nxt]["race_name"] if nxt is not None else None,
+        "next_week": (plan[nxt].get("week", 0) + 1) if nxt is not None else None,
+    }]
+
+
+def _driver_badge_now(name):
+    """A driver's badge for the track-history box: his current number if
+    he has a car, else the number from his last Cup win in the game, else
+    his number from the real-life champions list."""
+    number = engine.get_driver_number(name) if engine.get_seat_for_driver(name) else None
+    if number:
+        return number, engine.get_number_colors_for_driver(name)
+    for item in reversed(engine.get_completed_race_stream()):
+        race = item.get("race") or {}
+        if race.get("winner") == name and race.get("winner_number"):
+            _attach_saved_race_colors(race, item.get("year"), (item.get("race_number") or 1) - 1)
+            return race.get("winner_number"), race.get("winner_number_colors")
+    for row in engine.REAL_LIFE_CHAMPIONS.values():
+        cup = (row or {}).get("cup")
+        if cup and cup[1] == name:
+            return cup[0], engine.get_number_colors_for_driver(name)
+    return None, None
+
+
+def _active_driver_names():
+    return {d.get("name") for d in engine.drivers} | {p.get("name") for p in engine.prospects}
+
+
+def api_weekend_track_history(series="cup"):
+    """The Race Weekend's TRACK HISTORY box for this week's track, in one
+    series: its most recent winner here, the active driver with the most
+    wins here, and the all-time leader."""
+    if not (0 <= engine.current_race < len(engine.schedule)):
+        return None
+    cup_race = engine.schedule[engine.current_race]
+    track_name = (engine.get_series_track(series) or {}).get("name") if series != "cup" else cup_race.get("name")
+    active = _active_driver_names()
+    if series == "cup":
+        counts = dict(_seed_track_wins(track_name))
+        last = None
+        for item in engine.get_completed_race_stream():
+            race = item.get("race") or {}
+            if race.get("track") == track_name and race.get("winner"):
+                counts[race["winner"]] = counts.get(race["winner"], 0) + 1
+                last = item
+        recent = None
+        if last:
+            race = last["race"]
+            _attach_saved_race_colors(race, last.get("year"), (last.get("race_number") or 1) - 1)
+            recent = _winner_badge(race["winner"], race.get("winner_number"), race.get("winner_number_colors"))
+            recent["year"] = last.get("year")
+    else:
+        counts, recent = {}, None
+        for win in _lower_series_win_stream(series):
+            if win.get("track") == track_name and win.get("driver"):
+                counts[win["driver"]] = counts.get(win["driver"], 0) + 1
+                recent = _winner_badge(win["driver"], win.get("number"), win.get("number_colors"))
+
+    def leader(pool):
+        if not pool:
+            return None
+        name, wins = max(pool.items(), key=lambda kv: (kv[1], kv[0]))
+        number, colors = _driver_badge_now(name)
+        return {"driver": name, "wins": wins, "number": number, "number_colors": colors}
+
+    return {
+        "series": series, "track": track_name,
+        "most_recent": recent,
+        "active_leader": leader({n: w for n, w in counts.items() if n in active}),
+        "all_time_leader": leader(counts),
+    }
+
+
+def api_race_weekend_overview(pending_session=None, history_series="cup"):
+    if not (0 <= engine.current_race < len(engine.schedule)):
+        return None
+    week = engine.current_race
+    race = engine.schedule[week]
+    place, _climate = engine.track_location(race)
+    session = pending_session if (pending_session or {}).get("race_index") == week else None
+    saved = (engine.race_history[week] if week < len(engine.race_history) else None) or None
+    cup_win = None
+    if saved and saved.get("winner"):
+        _attach_saved_race_colors(saved, engine.current_year, week)
+        cup_win = _winner_badge(saved["winner"], saved.get("winner_number"), saved.get("winner_number_colors"))
+    cards = [{
+        "id": "cup", "series": "cup", "slot": None, "name": "Cup Series", "racing": True,
+        "race_name": engine.get_race_display_name(race), "track": race.get("name"), "laps": race.get("laps"),
+        "miles": engine.get_race_distance_miles(race), "race_number": week + 1, "races_total": len(engine.schedule),
+        "qualifying_done": bool((session or {}).get("qualifying_done")) or bool(saved),
+        "race_done": bool(saved), "winner": cup_win, "season_final": week == len(engine.schedule) - 1,
+        "race_index": week,
+    }]
+    others = []
+    for key in engine.SERIES_KEYS:
+        if key == "cup" or not engine.is_series_enabled(key):
+            continue
+        if key in engine.EXTRA_SERIES_KEYS:
+            others += _series_cards_extra(key, week)
+        else:
+            others.append(_series_card_weekly(key, week))
+    # Series racing this weekend above those off this week.
+    cards += [c for c in others if c["racing"]] + [c for c in others if not c["racing"]]
+    history_options = ["cup"] + [c["series"] for c in cards if c["racing"] and c["series"] != "cup"
+                                 and not engine.is_tournament(c["series"])]
+    if history_series not in history_options:
+        history_series = "cup"
+    return {
+        "week": week + 1,
+        "track": race.get("name"),
+        "race_name": engine.get_race_display_name(race),
+        "location": place,
+        "type": race.get("type"),
+        "track_length": race.get("track_length"),
+        "date": engine.race_week_date(week).isoformat(),
+        "forecast": engine.race_weekend_forecast(week),
+        "is_speedweeks": engine.is_daytona_500(week),
+        "chase_drivers": _cup_chase_driver_names(),
+        "history": api_weekend_track_history(history_series),
+        "history_options": [{"key": k, "name": engine.get_series_name(k)} for k in dict.fromkeys(history_options)],
+        "cards": cards,
+        "season_last_week": week == len(engine.schedule) - 1,
+    }
+
+
+def api_lower_series_entry_list(series, slot=None):
+    series = _lower_series_key(series)
+
+    def build():
+        field = engine.get_lower_series_entry_list(series) or []
+        rows = [{"number": e.get("number"), "number_colors": e.get("number_colors"), "driver": e.get("driver"),
+                 "status": "Full-time" if e.get("full_time") else ("Part-time" if e.get("scores_points") else "Guest"),
+                 "make": e.get("make")} for e in field]
+        rows.sort(key=lambda r: engine.sort_car_number_value(r["number"]))
+        return rows
+    rows = _with_slot(series, slot, build)
+    if not rows:
+        return None, f"No {engine.get_series_name(series)} field this week."
+    return {"series": series, "entries": rows, "chase_drivers": _lower_series_chase_driver_names(series)}, None
+
+
+def api_lower_series_qualify(series, slot=None):
+    """QUALIFYING for a non-Cup series: runs (or shows) the session -- its
+    order is the race's starting lineup."""
+    series = _lower_series_key(series)
+
+    def build():
+        lineup = engine.lower_series_lineup(series)
+        if not lineup:
+            return None
+        field = {e["driver"]: e for e in engine.get_lower_series_entry_list(series) or []}
+        rows = []
+        for pos, name in enumerate(lineup["order"], start=1):
+            e = field.get(name) or {}
+            rows.append({"position": pos, "number": e.get("number"), "number_colors": e.get("number_colors"),
+                         "driver": name, "make": e.get("make"),
+                         "status": "Full-time" if e.get("full_time") else ("Part-time" if e.get("scores_points") else "Guest")})
+        return {"series": series, "rained_out": lineup["rained_out"], "lineup": rows,
+                "chase_drivers": _lower_series_chase_driver_names(series)}
+    result = _with_slot(series, slot, build)
+    if not result:
+        return None, f"No {engine.get_series_name(series)} race this week."
+    return result, None
+
+
+def api_race_weekend_next_weekend(pending_session):
+    """NEXT WEEKEND: runs whatever's still waiting this week (the Cup race,
+    every other series' races) and moves on to next week."""
+    if engine.current_race >= len(engine.schedule):
+        return None, None
+    week = engine.current_race
+    saved = week < len(engine.race_history) and engine.race_history[week]
+    if not saved:
+        session = api_get_or_create_pending_session(pending_session)
+        if session is not None:
+            api_race_weekend_run_race(session, hold=True)
+    api_run_all_lower_series_this_week()
+    engine.current_race = week + 1
+    return {"season_complete": engine.current_race >= len(engine.schedule), "week": engine.current_race + 1}, None

@@ -98,6 +98,7 @@ STATE_VARS = [
     "playoff_field",
     "playoff_eliminated_drivers",
     "playoff_round_start",
+    "lower_series_qualifying_runs",
     "charter_system_enabled",
     "silly_season_enabled",
     "stages_enabled",

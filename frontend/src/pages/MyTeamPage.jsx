@@ -196,7 +196,7 @@ function Modal({ title, onClose, children, narrow }) {
 }
 
 /** Offer a contract: salary + seasons; he accepts, counters or turns it down. */
-function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, note, onClose, onSigned, nextSeason, submit, maxYears = 5 }) {
+function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, note, onClose, onSigned, nextSeason, submit, maxYears = 5, stakeDemand = 0 }) {
   const [salary, setSalary] = useState(askSalary || 0);
   const [years, setYears] = useState(askYears || 2);
   const [busy, setBusy] = useState(false);
@@ -206,11 +206,11 @@ function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, n
   // Contracts other than his preferred length cost 5% more per season of difference.
   const askFor = (y) => Math.round((askSalary * (1 + 0.05 * Math.abs(y - askYears))) / 10000) * 10000;
 
-  const offer = async (amount) => {
+  const offer = async (amount, stake = false) => {
     setBusy(true);
     setError(null);
     try {
-      const res = await (submit || api.negotiateDriver)(driver, carNumber, amount, years);
+      const res = await (submit || api.negotiateDriver)(driver, carNumber, amount, years, stake);
       setReply(res);
       if (res.result === 'accepted') await onSigned();
     } catch (err) {
@@ -230,6 +230,11 @@ function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, n
         season for {seasons(years)} (prefers {seasons(askYears)}).
       </p>
       {note && <p className="muted">{note}</p>}
+      {stakeDemand > 0 && (
+        <p className="market-note warn-text">
+          Wants a {stakeDemand}% ownership stake in the team. A part owner can't be released and drives this car until retirement.
+        </p>
+      )}
       <div className="people-form">
         <label>
           <span className="label">SALARY / SEASON</span>
@@ -266,12 +271,17 @@ function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, n
           <button className="cta" onClick={onClose}>{reply.result === 'accepted' ? 'DONE' : 'CLOSE'}</button>
         ) : (
           <>
+            {reply && reply.result === 'stake_demand' && (
+              <button className="cta" onClick={() => offer(salary, true)} disabled={busy}>
+                GIVE {reply.stake}% STAKE
+              </button>
+            )}
             {reply && reply.result === 'counter' && (
               <button className="cta" onClick={() => { setSalary(reply.counter); offer(reply.counter); }} disabled={busy}>
                 ACCEPT {moneyShort(reply.counter)}
               </button>
             )}
-            <button className={`cta${reply && reply.result === 'counter' ? ' secondary' : ''}`} onClick={() => offer(salary)} disabled={busy || salary <= 0}>
+            <button className={`cta${reply && (reply.result === 'counter' || reply.result === 'stake_demand') ? ' secondary' : ''}`} onClick={() => offer(salary)} disabled={busy || salary <= 0}>
               {busy ? 'TALKING...' : 'MAKE OFFER'}
             </button>
             <button className="cta secondary" onClick={onClose} disabled={busy}>CANCEL</button>
@@ -340,6 +350,7 @@ function DriverMarketModal({ carNumber, mode = 'cup', year, onClose, onSigned, o
       <NegotiationModal
         driver={talking.name}
         carNumber={carNumber}
+        stakeDemand={talking.stake_demand || 0}
         askSalary={talking.counter || talking.asking_salary}
         askYears={talking.asking_years}
         note={talking.note}
@@ -414,6 +425,7 @@ function DriverMarketModal({ carNumber, mode = 'cup', year, onClose, onSigned, o
                         <div className="market-ask">
                           {moneyShort(d.counter || d.asking_salary)}<span className="muted"> × {d.asking_years}</span>
                           {d.counter && <div className="market-note">his counter</div>}
+                          {d.stake_demand > 0 && <div className="market-note">+ {d.stake_demand}% stake</div>}
                         </div>
                       )}
                       <button className="cta secondary small" disabled={blocked} onClick={() => setTalking(d)}>OFFER</button>
@@ -443,6 +455,7 @@ function PromoteModal({ car, person, onClose, onSigned }) {
     <NegotiationModal
       driver={person.name}
       carNumber={car.number}
+      stakeDemand={row.stake_demand || 0}
       askSalary={row.counter || row.asking_salary}
       askYears={row.asking_years}
       note={row.note}
@@ -534,6 +547,7 @@ function PoachMarketModal({ car, onClose, onSigned, openDriver }) {
       <NegotiationModal
         driver={talking.name}
         carNumber={car.number}
+        stakeDemand={talking.stake_demand || 0}
         askSalary={talking.counter || talking.asking_salary}
         askYears={talking.asking_years}
         note={[talking.note, talking.fee ? `His team wants a ${money(talking.fee)} release fee, paid at Silly Season.` : 'His contract ends this season: no release fee.'].join(' ')}
@@ -583,6 +597,7 @@ function PoachMarketModal({ car, onClose, onSigned, openDriver }) {
                     <div className="market-ask">
                       {moneyShort(d.counter || d.asking_salary)}<span className="muted"> × {d.asking_years}</span>
                       {d.counter && <div className="market-note">his counter</div>}
+                      {d.stake_demand > 0 && <div className="market-note">+ {d.stake_demand}% stake</div>}
                     </div>
                   )}
                   <button className="cta secondary small" disabled={blocked} onClick={() => setTalking(d)}>OFFER</button>
@@ -726,10 +741,17 @@ function CarCard({ car, status, onAction, openDriver }) {
             </div>
             <div className="person-line">Morale <b className={`morale ${moraleClass(d.morale)}`}>{d.morale_label}</b> <span className="muted">({d.morale})</span></div>
             {d.expiring && <div className="market-note warn-text">Leaves after this season unless you re-sign him.</div>}
-            <div className="person-actions">
-              <button className="cta secondary small" onClick={() => onAction('extend', car)}>RE-SIGN</button>
-              <button className="cta secondary small" onClick={() => onAction('release', car)}>RELEASE</button>
-            </div>
+            {d.owner_stake ? (
+              <div className="person-line">
+                <span className="tag small">{d.owner_stake}% OWNER</span>
+                <span className="muted"> Drives the #{car.number} until retirement; the contract rolls over each season.</span>
+              </div>
+            ) : (
+              <div className="person-actions">
+                <button className="cta secondary small" onClick={() => onAction('extend', car)}>RE-SIGN</button>
+                <button className="cta secondary small" onClick={() => onAction('release', car)}>RELEASE</button>
+              </div>
+            )}
           </>
         ) : (
           <>
@@ -1176,6 +1198,7 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
         <NegotiationModal
           driver={popup.car.driver}
           carNumber={popup.car.number}
+          stakeDemand={popup.car.driver_info.stake_demand || 0}
           askSalary={popup.car.driver_info.extension_salary}
           askYears={popup.car.driver_info.extension_years}
           extending

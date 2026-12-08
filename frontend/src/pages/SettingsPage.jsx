@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { ErrorBox } from '../components/Common';
-import { getSettings, saveSettings, resetSetting, TEXT_SIZES, BG_COLORS } from '../settings';
+import { getSettings, saveSettings, resetSetting, TEXT_SIZES, BG_COLORS, TEXT_COLORS, HEADING_COLORS } from '../settings';
 
 function ExportLeaguePanel() {
   const [busy, setBusy] = useState(false);
@@ -124,6 +124,46 @@ function AutosavePanel() {
   );
 }
 
+/** A color choice: preset buttons with a swatch, a custom picker, reset. */
+function ColorSetting({ title, blurb, presets, defaultKey, value, onChoose, onReset }) {
+  const active = value || defaultKey;
+  const isCustom = active.startsWith('#');
+  return (
+    <div className="box">
+      <div className="section-heading">{title}</div>
+      <p className="muted" style={{ marginTop: 0 }}>{blurb}</p>
+      <div className="cta-row" style={{ alignItems: 'center' }}>
+        {Object.entries(presets).map(([key, { label, hex }]) => (
+          <button
+            key={key}
+            className={!isCustom && active === key ? 'nav-btn active' : 'nav-btn'}
+            onClick={() => onChoose(key)}
+            style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+          >
+            <span aria-hidden="true" style={{ display: 'inline-block', width: '0.9rem', height: '0.9rem', borderRadius: '50%', background: hex, border: '1px solid rgba(255,255,255,0.35)' }} />
+            {label}
+          </button>
+        ))}
+        <label className={isCustom ? 'nav-btn active' : 'nav-btn'} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+          Custom
+          <input
+            type="color"
+            value={isCustom ? active : presets[defaultKey].hex}
+            onChange={(e) => onChoose(e.target.value)}
+            style={{ width: '1.5rem', height: '1.5rem', padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
+          />
+        </label>
+      </div>
+      <p className="muted" style={{ fontSize: '0.9rem', marginBottom: 0 }}>
+        Currently: {isCustom ? `Custom (${active})` : presets[active]?.label}
+        {active !== defaultKey && (
+          <> &middot; <button onClick={onReset} style={{ font: 'inherit', color: 'var(--gold)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textDecoration: 'underline' }}>Reset to {presets[defaultKey].label}</button></>
+        )}
+      </p>
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const [settings, setSettings] = useState(getSettings());
   const activeSize = settings.textSize || 'auto';
@@ -193,7 +233,7 @@ export default function SettingsPage() {
         <div className="section-heading">BACKGROUND COLOR</div>
         <p className="muted" style={{ marginTop: 0 }}>
           Recolors the whole app -- frame, boxes, and buttons -- around whichever color you
-          pick. Gold accents and text stay the same either way.
+          pick. Text and headings keep their own colors (they can be changed below).
         </p>
         <div className="cta-row" style={{ alignItems: 'center' }}>
           {Object.entries(BG_COLORS).map(([key, { label, base }]) => (
@@ -238,10 +278,30 @@ export default function SettingsPage() {
         </p>
       </div>
 
+      <ColorSetting
+        title="TEXT COLOR"
+        blurb="The color of regular text throughout the app."
+        presets={TEXT_COLORS}
+        defaultKey="white"
+        value={settings.textColor}
+        onChoose={(v) => setSettings(saveSettings({ textColor: v }))}
+        onReset={() => setSettings(resetSetting('textColor'))}
+      />
+
+      <ColorSetting
+        title="HEADING COLOR"
+        blurb="The color of headings and the accents that go with them: box titles, the page header, buttons, links, star ratings and other highlights."
+        presets={HEADING_COLORS}
+        defaultKey="gold"
+        value={settings.headingColor}
+        onChoose={(v) => setSettings(saveSettings({ headingColor: v }))}
+        onReset={() => setSettings(resetSetting('headingColor'))}
+      />
+
       <div className="box">
         <div className="box-title">ABOUT THESE SETTINGS</div>
         <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-          Text size and background color are saved on this device only (not part of your league save),
+          Text size and colors are saved on this device only (not part of your league save),
           so your phone and computer can each use whatever looks best on their own screen. Autosave
           is a game setting, so it applies wherever you play.
         </p>

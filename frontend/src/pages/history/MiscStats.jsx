@@ -14,7 +14,6 @@ import { LowerRaceResultBox } from './RaceWinnerLookup';
 
 const MISC_TABS = [
   // Win-related records
-  'Most Wins (Season)',
   'First-Time Winners',
   'Win Streaks',
   'Winless Streaks',
@@ -28,6 +27,7 @@ const MISC_TABS = [
   'Points Leaders',
   'Pole Awards',
   'Most Dominant Races',
+  'Most Wins (Season)',
   // On-track incidents/drama
   'Photo Finishes',
   'Flips',

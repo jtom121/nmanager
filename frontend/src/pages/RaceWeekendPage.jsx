@@ -279,7 +279,7 @@ export function RaceResultsView({ result, onViewFullResults, onNextRace, openDri
 
   return (
     <div>
-      {!result.season_complete && (
+      {!result.season_complete && onNextRace && (
         <div className="cta-row" style={{ marginTop: 0 }}>
           <button className="cta" onClick={onNextRace}>VIEW NEXT RACE</button>
         </div>
@@ -492,201 +492,316 @@ function SeriesRaceBox({ title, keys, weekKey, active, setActive, openDriver, in
   );
 }
 
-export default function RaceWeekendPage() {
-  const { refreshMenuState, refreshTeamStatus, menuState } = useGame();
-  const { data: raceInfo, error: infoError, loading: infoLoading, refetch } = useApiData(
-    () => api.raceWeekendInfo(),
-    []
+// ---------------------------------------------------------------------------
+// Race Weekend (NMBeta 0.0.7.9): the week's track, forecast and track
+// history up top, then a card per series -- racing this week first, each
+// with its own ENTRY LIST / QUALIFYING / RUN RACE -- and NEXT WEEKEND to
+// run whatever's left and move on.
+// ---------------------------------------------------------------------------
+
+function ForecastIcon({ icon }) {
+  const sun = <><circle cx="20" cy="20" r="8" /><path d="M20 4v5M20 31v5M4 20h5M31 20h5M8.7 8.7l3.5 3.5M27.8 27.8l3.5 3.5M8.7 31.3l3.5-3.5M27.8 12.2l3.5-3.5" /></>;
+  const cloud = (x = 0, y = 0) => <path transform={`translate(${x} ${y})`} d="M14 40h22a8 8 0 0 0 0-16 11 11 0 0 0-21-2 7 7 0 0 0-1 18z" />;
+  const drops = (n) => [...Array(n)].map((_, i) => <path key={i} d={`M${18 + i * 9} 45l-3 7`} />);
+  return (
+    <svg className="rw-wx-icon" viewBox="0 0 56 56" aria-hidden="true">
+      {icon === 'sunny' && <g transform="translate(8 8)">{sun}</g>}
+      {icon === 'partly' && <><g>{sun}</g>{cloud(6, 4)}</>}
+      {icon === 'cloudy' && cloud(2, -4)}
+      {(icon === 'showers' || icon === 'rain') && <>{cloud(2, -8)}{drops(icon === 'rain' ? 4 : 3)}</>}
+    </svg>
   );
-  const { openDriver, openTeam, Modals } = useNameCardModals();
-  // Chase drivers' names show in yellow on this week's Cup entry list,
-  // qualifying and results (still-alive Cup Chase drivers), and on each
-  // lower series' results (that series' Chase field).
-  const cupChase = new Set(raceInfo?.chase_drivers || []);
+}
 
-  const [entryListData, setEntryListData] = useState(null);
-  const [qualifyingData, setQualifyingData] = useState(null);
-  const [watchingQualifying, setWatchingQualifying] = useState(false);
-  const [raceResult, setRaceResult] = useState(null);
-  const [fullResultsRaceIndex, setFullResultsRaceIndex] = useState(null);
+function HistoryRow({ label, entry, openDriver, showWins }) {
+  return (
+    <div className="rw-row">
+      <span className="rw-row-label">{label}</span>
+      {entry ? (
+        <span className="rw-row-value">
+          {entry.number != null && <NumberBadge number={entry.number} colors={entry.number_colors} driverName={entry.driver} size="sm" />}
+          <DriverNameLink name={entry.driver} onOpen={openDriver} />
+          {showWins && entry.wins ? <span className="muted"> ({entry.wins})</span> : null}
+        </span>
+      ) : <span className="rw-row-value muted">—</span>}
+    </div>
+  );
+}
 
+function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDriver }) {
+  const fc = data.forecast || {};
+  const h = data.history || {};
+  const type = (data.type || '').replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  return (
+    <div className="rw-info">
+      <section className="rw-info-col">
+        <h3 className="rw-col-title">TRACK INFORMATION</h3>
+        <div className="rw-row"><span className="rw-row-label">Location</span><span className="rw-row-value">{data.location || '—'}</span></div>
+        <div className="rw-row"><span className="rw-row-label">Type</span><span className="rw-row-value">{type}</span></div>
+        <div className="rw-row"><span className="rw-row-label">Length</span><span className="rw-row-value">{data.track_length} miles</span></div>
+      </section>
+      <section className="rw-info-col">
+        <h3 className="rw-col-title">FORECAST</h3>
+        <div className="rw-forecast">
+          <div className="rw-forecast-main"><ForecastIcon icon={fc.icon} /><span>{fc.condition}</span></div>
+          <div className="rw-forecast-nums">
+            <span><b>{fc.rain}%</b> rain</span>
+            <span><b>{fc.temp}°F</b></span>
+          </div>
+        </div>
+      </section>
+      <section className="rw-info-col">
+        <div className="rw-col-head">
+          <h3 className="rw-col-title">TRACK HISTORY</h3>
+          {(data.history_options || []).length > 1 && (
+            <select value={historySeries} onChange={(e) => setHistorySeries(e.target.value)} aria-label="Series">
+              {data.history_options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}
+            </select>
+          )}
+        </div>
+        <HistoryRow label="Most Recent Winner" entry={h.most_recent} openDriver={openDriver} />
+        <HistoryRow label="Active Wins Leader" entry={h.active_leader} openDriver={openDriver} showWins />
+        <HistoryRow label="All-Time Wins Leader" entry={h.all_time_leader} openDriver={openDriver} showWins />
+      </section>
+    </div>
+  );
+}
 
-  const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState(null);
-  // Only one button's information shows at a time: 'entry', 'lineup',
-  // 'national', 'truck' or 'arca' (null = none yet).
-  const [activePanel, setActivePanel] = useState(null);
+function Chevron({ open, onClick, label }) {
+  return (
+    <button type="button" className={`series-card-chevron${open ? ' open' : ''}`} onClick={onClick} aria-label={label} aria-expanded={open}>
+      <svg viewBox="0 0 24 14" aria-hidden="true"><path d="M2 2l10 10L22 2" /></svg>
+    </button>
+  );
+}
 
-  // When the All-Star weekend is available, the Race Weekend page becomes
-  // the All-Star page for that week — but only if we're not currently
-  // showing a just-completed race result (race 12 / Watkins Glen finishes
-  // and advances current_race to 12 = All-Star week, but the user needs
-  // to see those results first before we swap the UI).
-  if (menuState?.allstar_available && !raceResult) {
-    return <AllStarPage onDone={() => { refreshMenuState(); refetch(); }} />;
-  }
+function LowerLineupView({ data, title, openDriver }) {
+  return (
+    <div className="box">
+      <div className="box-title">{title} — STARTING LINEUP</div>
+      {data.rained_out && <p style={{ marginTop: 0 }}>Qualifying was rained out -- the field lines up by points.</p>}
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Make</th></tr></thead>
+          <tbody>
+            {data.lineup.map((r) => (
+              <tr key={r.driver}>
+                <td className="pos-num">{r.position}</td>
+                <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
+                <td>
+                  <DriverNameLink name={r.driver} onOpen={openDriver} />
+                  {r.status !== 'Full-time' && <span className="open-car-dot" title="Part-time" aria-label="Part-time" />}
+                </td>
+                <td>{r.make || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
 
-  const handleViewEntryList = async () => {
-    setBusy(true);
-    setActionError(null);
-    try {
-      const res = await api.raceWeekendEntryList();
-      setEntryListData(res);
-      setActivePanel('entry');
-    } catch (err) {
-      setActionError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRunQualifying = async () => {
-    setBusy(true);
-    setActionError(null);
-    const wasRun = qualifyingDone;
-    try {
-      const res = await api.raceWeekendRunQualifying();
-      setQualifyingData(res);
-      // Watch Races: a qualifying session just run plays out car by car.
-      setWatchingQualifying(!wasRun && !!getSettings().watchRaces && (res.qualifying_run || []).length > 0);
-      setActivePanel('lineup');
-    } catch (err) {
-      setActionError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRunRace = async () => {
-    setBusy(true);
-    setActionError(null);
-    try {
-      const res = await api.raceWeekendRunRace();
-      setRaceResult(res);
-      refreshMenuState();
-      refreshTeamStatus();
-    } catch (err) {
-      setActionError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleNextRace = () => {
-    setFullResultsRaceIndex(null);
-    setEntryListData(null);
-    setQualifyingData(null);
-    setRaceResult(null);
-    setActivePanel(null);
-    refetch();
-  };
-
-  if (fullResultsRaceIndex !== null) {
-    return (
-      <div>
-        {/* Same as on the results: straight on to the next race from here. */}
-        {raceResult && !raceResult.season_complete && (
-          <div className="cta-row" style={{ marginTop: 0 }}>
-            <button className="cta" onClick={handleNextRace}>VIEW NEXT RACE</button>
+function SeriesCard({ card, open, setOpen, panel, busy, onAction, openDriver, openTeam, cupChase, extra }) {
+  const title = card.racing
+    ? `${card.name.toUpperCase()} - ${String(card.race_name || '').toUpperCase()}`
+    : `${card.name.toUpperCase()} - OFF WEEK`;
+  const finalCls = card.season_final && !card.race_done ? ' season-final' : '';
+  const chase = card.series === 'cup' ? cupChase : new Set(panel?.data?.chase_drivers || []);
+  return (
+    <div className={`rw-card${open ? ' open' : ''}`}>
+      <div className="rw-card-head">
+        <div className="rw-card-text">
+          <h2 className="rw-card-title">{title}</h2>
+          {card.racing && card.race_done && card.winner ? (
+            <div className="rw-card-sub rw-winner">
+              Race Winner:
+              <NumberBadge number={card.winner.number} colors={card.winner.number_colors} driverName={card.winner.driver} size="sm" />
+              <DriverNameLink name={card.winner.driver} onOpen={openDriver} />
+            </div>
+          ) : card.racing ? (
+            <>
+              <div className="rw-card-sub">{card.laps} laps, {card.miles} miles</div>
+              <div className="rw-card-sub">Race {card.race_number} of {card.races_total}{card.season_final ? ' · Season finale' : ''}</div>
+            </>
+          ) : (
+            <div className="rw-card-sub">
+              {card.next_race ? `Next Race: ${card.next_race} (Week ${card.next_week})` : 'Season complete'}
+            </div>
+          )}
+        </div>
+        {card.racing && (
+          <div className="rw-card-actions">
+            <button className="cta secondary" disabled={busy} onClick={() => onAction(card, 'entry')}>ENTRY LIST</button>
+            <button className={card.qualifying_done ? 'cta' : 'cta secondary'} disabled={busy} onClick={() => onAction(card, 'lineup')}>
+              {card.qualifying_done ? 'LINEUP' : 'QUALIFYING'}
+            </button>
+            <button className={card.race_done ? 'cta' : `cta secondary${finalCls}`} disabled={busy}
+              title={card.season_final ? 'Season finale' : undefined} onClick={() => onAction(card, 'race')}>
+              {busy === card.id ? 'RUNNING...' : card.race_done ? 'RESULTS' : 'RUN RACE'}
+            </button>
           </div>
         )}
-        <ChaseDriversContext.Provider value={cupChase}>
-          <RaceResultSummary
-            raceIndex={fullResultsRaceIndex}
-            defaultShowFull
-            onClose={() => setFullResultsRaceIndex(null)}
-          />
-        </ChaseDriversContext.Provider>
-        <Modals />
+        <Chevron open={open} onClick={() => setOpen(!open)} label={`${open ? 'Hide' : 'Show'} ${card.name}`} />
       </div>
-    );
+      {extra}
+      {open && (
+        <div className="rw-card-panel">
+          {!panel && <p className="muted">{card.racing ? 'Pick ENTRY LIST, QUALIFYING or RUN RACE.' : 'Loading the last race...'}</p>}
+          {panel?.error && <ErrorBox error={panel.error} />}
+          <ChaseDriversContext.Provider value={chase}>
+            {panel?.kind === 'cup-entry' && <CupEntryList data={{ ...panel.data, lower_series: [] }} openDriver={openDriver} openTeam={openTeam} />}
+            {panel?.kind === 'cup-lineup' && (panel.watch
+              ? <QualifyingWatch title={panel.data.track.display_name.toUpperCase()} run={panel.data.qualifying_run}
+                  onDone={() => panel.onWatched()} openDriver={openDriver} />
+              : <StartingLineupView data={panel.data} openDriver={openDriver} openTeam={openTeam} />)}
+            {panel?.kind === 'cup-race' && (panel.full
+              ? <RaceResultSummary raceIndex={panel.data.race_index} defaultShowFull onClose={() => panel.onFull(false)} />
+              : <RaceResultsView result={panel.data} onViewFullResults={() => panel.onFull(true)}
+                  openDriver={openDriver} openTeam={openTeam} autoWatch={panel.fresh} />)}
+            {panel?.kind === 'entry' && (
+              <LowerSeriesEntryList list={{ label: card.name, race_name: card.race_name, entries: panel.data.entries }} openDriver={openDriver} />
+            )}
+            {panel?.kind === 'lineup' && <LowerLineupView data={panel.data} title={`${card.name.toUpperCase()}: ${String(card.race_name).toUpperCase()}`} openDriver={openDriver} />}
+            {panel?.kind === 'race' && panel.data && <LowerSeriesResultView result={panel.data} openDriver={openDriver} autoWatch={panel.fresh} />}
+          </ChaseDriversContext.Provider>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function RaceWeekendPage() {
+  const { refreshMenuState, refreshTeamStatus, menuState } = useGame();
+  const [historySeries, setHistorySeries] = useState('cup');
+  const [tick, setTick] = useState(0);
+  const { data, error, loading, refetch } = useApiData(() => api.raceWeekendOverview(historySeries), [historySeries, tick]);
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  const [openIds, setOpenIds] = useState({});
+  const [panels, setPanels] = useState({});
+  const [busy, setBusy] = useState(null);
+  const [actionError, setActionError] = useState(null);
+  const cupChase = new Set(data?.chase_drivers || []);
+  const week = data?.week;
+
+  // A new week: everything closes.
+  useEffect(() => { setOpenIds({}); setPanels({}); }, [week]);
+
+  if (menuState?.allstar_available) {
+    return <AllStarPage onDone={() => { refreshMenuState(); refetch(); }} />;
   }
-
-  if (raceResult) {
-    return (
-      <div>
-        <ChaseDriversContext.Provider value={cupChase}>
-          <RaceResultsView
-            result={raceResult}
-            onViewFullResults={() => setFullResultsRaceIndex(raceResult.race_index)}
-            onNextRace={handleNextRace}
-            openDriver={openDriver}
-            openTeam={openTeam}
-            autoWatch
-          />
-        </ChaseDriversContext.Provider>
-        <Modals />
-      </div>
-    );
-  }
-
-  if (infoLoading) return <Loading />;
-
-  if (infoError) {
-    if (infoError.status === 409) {
+  if (loading && !data) return <Loading />;
+  if (error) {
+    if (error.status === 409) {
       return (
         <div className="box">
           <div className="box-title">SEASON COMPLETE</div>
-          <p>{infoError.detail}</p>
+          <p>{error.detail}</p>
           <div className="cta-row">
             <Link to="/offseason" className="cta" style={{ textDecoration: 'none' }}>GO TO OFFSEASON</Link>
           </div>
         </div>
       );
     }
-    return <ErrorBox error={infoError} onRetry={refetch} />;
+    return <ErrorBox error={error} onRetry={refetch} />;
+  }
+  if (!data) return null;
+  if (data.is_speedweeks) {
+    return <SpeedweeksPage onDone={() => { refreshMenuState(); refreshTeamStatus(); setTick((t) => t + 1); }} />;
   }
 
-  if (!raceInfo) return null;
+  const setPanel = (id, panel) => setPanels((p) => ({ ...p, [id]: panel }));
+  const openCard = (id) => setOpenIds((o) => ({ ...o, [id]: true }));
 
-  // Daytona 500 week uses the Speedweeks flow (The Clash -> Qualifying ->
-  // Duels -> the 500 itself) instead of the normal 3-step race weekend --
-  // same swap-in pattern as the All-Star week above.
-  if (raceInfo.is_speedweeks) {
-    return (
-      <SpeedweeksPage
-        onDone={() => { refreshMenuState(); refreshTeamStatus(); refetch(); }}
-      />
-    );
-  }
+  const onAction = async (card, kind) => {
+    setBusy(card.id);
+    setActionError(null);
+    openCard(card.id);
+    try {
+      if (card.series === 'cup') {
+        if (kind === 'entry') {
+          setPanel('cup', { kind: 'cup-entry', data: await api.raceWeekendEntryList() });
+        } else if (kind === 'lineup') {
+          const wasRun = card.qualifying_done;
+          const res = await api.raceWeekendRunQualifying();
+          const watch = !wasRun && !!getSettings().watchRaces && (res.qualifying_run || []).length > 0;
+          const panel = { kind: 'cup-lineup', data: res, watch };
+          panel.onWatched = () => setPanel('cup', { ...panel, watch: false });
+          setPanel('cup', panel);
+        } else {
+          const res = await api.raceWeekendRunRace(true);
+          const panel = { kind: 'cup-race', data: res, fresh: !card.race_done, full: false };
+          panel.onFull = (full) => setPanel('cup', { ...panel, fresh: false, full });
+          setPanel('cup', panel);
+          refreshMenuState();
+          refreshTeamStatus();
+        }
+      } else if (kind === 'entry') {
+        setPanel(card.id, { kind: 'entry', data: await api.lowerSeriesEntryList(card.series, card.slot) });
+      } else if (kind === 'lineup') {
+        setPanel(card.id, { kind: 'lineup', data: await api.lowerSeriesQualify(card.series, card.slot) });
+      } else {
+        setPanel(card.id, { kind: 'race', data: await api.lowerSeriesRun(card.series, card.slot), fresh: !card.race_done });
+      }
+      setTick((t) => t + 1);
+    } catch (err) {
+      setPanel(card.id, { error: err });
+    } finally {
+      setBusy(null);
+    }
+  };
 
-  const qualifyingDone = qualifyingData?.qualifying_done ?? raceInfo.qualifying_done;
+  const setOpen = (card) => async (value) => {
+    setOpenIds((o) => ({ ...o, [card.id]: value }));
+    if (value && !card.racing && !panels[card.id]) {
+      try {
+        const res = await api.lowerSeriesLastResult(card.series);
+        setPanel(card.id, res ? { kind: 'race', data: res, fresh: false } : { error: { detail: 'No races yet this season.' } });
+      } catch (err) {
+        setPanel(card.id, { error: err });
+      }
+    }
+  };
 
+  const nextWeekend = async () => {
+    setBusy('next');
+    setActionError(null);
+    try {
+      await api.raceWeekendNextWeekend();
+      refreshMenuState();
+      refreshTeamStatus();
+      setTick((t) => t + 1);
+      window.scrollTo(0, 0);
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const cup = data.cards.find((c) => c.series === 'cup');
   return (
     <div>
-      <div className="box">
-        <div className="box-title">RACE {raceInfo.race_number} — {raceInfo.name.toUpperCase()}</div>
-        <div className="stat-strip">
-          <div><span className="label">TRACK</span><span className="value">{raceInfo.track}</span></div>
-          <div><span className="label">TYPE</span><span className="value">{raceInfo.type.replace('_', ' ').toUpperCase()}</span></div>
-          <div><span className="label">LAPS</span><span className="value">{raceInfo.laps}</span></div>
-          <div><span className="label">MILES</span><span className="value">{raceInfo.distance_miles}</span></div>
+      <div className="rw-board">
+        <div className="rw-header">
+          <h1 className="rw-title">WEEK {data.week}: {String(data.track).toUpperCase()}</h1>
+          <button className="cta" disabled={!!busy} onClick={nextWeekend}>
+            {busy === 'next' ? 'RUNNING THE WEEKEND...' : data.season_last_week ? 'FINISH SEASON' : 'NEXT WEEKEND'}
+          </button>
         </div>
         <ErrorBox error={actionError} />
-        {busy ? (
-          <Loading label="WORKING..." />
-        ) : (
-          <div className="cta-row">
-            <button className="cta secondary" onClick={handleViewEntryList}>VIEW ENTRY LISTS</button>
-            <button className="cta" onClick={handleRunQualifying}>
-              {qualifyingDone ? 'STARTING LINEUP' : 'RUN QUALIFYING'}
-            </button>
-            <button className="cta" onClick={handleRunRace}>RUN RACE</button>
-          </div>
-        )}
+        <WeekendInfoBoard data={data} historySeries={historySeries} setHistorySeries={setHistorySeries} openDriver={openDriver} />
+        <div className="rw-cards">
+          {data.cards.map((card) => (
+            <SeriesCard key={card.id} card={card} open={!!openIds[card.id]} setOpen={setOpen(card)}
+              panel={panels[card.id]} busy={busy} onAction={onAction}
+              openDriver={openDriver} openTeam={openTeam} cupChase={cupChase}
+              extra={card.series === 'cup' ? (
+                <div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}`} qualifyingDone={cup?.qualifying_done} /></div>
+              ) : null} />
+          ))}
+        </div>
       </div>
-
-      <DevelopmentSeriesBox weekKey={`${raceInfo.race_number}`} active={activePanel} setActive={setActivePanel} openDriver={openDriver} />
-
-      <WeekendChallenge weekKey={`${raceInfo.race_number}`} qualifyingDone={qualifyingDone} />
-
-      <ChaseDriversContext.Provider value={cupChase}>
-        {activePanel === 'entry' && entryListData && <EntryListView data={entryListData} openDriver={openDriver} openTeam={openTeam} />}
-        {activePanel === 'lineup' && qualifyingData && (watchingQualifying
-          ? <QualifyingWatch title={qualifyingData.track.display_name.toUpperCase()} run={qualifyingData.qualifying_run}
-              onDone={() => setWatchingQualifying(false)} openDriver={openDriver} />
-          : <StartingLineupView data={qualifyingData} openDriver={openDriver} openTeam={openTeam} />)}
-      </ChaseDriversContext.Provider>
       <NewsBox />
       <MiniStandingsBox openDriver={openDriver} />
       <Modals />
