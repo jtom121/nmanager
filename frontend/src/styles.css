@@ -1616,3 +1616,10 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
   .rw-event{ grid-template-columns: 1fr; row-gap: 0.6rem; }
   .rw-event .rw-card-actions{ justify-content: flex-start; }
 }
+
+/* Skip Ahead: race winners as they're simulated, newest on top. */
+.skip-winners{ margin-top: 1rem; max-height: 26rem; overflow-y: auto; }
+.skip-winner-row{ animation: skip-winner-in 0.35s ease-out; }
+.skip-winners td{ padding-top: 0.35rem; padding-bottom: 0.35rem; }
+.skip-winner-series{ white-space: nowrap; font-size: 0.85rem; }
+@keyframes skip-winner-in{ from{ opacity: 0; transform: translateY(-0.4rem); } to{ opacity: 1; transform: none; } }

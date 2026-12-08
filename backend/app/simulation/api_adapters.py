@@ -1162,15 +1162,22 @@ def api_run_lower_series_race(series, slot=None):
 
 
 def api_run_all_lower_series_this_week():
-    """Every series' race(s) this week not run yet (idempotent)."""
+    """Every series' race(s) this week not run yet (idempotent). Returns
+    [(series key, result)] for the races this week, in series order."""
+    ran = []
     for key in engine.ALL_LOWER_SERIES_KEYS:
         if key in engine.EXTRA_SERIES_KEYS:
             if not engine.is_series_enabled(key):
                 continue
             for _slot in engine.extra_series_week_slots(key):
-                api_run_lower_series_race(key, _slot)
+                result, _err = api_run_lower_series_race(key, _slot)
+                if result:
+                    ran.append((key, result))
         else:
-            api_run_lower_series_race(key)
+            result, _err = api_run_lower_series_race(key)
+            if result:
+                ran.append((key, result))
+    return ran
 
 
 def api_lower_series_last_result(series):
@@ -3272,6 +3279,11 @@ def _run_allstar_quietly():
     api_allstar_run_race(pending, auto_induct_hof=True)
 
 
+# The other series' races of the week _run_one_race_quietly() just ran
+# (Skip Ahead's winners list).
+_QUIET_WEEK = {"lower": []}
+
+
 def _run_one_race_quietly():
     """One race weekend, advancing current_race by one. Returns the saved
     race result dict (same shape as api_race_result_detail), or None if the
@@ -3282,7 +3294,7 @@ def _run_one_race_quietly():
     if race_index < len(engine.race_history) and engine.race_history[race_index]:
         # The Race Weekend page already ran this week's Cup race (it waits
         # for NEXT WEEKEND): finish the week instead of running it again.
-        api_run_all_lower_series_this_week()
+        _QUIET_WEEK["lower"] = api_run_all_lower_series_this_week()
         engine.current_race = race_index + 1
         return engine.race_history[race_index]
     track = engine.schedule[race_index]
@@ -3300,7 +3312,7 @@ def _run_one_race_quietly():
     # manually ran one of these via the Race Weekend page before triggering
     # skip-ahead, this returns the cached result instead of re-simulating
     # and double-counting that week's standings stats.
-    api_run_all_lower_series_this_week()
+    _QUIET_WEEK["lower"] = api_run_all_lower_series_this_week()
     if race_index == engine.REGULAR_SEASON_RACES - 1 and engine.chase_enabled:
         if engine.championship_format == "playoffs":
             engine.apply_playoffs_reset()
@@ -3434,9 +3446,39 @@ def _skip_run_offseason(session):
     session["season_recaps"].append({"year": year_completed, "recap": result["season_recap"]})
 
 
+def _skip_winner_row(series_key, race_name, driver, number, colors):
+    name = engine.get_series_name(series_key)
+    race_name = str(race_name or "")
+    # "National Series @ Dover" -> "Dover" (the series has its own column).
+    if race_name.startswith(f"{name} @ "):
+        race_name = race_name[len(name) + 3:]
+    return {"series": name, "series_key": series_key, "race_name": race_name,
+            "driver": driver, "number": number, "number_colors": colors}
+
+
 def _skip_run_race(session):
-    _run_one_race_or_allstar_quietly()
+    """One week of Skip Ahead, noting every race's winner for the list
+    under STOP SIM (api_skip_ahead_step hands out the new ones)."""
+    allstar_before = bool(engine.allstar_result_cache and engine.allstar_result_cache.get("year") == engine.current_year)
+    _QUIET_WEEK["lower"] = []
+    race = _run_one_race_or_allstar_quietly()
     session["races_simulated"] += 1
+    week = []  # top to bottom as the week should read: Cup first
+    cache = engine.allstar_result_cache
+    if not allstar_before and cache and cache.get("year") == engine.current_year and cache.get("allstar_results"):
+        top = cache["allstar_results"][0]
+        week.append(_skip_winner_row("cup", "All-Star Race", top.get("driver"), top.get("number"), top.get("number_colors")))
+    if race and race.get("winner"):
+        week.insert(0, _skip_winner_row("cup", race.get("race_name") or engine.get_race_display_name(race),
+                                        race["winner"], race.get("winner_number"), race.get("winner_number_colors")))
+    for key, result in _QUIET_WEEK["lower"]:
+        top = (result.get("full_results") or result.get("results") or [{}])[0]
+        if top.get("driver"):
+            week.append(_skip_winner_row(key, result.get("race_name") or result.get("track"),
+                                         top.get("driver"), top.get("number"), top.get("number_colors")))
+    # The list puts each new winner on top, so the week goes out bottom row
+    # first and its Cup race lands above the other series.
+    session.setdefault("winners", []).extend(reversed(week))
 
 
 def _skip_next(session):
@@ -3529,7 +3571,10 @@ def api_skip_ahead_step(seconds=0.35):
             break
         if time.monotonic() >= deadline:
             break
-    result = {"done": finished, "progress": _skip_progress(session)}
+    result = {"done": finished, "progress": _skip_progress(session),
+              # The winners of the races run in this step, in order.
+              "winners": session.get("winners") or []}
+    session["winners"] = []
     if finished:
         result["summary"] = _skip_summary(session)
         _skip_session = None

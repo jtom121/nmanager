@@ -95,6 +95,8 @@ function SkipAheadSummary({ result }) {
   );
 }
 
+const WINNER_LIST_MAX = 60;
+
 export default function SkipAheadPage() {
   const { refreshMenuState, refreshTeamStatus } = useGame();
   const { data: menuState, error: menuError, loading: menuLoading, refetch } = useApiData(
@@ -106,7 +108,34 @@ export default function SkipAheadPage() {
   const [stopping, setStopping] = useState(false);
   const [runError, setRunError] = useState(null);
   const [result, setResult] = useState(null);
-  const [progress, setProgress] = useState(null);
+  const [progressState, setProgressState] = useState(null);
+  const progress = progressState;
+  // Race winners as Skip Ahead runs them: each step's arrive in a batch,
+  // then show one at a time, newest at the top of the list.
+  const [winners, setWinners] = useState([]);
+  const queue = React.useRef([]);
+  const counter = React.useRef(0);
+  const setProgress = (p, newWinners) => {
+    setProgressState(p);
+    if (p === null) { queue.current = []; setWinners([]); }
+    (newWinners || []).forEach((w) => { counter.current += 1; queue.current.push({ ...w, id: counter.current }); });
+  };
+  React.useEffect(() => {
+    let timer;
+    const tick = () => {
+      const backlog = queue.current.length;
+      if (backlog) {
+        // A backlog (a fast device) shows several per tick, so the list
+        // keeps up with the sim instead of falling behind.
+        const take = Math.max(1, Math.ceil(backlog / 3));
+        const next = queue.current.splice(0, take).reverse();
+        setWinners((prev) => [...next, ...prev].slice(0, WINNER_LIST_MAX));
+      }
+      timer = setTimeout(tick, 110);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, []);
 
   const runRaces = async (races) => {
     if (races <= 0) return;
@@ -173,8 +202,27 @@ export default function SkipAheadPage() {
 
   const handleRunAgain = () => {
     setResult(null);
+    setProgress(null);
     refetch();
   };
+
+  const winnersList = winners.length > 0 ? (
+    <div className="table-scroll skip-winners">
+        <table>
+          <thead><tr><th>Series</th><th>Race</th><th>#</th><th>Winner</th></tr></thead>
+          <tbody>
+            {winners.map((w) => (
+              <tr key={w.id} className="skip-winner-row">
+                <td className="muted skip-winner-series">{w.series}</td>
+                <td>{w.race_name}</td>
+                <td><NumberBadge number={w.number} colors={w.number_colors} driverName={w.driver} size="sm" /></td>
+                <td>{w.driver}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+  ) : null;
 
   if (menuLoading) return <Loading />;
   if (menuError) return <ErrorBox error={menuError} onRetry={refetch} />;
@@ -188,6 +236,12 @@ export default function SkipAheadPage() {
           <div className="cta-row">
             <button className="cta secondary" onClick={handleRunAgain}>SKIP AHEAD AGAIN</button>
           </div>
+          {winnersList && (
+            <div className="box">
+              <div className="box-title">RACE WINNERS</div>
+              {winnersList}
+            </div>
+          )}
         </div>
       )}
 
@@ -256,6 +310,7 @@ export default function SkipAheadPage() {
                     {stopping ? 'STOPPING...' : 'STOP SIM'}
                   </button>
                 </div>
+                {winnersList}
               </>
             ) : (
               <div className="cta-row">

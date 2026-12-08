@@ -194,7 +194,8 @@ async function runSkipAhead(params, onProgress) {
   for (;;) {
     const step = await post('/api/skip-ahead/step', {});
     if (step?.autosave) autosave = step.autosave;
-    if (onProgress && step?.progress) onProgress(step.progress);
+    // The step's race winners come along as the second argument.
+    if (onProgress && step?.progress) onProgress(step.progress, step.winners || []);
     if (step?.done) return autosave ? { ...step.summary, autosave } : step.summary;
   }
 }
