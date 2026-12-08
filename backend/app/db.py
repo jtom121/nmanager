@@ -204,6 +204,23 @@ def write_state_file(path, payload: dict):
 _PACKED_ON_READ = ("race_winner_history", "lower_series_race_archive")
 
 
+def _pack_season_events(archive, newest):
+    from app.simulation.engine import pack_archived_race_events
+
+    def pack_list(races):
+        for i, race in enumerate(races or []):
+            if isinstance(race, dict) and race.get("race_events"):
+                races[i] = pack_archived_race_events(race)
+    for year in list(archive):
+        if isinstance(year, int) and year < newest:
+            season = archive[year]
+            if isinstance(season, list):
+                pack_list(season)
+            elif isinstance(season, dict):
+                for races in season.values():
+                    pack_list(races)
+
+
 def read_state_file(path) -> dict:
     """Read a save file written by write_state_file() (or the 0.2.3.9.0-
     0.2.3.9.4 format, one pickle of the whole payload)."""
@@ -225,14 +242,9 @@ def read_state_file(path) -> dict:
                 if kind == "head":
                     payload.update(entry[1])
                 elif kind == "dict":
+                    live[entry[1]] = {}
                     if entry[1] in _PACKED_ON_READ:
-                        # Past seasons are packed as they're read, so the
-                        # whole history is never unpacked at once (phones).
-                        from app.simulation.engine import SeasonArchive
-                        live[entry[1]] = SeasonArchive()
                         packing.append(live[entry[1]])
-                    else:
-                        live[entry[1]] = {}
                 elif kind == "list":
                     live[entry[1]] = []
                 elif kind == "item":
@@ -240,8 +252,11 @@ def read_state_file(path) -> dict:
                     if isinstance(target, dict):
                         target[entry[2]] = entry[3]
                         if any(target is t for t in packing) and isinstance(entry[2], int):
-                            # All but the newest season (packed on load).
-                            target.pack(max(dict.keys(target)))
+                            # Past seasons' Race Events are packed as
+                            # they're read (all but the newest season, which
+                            # load_state() sees to), so a long league's
+                            # history is never all unpacked at once.
+                            _pack_season_events(target, entry[2])
                     else:
                         target.append(entry[3])
                 elif kind == "var":

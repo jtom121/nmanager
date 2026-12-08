@@ -7356,6 +7356,9 @@ def pack_archived_race_events(result):
     out = {k: v for k, v in result.items() if k != "race_events"}
     if events:
         out["caution_count"] = count_caution_events(events)
+        # Read by NASCAR Classics and Misc. Stats without unpacking.
+        out["overtime_finish"] = any(ev.get("tag") == "Overtime" for ev in events)
+        out["fight_events"] = [ev for ev in events if ev.get("tag") == "Fight"]
         out["race_events_z"] = base64.b64encode(
             zlib.compress(json.dumps(events, separators=(",", ":"), default=str).encode("utf-8"), 6)).decode("ascii")
     return out
@@ -8409,9 +8412,32 @@ def get_lower_series_development_bonus(driver_name, year=None):
     return best
 
 
+_PROSPECT_INDEX = {"key": None, "index": {}}
+
+
+def _prospect_by_name(driver_name):
+    """The prospect dict by name, from an index rebuilt whenever the pool
+    changes (which dicts are in it, or a rename) -- this was a scan of the
+    whole pool, hundreds of thousands of times a season."""
+    key = (id(prospects), history_revision, tuple(map(id, prospects)))
+    if _PROSPECT_INDEX["key"] != key:
+        index = {}
+        for p in prospects:
+            index.setdefault(p.get("name"), p)
+        _PROSPECT_INDEX["key"], _PROSPECT_INDEX["index"] = key, index
+    found = _PROSPECT_INDEX["index"].get(driver_name)
+    if found is not None and found.get("name") == driver_name:
+        return found
+    if found is not None:
+        # Renamed in place since: rebuild next time, scan now.
+        _PROSPECT_INDEX["key"] = None
+        return next((p for p in prospects if p.get("name") == driver_name), None)
+    return None
+
+
 def get_lower_series_source(driver_name):
     """The prospect or driver dict for a lower-series driver, or None."""
-    prospect_data = next((p for p in prospects if p.get("name") == driver_name), None)
+    prospect_data = _prospect_by_name(driver_name)
     return prospect_data or get_driver_data(driver_name)
 
 
@@ -9061,6 +9087,7 @@ def advance_to_next_year():
 		current_year += 1
 		# The season just finished is packed now (phones' memory).
 		pack_season_archives()
+		clear_request_caches()
 		apply_pending_follow_types()
 		suspension_news.clear()
 		recovery_news.clear()
@@ -14156,10 +14183,7 @@ def _get_cup_win_numbers_index():
     """{driver: {car number: wins}} over completed seasons
     (race_winner_history), built once per change to that history instead
     of rescanning every past race for each driver."""
-    key = (
-        id(race_winner_history), history_revision,
-        tuple((year, id(races), len(races)) for year, races in race_winner_history.items()),
-    )
+    key = (id(race_winner_history), history_revision, archive_revision_key(race_winner_history))
     if _CUP_WIN_NUMBERS_CACHE["key"] == key:
         return _CUP_WIN_NUMBERS_CACHE["index"]
     index = {}
@@ -21883,18 +21907,13 @@ def rename_driver_everywhere(old_name, new_name):
         current_value = globals().get(var_name)
         if current_value is None:
             continue
-        if isinstance(current_value, SeasonArchive):
-            # Packed seasons: unpack each, rename, store back, repack.
-            for year, season in current_value.items_transient():
-                current_value[year] = _rename_driver_in_value(season, old_name, new_name)
-                current_value.pack(current_year)
-            continue
         updated = _rename_driver_in_value(current_value, old_name, new_name)
         # dicts/lists are mutated in place above, but sets/tuples/top-level
         # strings return a new object that has to be reassigned to the
         # actual module global to take effect.
         if updated is not current_value:
             globals()[var_name] = updated
+    _rename_in_packed_events(old_name, new_name)
 
 
 def ensure_driver_records(driver_name):
@@ -38573,7 +38592,28 @@ def lower_series_season_slots(series):
     W / Senior / IROC / player-made series its plan's race numbers."""
     if series in EXTRA_SERIES_KEYS:
         return list(range(len(extra_series_plan(series))))
-    return [i for i in range(len(schedule)) if is_lower_series_week(series, i)]
+    # Asked tens of thousands of times a season, so remembered
+    # (clear_request_caches() keeps it small).
+    if series in OWN_CAR_SERIES:
+        return [i for i in range(len(schedule)) if is_lower_series_week(series, i)]
+    # Keyed on everything the answer depends on, so an edit to the
+    # schedule or the series' settings is never missed.
+    kinds = series_follow_types(series)
+    key = (series, is_series_enabled(series), tuple(kinds) if kinds else None,
+           tuple((r.get("name"), r.get("race_name"), r.get("type"), repr(r.get(series))) for r in schedule))
+    slots = _SEASON_SLOTS_CACHE.get(key)
+    if slots is None:
+        slots = _SEASON_SLOTS_CACHE[key] = [i for i in range(len(schedule)) if is_lower_series_week(series, i)]
+    return list(slots)
+
+
+_SEASON_SLOTS_CACHE = {}
+
+
+def clear_request_caches():
+    """Drop what's only kept for one request (load_state(), the end of each
+    browser request, each new season)."""
+    _SEASON_SLOTS_CACHE.clear()
 
 
 def series_setting_defaults(key):
@@ -44189,6 +44229,9 @@ class SeasonArchive(dict):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._cache = {}
+        # Bumped whenever a season is stored or removed: a cheap key for
+        # indexes built over the archive (archive_revision_key()).
+        self.revision = 0
         _ARCHIVE_CACHES.append(self._cache)
 
     def _unpack(self, key, raw, cache=True):
@@ -44232,10 +44275,12 @@ class SeasonArchive(dict):
 
     def __setitem__(self, key, value):
         self._cache.pop(key, None)
+        self.revision += 1
         dict.__setitem__(self, key, value)
 
     def __delitem__(self, key):
         self._cache.pop(key, None)
+        self.revision += 1
         dict.__delitem__(self, key)
 
     def pop(self, key, *default):
@@ -44282,10 +44327,58 @@ class SeasonArchive(dict):
 ARCHIVED_SEASON_VARS = ("race_winner_history", "lower_series_race_archive")
 
 
+def archive_revision_key(archive):
+    """A cache key that changes when a past-season archive does, without
+    unpacking it. (A plain dict: its seasons' ids and lengths, as before.)"""
+    if isinstance(archive, SeasonArchive):
+        return ("rev", archive.revision, len(archive))
+    return tuple((year, id(races), len(races)) for year, races in dict.items(archive))
+
+
 def pack_season_archives():
-    """Make the past-season archives SeasonArchives and pack every season
-    before this one (on load and at each season's end)."""
-    pack_season_archives_before(current_year)
+    """Past seasons' memory (NMBeta 0.0.8.8): every finished season's races
+    keep their lap-by-lap Race Events compressed (race_events_z, read back
+    with unpack_race_events()) -- over half of a long league's memory --
+    while their results stay as they are, so stats, cards and history read
+    them directly. Idempotent and cheap once done (on load, after each
+    request, at each season's end). An archive packed whole by 0.0.8.4-
+    0.0.8.7 (a SeasonArchive) goes back to a plain dict first."""
+    for name in ARCHIVED_SEASON_VARS:
+        value = globals().get(name)
+        if isinstance(value, SeasonArchive):
+            globals()[name] = {k: v for k, v in value.items_transient()}
+    pack_past_race_events(current_year)
+
+
+def pack_past_race_events(before_year):
+    def pack_list(races):
+        for i, race in enumerate(races or []):
+            if race and race.get("race_events"):
+                races[i] = pack_archived_race_events(race)
+    for year, races in (race_winner_history or {}).items():
+        if isinstance(year, int) and year < before_year:
+            pack_list(races)
+    for year, by_series in (lower_series_race_archive or {}).items():
+        if isinstance(year, int) and year < before_year:
+            for races in (by_series or {}).values():
+                pack_list(races)
+
+
+def _rename_in_packed_events(old_name, new_name):
+    """A rename reaches the compressed Race Events of past races too."""
+    def walk(races):
+        for i, race in enumerate(races or []):
+            if race and race.get("race_events_z"):
+                full = unpack_race_events(race)
+                text = json.dumps(full.get("race_events") or [])
+                if old_name in text:
+                    full["race_events"] = json.loads(text.replace(old_name, new_name))
+                    races[i] = pack_archived_race_events(full)
+    for races in (race_winner_history or {}).values():
+        walk(races)
+    for by_series in (lower_series_race_archive or {}).values():
+        for races in (by_series or {}).values():
+            walk(races)
 
 
 def pack_season_archives_before(year):

@@ -2801,7 +2801,10 @@ def api_race_result_detail_by_year(year: int, race_index: int):
     season_results = engine.race_winner_history.get(year)
     if not season_results or race_index < 0 or race_index >= len(season_results):
         return None
-    return _attach_saved_race_colors(season_results[race_index], year, race_index)
+    # A finished season's Race Events are kept compressed.
+    race = season_results[race_index]
+    _attach_saved_race_colors(race, year, race_index)
+    return engine.unpack_race_events(race)
 
 
 def api_nascar_news(full=False):
@@ -6691,7 +6694,9 @@ def api_misc_post_race_fights(all_series=False):
     rows = []
     for item in engine.get_completed_race_stream():
         race = item.get("race") or {}
-        fights = [ev for ev in race.get("race_events") or [] if ev.get("tag") == "Fight"]
+        fights = race.get("fight_events") if race.get("race_events_z") else \
+            [ev for ev in race.get("race_events") or [] if ev.get("tag") == "Fight"]
+        fights = fights or []
         if not fights:
             continue
         by_driver = {r.get("driver"): r for r in race.get("results", [])}
@@ -11824,7 +11829,7 @@ def _classic_cup_races():
     out = []
     for item in engine.get_completed_race_stream():
         race = item.get("race") or {}
-        if race.get("race_events"):
+        if race.get("race_events") or race.get("race_events_z"):
             out.append((item["year"], (item.get("race_number") or 1) - 1, race))
     return out
 
@@ -11860,6 +11865,7 @@ def _lower_cautions(result):
 
 def _lower_overtime(result):
     return ((result.get("race_laps") or 0) > (result.get("scheduled_laps") or 10 ** 6)
+            or bool(result.get("overtime_finish"))
             or any(ev.get("tag") == "Overtime" for ev in result.get("race_events") or []))
 
 
@@ -11909,7 +11915,7 @@ def _classic_championships(lower_races):
     out = []
     for year, races in (engine.race_winner_history or {}).items():
         finale = races[-1] if races else None
-        if year >= engine.current_year or not finale or not finale.get("race_events"):
+        if year >= engine.current_year or not finale or not (finale.get("race_events") or finale.get("race_events_z")):
             continue
         entries = sorted(engine.standings_history.get(year) or [], key=lambda e: e.get("position") or 999)
         if len(entries) >= 2:
@@ -12021,9 +12027,7 @@ def api_nascar_classics():
 
     # Races that went past the scheduled distance (any series).
     overtime = [_cup_item(y, i, r, f"{r.get('race_laps')} laps ({r.get('scheduled_laps')} scheduled)")
-                for y, i, r in cup_races
-                if (r.get("race_laps") or 0) > (r.get("scheduled_laps") or 10 ** 6)
-                or any(ev.get("tag") == "Overtime" for ev in r.get("race_events") or [])]
+                for y, i, r in cup_races if _lower_overtime(r)]
     overtime += [_lower_item(s, y, i, res, f"{res.get('race_laps')} laps ({res.get('scheduled_laps')} scheduled)"
                              if (res.get("race_laps") or 0) > (res.get("scheduled_laps") or 10 ** 6) else "Overtime finish")
                  for s, y, i, res in lower_races if _lower_overtime(res)]
@@ -12032,7 +12036,7 @@ def api_nascar_classics():
     # The wildest races: the most cautions (any series).
     def cautions(events):
         return sum(1 for ev in events or [] if ev.get("tag") == "Caution")
-    wild = [(cautions(r.get("race_events")), _cup_item(y, i, r)) for y, i, r in cup_races]
+    wild = [(_lower_cautions(r), _cup_item(y, i, r)) for y, i, r in cup_races]
     wild += [(_lower_cautions(res), _lower_item(s, y, i, res)) for s, y, i, res in lower_races]
     wild = [w for w in wild if w[0] >= 3]
     wild.sort(key=lambda x: -x[0])
@@ -12138,7 +12142,7 @@ def api_classics_races(year: int, series: str):
         items = []
         races = engine.race_history if year == engine.current_year else (engine.race_winner_history.get(year) or [])
         for idx, race in enumerate(races):
-            if race and race.get("race_events"):
+            if race and (race.get("race_events") or race.get("race_events_z")):
                 items.append(_cup_item(year, idx, race))
         exhibitions = _exhibition_watch_items(year)
         early = [e for e in exhibitions if e["exhibition"] in ("clash", "duel")]
@@ -12329,6 +12333,30 @@ def _winner_badge(name, number=None, colors=None):
     return {"driver": name, "number": number, "number_colors": colors}
 
 
+def _series_champion_badge(key):
+    """This season's champion in a series (its points leader among those
+    who can win the title), as a badge -- for a card once the season's
+    final race is run."""
+    try:
+        if key == "cup":
+            ranked = engine.sort_standings_items(list(engine.standings.items()))
+            if not ranked:
+                return None
+            name = ranked[0][0]
+            number, colors = _driver_badge_now(name)
+            return _winner_badge(name, number, colors)
+        if engine.is_tournament(key):
+            return None
+        rows = engine.get_lower_series_standings_rows(key)
+        if key != "arca":
+            rows = [r for r in rows if r["full_time"]]
+        if not rows:
+            return None
+        return _winner_badge(rows[0]["driver"], rows[0].get("number"), rows[0].get("number_colors"))
+    except Exception:
+        return None
+
+
 def _series_card_weekly(key, week):
     race = engine.schedule[week]
     status = api_lower_series_status(key)
@@ -12350,12 +12378,14 @@ def _series_card_weekly(key, week):
             "race_number": (slots.index(week) + 1) if week in slots else None, "races_total": len(slots),
             "qualifying_done": _qualifying_kept(key, None) is not None, "race_done": status["already_run"],
             "winner": win, "season_final": status["season_final"],
+            "champion": _series_champion_badge(key) if status["season_final"] and status["already_run"] else None,
         }
     nxt = next((w for w in slots if w > week), None)
     return {
         "id": key, "series": key, "slot": None, "name": engine.get_series_name(key), "racing": False,
         "next_race": (engine.lower_series_race_info(engine.schedule[nxt], key) or {}).get("race_name") if nxt is not None else None,
         "next_week": nxt + 1 if nxt is not None else None,
+        "champion": _series_champion_badge(key) if nxt is None and slots else None,
     }
 
 
@@ -12379,6 +12409,7 @@ def _series_cards_extra(key, week):
             "race_number": slot + 1, "races_total": len(plan),
             "qualifying_done": _qualifying_kept(key, slot) is not None, "race_done": done,
             "winner": win, "season_final": slot == len(plan) - 1,
+            "champion": _series_champion_badge(key) if done and slot == len(plan) - 1 else None,
         })
     if cards:
         return cards
@@ -12389,6 +12420,7 @@ def _series_cards_extra(key, week):
         "id": key, "series": key, "slot": None, "name": engine.get_series_name(key), "racing": False,
         "next_race": plan[nxt]["race_name"] if nxt is not None else None,
         "next_week": (plan[nxt].get("week", 0) + 1) if nxt is not None else None,
+        "champion": _series_champion_badge(key) if nxt is None and plan else None,
     }]
 
 
@@ -12424,6 +12456,8 @@ def api_weekend_track_history(series="cup"):
     cup_race = engine.schedule[engine.current_race]
     track_name = (engine.get_series_track(series) or {}).get("name") if series != "cup" else cup_race.get("name")
     active = _active_driver_names()
+    # The car each driver last won here in (his badge in the leader rows).
+    won_in = {}
     if series == "cup":
         counts = dict(_seed_track_wins(track_name))
         last = None
@@ -12432,6 +12466,7 @@ def api_weekend_track_history(series="cup"):
             if race.get("track") == track_name and race.get("winner"):
                 counts[race["winner"]] = counts.get(race["winner"], 0) + 1
                 last = item
+                won_in[race["winner"]] = item
         recent = None
         if last:
             race = last["race"]
@@ -12444,12 +12479,30 @@ def api_weekend_track_history(series="cup"):
             if win.get("track") == track_name and win.get("driver"):
                 counts[win["driver"]] = counts.get(win["driver"], 0) + 1
                 recent = _winner_badge(win["driver"], win.get("number"), win.get("number_colors"))
+                won_in[win["driver"]] = (win.get("number"), win.get("number_colors"))
+
+    def badge_for(name):
+        """Historically accurate: the car he last won here in; for wins
+        only from real life, the number he raced most in his Cup career, in
+        his real-life colors (get_hof_number)."""
+        got = won_in.get(name)
+        if isinstance(got, dict):
+            race = got["race"]
+            _attach_saved_race_colors(race, got.get("year"), (got.get("race_number") or 1) - 1)
+            if race.get("winner_number"):
+                return race.get("winner_number"), race.get("winner_number_colors")
+        elif got and got[0]:
+            return got
+        number, colors = engine.get_hof_number(name)
+        if number:
+            return number, colors
+        return _driver_badge_now(name)
 
     def leader(pool):
         if not pool:
             return None
         name, wins = max(pool.items(), key=lambda kv: (kv[1], kv[0]))
-        number, colors = _driver_badge_now(name)
+        number, colors = badge_for(name)
         return {"driver": name, "wins": wins, "number": number, "number_colors": colors}
 
     return {
@@ -12479,6 +12532,7 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
         "qualifying_done": bool((session or {}).get("qualifying_done")) or bool(saved),
         "race_done": bool(saved), "winner": cup_win, "season_final": week == len(engine.schedule) - 1,
         "race_index": week,
+        "champion": _series_champion_badge("cup") if saved and week == len(engine.schedule) - 1 else None,
     }]
     others = []
     for key in engine.SERIES_KEYS:
@@ -12581,19 +12635,20 @@ def api_allstar_overview(pending_allstar):
     result = api_allstar_status(pending_allstar)
     track = engine.get_allstar_track()
     place, _climate = engine.track_location(track)
-    counts, recent = {}, None
+    counts, recent, won_in = {}, None, {}
     for row in api_allstar_winners():
         if row.get("driver") and row.get("year") != engine.current_year:
             counts[row["driver"]] = counts.get(row["driver"], 0) + 1
             recent = _winner_badge(row["driver"], row.get("number"), row.get("number_colors"))
             recent["year"] = row["year"]
+            won_in[row["driver"]] = (row.get("number"), row.get("number_colors"))
     active = _active_driver_names()
 
     def leader(pool):
         if not pool:
             return None
         name, wins = max(pool.items(), key=lambda kv: (kv[1], kv[0]))
-        number, colors = _driver_badge_now(name)
+        number, colors = won_in.get(name) or _driver_badge_now(name)
         return {"driver": name, "wins": wins, "number": number, "number_colors": colors}
 
     result.update({

@@ -244,6 +244,7 @@ def handle(method, path, body_text=None):
             from app.simulation import engine as _engine
             _engine.pack_season_archives()
             _engine.archive_cache_clear()
+            _engine.clear_request_caches()
         except Exception:
             pass
 

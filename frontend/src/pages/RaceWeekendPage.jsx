@@ -694,7 +694,8 @@ function SeriesCard({ card, cupTrack, open, setOpen, panel, busy, onAction, open
               <NumberBadge number={card.winner.number} colors={card.winner.number_colors} driverName={card.winner.driver} size="sm" />
               <DriverNameLink name={card.winner.driver} onOpen={openDriver} />
             </div>
-          ) : card.racing ? (
+          ) : null}
+          {card.racing && card.race_done && card.winner ? null : card.racing ? (
             <>
               <div className="rw-card-sub">
                 {card.laps} laps, {card.miles} miles
@@ -705,7 +706,14 @@ function SeriesCard({ card, cupTrack, open, setOpen, panel, busy, onAction, open
             </>
           ) : (
             <div className="rw-card-sub">
-              {card.next_race ? `Next Race: ${card.next_race} (Week ${card.next_week})` : 'Season complete'}
+              {card.next_race ? `Next Race: ${card.next_race} (Week ${card.next_week})` : 'Season Complete'}
+            </div>
+          )}
+          {card.champion && (
+            <div className="rw-card-sub rw-winner">
+              Champion:
+              <NumberBadge number={card.champion.number} colors={card.champion.number_colors} driverName={card.champion.driver} size="sm" />
+              <DriverNameLink name={card.champion.driver} onOpen={openDriver} />
             </div>
           )}
         </div>

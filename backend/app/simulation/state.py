@@ -930,6 +930,7 @@ def load_state(state: dict):
     engine.repair_lower_series_chase_fields()
     # Past seasons' full results kept compressed in memory (phones).
     engine.pack_season_archives()
+    engine.clear_request_caches()
 
 
 def export_league_bundle(state: dict) -> dict:
