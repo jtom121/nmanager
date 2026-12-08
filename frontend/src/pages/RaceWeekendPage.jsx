@@ -814,6 +814,12 @@ export default function RaceWeekendPage() {
           setPanel('cup', panel);
         } else {
           const res = await api.raceWeekendRunRace(true);
+          if (!card.race_done) {
+            // The weekend's other races ran with it: their cards close (an
+            // open one would still show its pre-race entry list or lineup).
+            setPanels((p) => ({ cup: p.cup }));
+            setOpenIds((o) => ({ cup: o.cup }));
+          }
           const panel = { kind: 'cup-race', data: res, fresh: !card.race_done, full: false };
           panel.onFull = (full) => setPanel('cup', { ...panel, fresh: false, full });
           setPanel('cup', panel);
@@ -884,7 +890,10 @@ export default function RaceWeekendPage() {
           {data.cards.map((card) => (card.series === 'cup' && data.is_speedweeks ? (
             <SpeedweeksCupCard key={`sw-${data.week}`} card={card} open={!!openIds.cup}
               setOpen={(v) => setOpenIds((o) => ({ ...o, cup: v }))}
-              onChanged={() => { refreshMenuState(); refreshTeamStatus(); setTick((t) => t + 1); }}
+              onChanged={(raceRun) => {
+                if (raceRun) { setPanels({}); setOpenIds((o) => ({ cup: o.cup })); }
+                refreshMenuState(); refreshTeamStatus(); setTick((t) => t + 1);
+              }}
               pageBusy={busy} openDriver={openDriver} openTeam={openTeam}
               extra={<div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}`} qualifyingDone={card.qualifying_done} /></div>} />
           ) : (

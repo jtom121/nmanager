@@ -83,7 +83,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
       setActive(key);
       if (key !== 'clash_field' && key !== 'entry_list') {
         loadStatus();
-        onChanged();
+        onChanged(key === 'race' && !raceDone);
       }
     } catch (err) {
       setActionError(err);

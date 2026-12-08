@@ -315,10 +315,20 @@ def nascar_news_history_entry(key: str):
 @app.get("/api/season-preview")
 def season_preview():
     """Season Chase field prediction for the current year."""
+    return season_preview_keep()
+
+
+@app.post("/api/season-preview")
+def season_preview_keep():
+    """The season preview, generated the first time it's asked for each
+    season and kept with the game from then on (a POST, so the browser
+    version saves it rather than making a new one next time)."""
+    global CURRENT_STATE
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
         result = api.api_season_preview()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
     if result is None:
         raise HTTPException(status_code=404, detail="Season preview unavailable.")
     return result

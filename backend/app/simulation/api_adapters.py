@@ -1442,8 +1442,10 @@ def api_race_weekend_run_race(pending_session: dict, hold=False):
             engine.apply_chase_reset()
 
     if hold:
-        # The Race Weekend page: the week stays open (the other series can
-        # still race) until NEXT WEEKEND -- api_race_weekend_next_weekend().
+        # The Race Weekend page: the week stays open until NEXT WEEKEND
+        # (api_race_weekend_next_weekend()). Running the Cup race runs the
+        # weekend's other races not run yet too (idempotent).
+        api_run_all_lower_series_this_week()
         session["race_saved"] = True
         result = _session_to_dict(session, race_index)
         result["season_complete"] = False

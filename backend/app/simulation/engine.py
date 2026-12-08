@@ -17891,6 +17891,7 @@ def build_additional_realistic_news(sorted_standings):
             [
                 f"Something clicked in the shop this week at {team_data['name']}, and engineers are cautiously optimistic it'll show up on track.",
                 "\u201cWe found something in the data we like. No guarantees, but we're excited to see it on the racetrack,\u201d one engineer said.",
+                _news_team_line(team_data['name']),
             ]
         ))
         if team_data.get("car_rating", 75) >= 88:
@@ -19684,6 +19685,7 @@ def build_fastest_lap_news():
         article = [
             f"{name} didn't win the {race_name}, but nobody was quicker over a single lap." + (f" {_ln(name)} finished {ordinal(finish)}." if finish else ""),
             f"“The car had speed, we just didn't put the whole day together,” {_ln(name)} said.",
+            _news_cup_season_line(name),
         ]
         if fl.get("bonus_point"):
             article.append("The fastest lap of each race is worth a bonus point in the standings.")
@@ -19806,12 +19808,16 @@ def build_special_scheme_week_news():
             article = [
                 f"{len(running)} cars will carry patriotic schemes in the {race_name}, NASCAR's annual Memorial Day weekend salute to the military.",
                 f"“It's the longest race of the year and it's on the weekend that means the most,” {pick} said, “it's an honor to be part of it.”",
+                "Pre-race ceremonies will include a flyover and a tribute to the service members who gave their lives, and many cars will carry the name of a fallen soldier above the door.",
+                _news_cup_season_line(pick),
             ]
         else:
             headline = f"Red, white and blue: the field goes patriotic for the {race_name}."
             article = [
                 f"{len(running)} cars will carry patriotic schemes in the {race_name}, a salute to the military.",
                 f"“Any weekend we get to honor the people who serve is a special one,” {pick} said, “it's an honor to be part of it.”",
+                "Pre-race ceremonies will include a flyover and a salute to service members in the grandstands.",
+                _news_cup_season_line(pick),
             ]
         return _news_story(headline, article)
     return None
@@ -19872,6 +19878,8 @@ def build_allstar_week_stories():
             [
                 f"{pick} doesn't have an automatic spot in this year's All-Star Race, so {get_pronoun(pick, 'subject')}'ll have to race in.",
                 f"“It's a short race, so you have to go from the drop of the green,” {_ln(pick)} said, “there's no time to be patient.”",
+                (f"The top two in the Open transfer into the All-Star Race, and the fans vote one more driver in -- so {len(open_names) - 3} of the {len(open_names)} will go home early." if len(open_names) > 3 else None),
+                _news_cup_season_line(pick),
             ],
         ))
     return stories
@@ -20075,11 +20083,14 @@ def generate_season_preview(year):
 def get_or_generate_season_preview():
     """Return the cached season preview, regenerating only when the year changes."""
     global season_preview_cache
-    if season_preview_cache.get("year") != current_year:
-        season_preview_cache = {
-            "year": current_year,
-            "preview": generate_season_preview(current_year),
-        }
+    if not isinstance(season_preview_cache, dict):
+        season_preview_cache = {}
+    if season_preview_cache.get("year") != current_year or not season_preview_cache.get("preview"):
+        # Updated in place: the game state holds this same dict, so the
+        # preview is kept (and saved) instead of re-rolled on every view.
+        preview = generate_season_preview(current_year)
+        season_preview_cache.clear()
+        season_preview_cache.update({"year": current_year, "preview": preview})
     return season_preview_cache.get("preview")
 
 
@@ -39005,29 +39016,39 @@ def build_other_series_wild_finish_news():
             options.append(_news_story(
                 f"{f.get('winner')} beat {f.get('runner_up')} to the line by {margin:.3f} seconds in the {label} race at {f.get('track', 'the track')}.",
                 [f"It doesn't get much closer than that. {f.get('winner')} edged {f.get('runner_up')} by {margin:.3f} seconds in the {f.get('race_name', label + ' race')}.",
-                 f"“I didn't know if we had it until they showed the replay,” {_ln(f.get('winner'))} said."]))
+                 f"“I didn't know if we had it until they showed the replay,” {_ln(f.get('winner'))} said.",
+                 _news_lower_line(f.get('winner'), f["series"]) if f.get("series") in ALL_LOWER_SERIES_KEYS else None,
+                 _news_lower_top_line(f["series"]) if f.get("series") in ALL_LOWER_SERIES_KEYS else None]))
     for f in _last_week_history_rows(flip_database):
         label = _news_series_label(f["series"])
         rolls = f.get("rolls", 0)
         options.append(_news_story(
             f"{f.get('driver')} walked away after {get_pronoun(f.get('driver'), 'possessive')} car flipped {news_plural(rolls, 'time')} in the {label} race at {f.get('track', 'the track')}.",
             [f"There was a scary moment in the {f.get('race_name', label + ' race')} when {f.get('driver')}'s car got upside down and rolled {news_plural(rolls, 'time')}.",
-             f"“The safety equipment did its job,” {_ln(f.get('driver'))} said. “I'm sore, but I'm OK.”"]))
+             f"“The safety equipment did its job,” {_ln(f.get('driver'))} said. “I'm sore, but I'm OK.”",
+             f"{_ln(f.get('driver'))} was checked and released from the infield care center, and NASCAR will study the crash as part of its ongoing safety work.",
+             _news_lower_line(f.get('driver'), f["series"]) if f.get("series") in ALL_LOWER_SERIES_KEYS else None]))
     for key, _slot, race in _last_week_other_series_races():
         label = _news_series_label(key)
         winner = ((race.get("results") or [{}])[0]).get("driver")
         for fight in race.get("fights") or []:
             if fight.get("text"):
                 options.append(_news_story(f"Tempers flared after the {label} race at {race.get('track')}: {fight['text'][0].lower() + fight['text'][1:]}",
-                                           [fight["text"], "NASCAR officials say they are reviewing what happened after the checkered flag."]))
+                                           [fight["text"], "NASCAR officials say they are reviewing what happened after the checkered flag.",
+                                            "Fines or suspensions could follow once officials have looked at the video.",
+                                            (f"{winner} won the race." if winner else None)]))
         if winner and (race.get("race_laps") or 0) > (race.get("scheduled_laps") or 10 ** 6):
             options.append(_news_story(
                 f"{winner} won the {label} race at {race.get('track')} in overtime, {race['race_laps'] - race['scheduled_laps']} laps past the scheduled distance.",
-                [f"A late caution sent the {race.get('race_name', label + ' race')} into overtime, and {winner} got it done on the restart."]))
+                [f"A late caution sent the {race.get('race_name', label + ' race')} into overtime, and {winner} got it done on the restart.",
+                 f"“You never know what you're going to get on those restarts. We got a good jump and that was it,” {_ln(winner)} said.",
+                 _news_lower_line(winner, key), _news_lower_top_line(key)]))
         elif winner and race.get("last_lap_pass"):
             options.append(_news_story(
                 f"{winner} made a last-lap pass to win the {label} race at {race.get('track')}.",
-                [f"{winner} didn't lead until the final lap of the {race.get('race_name', label + ' race')}, which is the only one that counts."]))
+                [f"{winner} didn't lead until the final lap of the {race.get('race_name', label + ' race')}, which is the only one that counts.",
+                 f"“I knew I had one shot at it and I had to make it stick,” {_ln(winner)} said.",
+                 _news_lower_line(winner, key), _news_lower_top_line(key)]))
     return random.choice(options) if options else None
 
 
@@ -39040,14 +39061,19 @@ def build_other_series_officiating_news():
             options.append(_news_story(
                 f"{dq['driver']} was disqualified from the {label} race at {race.get('track')} after post-race inspection.",
                 [f"{dq['driver']} crossed the line {ordinal(dq.get('finished', 0))}, but the car failed inspection and the result was taken away.",
-                 (f"{_ln(dq['driver'])} was also docked {news_plural(dq['points_penalty'], 'point')} in the {label} standings." if dq.get("points_penalty") else None)]))
+                 (f"{_ln(dq['driver'])} was also docked {news_plural(dq['points_penalty'], 'point')} in the {label} standings." if dq.get("points_penalty") else None),
+                 (f"{((race.get('results') or [{}])[0]).get('driver')} keeps the win." if ((race.get('results') or [{}])[0]).get('driver') not in (None, dq['driver']) else None),
+                 "The team said it disagrees with the call and is reviewing its options.",
+                 _news_lower_line(dq['driver'], key)]))
     for row in _last_week_history_rows(suspension_history):
         label = _news_series_label(row["series"])
         races = row.get("races", row.get("length", 1))
         options.append(_news_story(
             f"NASCAR suspended {row['driver']} following the {_news_possessive(label)} {row.get('race') or 'race last week'}.",
             [f"{row['driver']} will sit out {news_plural(races, 'race') if isinstance(races, int) else races}. A suspension keeps a driver out of every NASCAR series until it's served.",
-             row.get("reason")]))
+             row.get("reason"),
+             _news_lower_line(row["driver"], row["series"]) if row.get("series") in ALL_LOWER_SERIES_KEYS else None,
+             "The team can appeal, and will name a substitute driver in the meantime."]))
     return random.choice(options) if options else None
 
 
@@ -39060,12 +39086,15 @@ def build_other_series_injury_news():
     name, label = row["driver"], _news_series_label(row["series"])
     if row.get("career_ending"):
         return _news_story(f"{name}'s career is over after the injuries {get_pronoun(name, 'subject')} suffered in the {_news_possessive(label)} {row.get('race') or 'race last week'}.",
-                           [f"Doctors have advised {name} not to race again.", f"The {label} garage is rallying around {_ln(name)} and {get_pronoun(name, 'possessive')} family."])
+                           [f"Doctors have advised {name} not to race again.", f"The {label} garage is rallying around {_ln(name)} and {get_pronoun(name, 'possessive')} family.",
+                            _news_lower_line(name, row["series"]) if row.get("series") in ALL_LOWER_SERIES_KEYS else None])
     missed = row.get("races_missed", 1)
     return _news_story(
         f"{name} will miss time after being injured in a crash in the {_news_possessive(label)} {row.get('race') or 'race last week'}.",
         [f"{name} is expected to be out for {news_plural(missed, 'race') if isinstance(missed, int) else missed}, and won't race in any series until cleared.",
-         f"“I'll be back as soon as the doctors let me,” {_ln(name)} said."])
+         f"“I'll be back as soon as the doctors let me,” {_ln(name)} said.",
+         _news_lower_line(name, row["series"]) if row.get("series") in ALL_LOWER_SERIES_KEYS else None,
+         "The team will name a substitute driver for the races " + get_pronoun(name, 'subject') + " misses."])
 
 
 def build_international_series_news():
@@ -39087,7 +39116,9 @@ def build_international_series_news():
             f"{leader['driver']} leads the {label} standings by {news_plural(gap, 'point')} over {second['driver']}." if gap
             else f"{leader['driver']} and {second['driver']} are tied atop the {label} standings.",
             [f"{leader['driver']}" + (f", from {home}," if home else "") + f" has {news_plural(leader.get('wins', 0), 'win')} in the {label} this season.",
-             f"A strong year abroad can open doors in the U.S. -- {label} standouts have been known to get calls from NASCAR teams."]))
+             f"A strong year abroad can open doors in the U.S. -- {label} standouts have been known to get calls from NASCAR teams.",
+             _news_lower_top_line(key),
+             f"{second['driver']} has {news_plural(second.get('wins', 0), 'win')} and will be looking to close the gap."]))
     foreign = []
     for d in drivers:
         country = d.get("nationality")
@@ -39099,7 +39130,9 @@ def build_international_series_news():
         options.append(_news_story(
             f"{name} is flying the flag for {country} in the Cup Series" + (f" with {news_plural(wins, 'win')} this season." if wins else "."),
             [f"{name} is one of {news_plural(len(foreign), 'Cup Series regular')} from outside the United States.",
-             f"“There are a lot of people back home in {country} watching every week,” {_ln(name)} said."]))
+             f"“There are a lot of people back home in {country} watching every week,” {_ln(name)} said.",
+             _news_cup_season_line(name),
+             ("The others: " + ", ".join(f"{n} ({c})" for n, c in foreign if n != name)[:240] + ".") if len(foreign) > 1 else None]))
     return random.choice(options) if options else None
 
 
@@ -39133,12 +39166,15 @@ def build_special_series_preview_news():
                 f"The Senior Series legends race under the lights at {track or 'the track'} this Saturday night.",
                 [f"Some familiar names are back behind the wheel for {race_name}.",
                  (f"{', '.join(names)} lead the way in the Senior Series standings." if names else None),
-                 "“I've been retired long enough to forget how hard this is,” one veteran joked."]))
+                 "“I've been retired long enough to forget how hard this is,” one veteran joked.",
+                 _news_lower_top_line(key)]))
         else:
             leader = rows[0] if rows else None
             options.append(_news_story(
                 f"The {label} is at {track or 'the track'} this weekend" + (f", with {leader['driver']} leading the standings." if leader else "."),
-                [f"{race_name} runs alongside the Cup Series this weekend."]))
+                [f"{race_name} runs alongside the Cup Series this weekend.",
+                 (f"{leader['driver']} comes in with {news_plural(leader.get('wins', 0), 'win')} and {news_plural(leader.get('top5', 0), 'top-5')} this season." if leader else None),
+                 _news_lower_top_line(key)]))
     return random.choice(options) if options else None
 
 
@@ -39194,6 +39230,7 @@ def build_playoff_format_news():
             options.append(_news_story(
                 f"{hopefuls[0]} holds a Chase wild card spot as a winner outside the top {locked}.",
                 [f"The last {news_plural(wc, 'Chase spot')} go to the drivers outside the top {locked} with the most wins.",
+                 _news_cup_season_line(hopefuls[0]),
                  "In the wild card hunt:\n" + "\n".join(f"{d} — {news_plural((season_stats.get(d) or {}).get('wins', 0), 'win')}" for d in hopefuls[:5])]))
     if fmt in ("chase", "full_season") and get_series_setting("cup", "double_points_finale") and len(schedule) - 4 <= current_race < len(schedule):
         last = schedule[-1]
@@ -39222,7 +39259,9 @@ def build_multi_series_champion_news():
     return _news_story(
         f"{name} has won championships in {len(series)} different series.",
         [f"{_ln(name)}'s titles have come in the {', '.join(labels[:-1])} and {labels[-1]}.",
-         "Championships in every series count toward the Hall of Fame, and {} is building quite a case.".format(_ln(name))])
+         "Championships in every series count toward the Hall of Fame, and {} is building quite a case.".format(_ln(name)),
+         _news_career_line(name),
+         _news_cup_season_line(name)])
 
 
 def build_throwback_news():
@@ -39241,6 +39280,8 @@ def build_throwback_news():
         f"Throwback: {f.get('winner')} beat {f.get('runner_up')} by {f['margin']:.3f} seconds at {track} in {f.get('year')}.",
         [f"With the Cup Series back at {track}, fans are remembering the {f.get('year')} {label} race, "
          f"when {f.get('winner')} edged {f.get('runner_up')} in one of the closest finishes the track has seen.",
+         (f"It's one of {len(rows)} photo finishes in the books at {track}, and the closest of them all." if len(rows) > 1 else None),
+         _news_career_line(f.get("winner")) if (f.get("series") or "cup") == "cup" else None,
          "You can watch it again in NASCAR Classics."])
 
 
@@ -42601,6 +42642,100 @@ def _career(name):
     return career_stats.get(name) or {}
 
 
+# --- Context lines for news articles (NMBeta 0.0.9.3) --------------------------
+# Stories that were only a sentence or two get a paragraph or two of real
+# context from these: a driver's season or career numbers, a series'
+# standings, a team's drivers.
+
+def _news_cup_season_line(name, sorted_standings=None):
+    """'Through 14 starts this season, Byron has 2 wins, 6 top-5s and 9
+    top-10s, with an average finish of 11.4, and sits 3rd in points.'"""
+    st = season_stats.get(name) or {}
+    starts = st.get("starts", 0)
+    if not starts:
+        return None
+    pos = _standing_of(name, sorted_standings)
+    avg = round(st["finish_total"] / starts, 1) if st.get("finish_total") else None
+    line = (f"Through {news_plural(starts, 'start')} this season, {_ln(name)} has {news_plural(st.get('wins', 0), 'win')}, "
+            f"{news_plural(st.get('top5', 0), 'top-5')} and {news_plural(st.get('top10', 0), 'top-10')}")
+    if avg:
+        line += f", with an average finish of {avg}"
+    return line + (f", and sits {_pos_text(pos)} in points." if pos else ".")
+
+
+def _news_career_line(name):
+    c = _career(name)
+    if not c.get("starts"):
+        return None
+    titles = c.get("championships") or 0
+    return (f"In {c['starts']:,} career Cup starts, {_ln(name)} has {news_plural(c.get('wins', 0), 'win')}, "
+            f"{news_plural(c.get('top5', 0), 'top-5')} and {news_plural(c.get('top10', 0), 'top-10')}"
+            + (f", plus {news_plural(titles, 'championship')}." if titles else "."))
+
+
+def _news_lower_line(name, key):
+    """A driver's season in another series' standings."""
+    row = next((r for r in get_lower_series_standings_rows(key) if r.get("driver") == name), None)
+    if not row or not row.get("starts"):
+        return None
+    return (f"{_ln(name)} is {_pos_text(row['position'])} in the {_news_series_label(key)} standings with "
+            f"{news_plural(row.get('wins', 0), 'win')} and {news_plural(row.get('top5', 0), 'top-5')} in {news_plural(row['starts'], 'start')}.")
+
+
+def _news_lower_top_line(key, count=3):
+    rows = [r for r in get_lower_series_standings_rows(key) if r.get("scores_points") and r.get("starts")]
+    if len(rows) < 2:
+        return None
+    rows = rows[:count]
+    return (f"The top {len(rows)} in the {_news_series_label(key)} standings: "
+            + ", ".join(f"{r['driver']} ({r['points']})" for r in rows) + ".")
+
+
+def _news_team_line(team_name, sorted_standings=None):
+    """'Hendrick Motorsports this season: Larson (2nd, 3 wins) and Byron
+    (5th, 1 win) -- 4 wins in all.'"""
+    t = next((t for t in teams if t.get("name") == team_name), None)
+    if not t:
+        return None
+    parts, total = [], 0
+    for seat in t.get("seats", []):
+        d = seat.get("driver")
+        if not d or is_inactive_seat(seat):
+            continue
+        pos = _standing_of(d, sorted_standings)
+        wins = (season_stats.get(d) or {}).get("wins", 0)
+        total += wins
+        parts.append(f"{d} (" + (f"{_pos_text(pos)}, " if pos else "") + f"{news_plural(wins, 'win')})")
+    if not parts:
+        return None
+    return (f"{team_name} this season: {_join_list(parts)}"
+            + (f" -- {news_plural(total, 'win')} in all." if len(parts) > 1 and total else "."))
+
+
+def _news_years_since_line(name):
+    """What a past race's winner has done since (for 'N years ago')."""
+    c = _career(name)
+    if not c.get("wins"):
+        return None
+    active = get_driver_data(name) is not None
+    return (f"{_ln(name)} has {news_plural(c['wins'], 'career Cup win')}"
+            + (f" and {news_plural(c['championships'], 'title')}" if c.get("championships") else "")
+            + (" and is still racing today." if active else " and has since retired."))
+
+
+def _news_track_record_line(name, track):
+    wins = sum(1 for _y, r in _all_cup_races() if r.get("track") == track and r.get("winner") == name)
+    return (f"{_ln(name)} has won here {news_plural(wins, 'time')}." if wins
+            else f"{_ln(name)} is still looking for {get_pronoun(name, 'possessive')} first win at {track}.")
+
+
+def _news_next_race_line():
+    race = _upcoming_cup_race()
+    if not race:
+        return None
+    return f"Next up for the Cup Series: the {get_race_display_name(race)} at {race.get('name')}."
+
+
 TAKEOUT_RE = re.compile(r"^(.+?) takes out (.+?)!")
 
 
@@ -42665,6 +42800,8 @@ def build_penalty_appeal_news():
         f"{team_name} appealed the suspension handed to {name} for {str(s.get('reason') or 'on-track actions').lower()}"
         + (f" at {s.get('race')}." if s.get("race") else "."),
         verdict,
+        "The team can take it to the Final Appeals Officer, but few cases are overturned at that stage.",
+        _news_cup_season_line(name),
     ])
 
 
@@ -42721,6 +42858,8 @@ def build_start_milestone_news():
          f"{get_pronoun(name, 'possessive')} {n:,}th start in the Cup Series.",
          f"Through {n - 1:,} starts, {_ln(name)} has {c.get('wins', 0)} wins, {c.get('top5', 0)} top-5s and {c.get('top10', 0)} top-10s"
          + (f", plus {c.get('championships')} championship{'s' if c.get('championships', 0) != 1 else ''}." if c.get("championships") else "."),
+         _news_cup_season_line(name),
+         f"“You don't think about the numbers when you're doing it. Then one day somebody tells you it's {n:,} and you realize how lucky you've been,” {_ln(name)} said.",
          ])
 
 
@@ -42772,7 +42911,9 @@ def build_first_win_watch_news():
         f"{name} is still chasing {get_pronoun(name, 'possessive')} first Cup win after {c['starts']} starts.",
         [f"{c['starts']} starts, {c.get('top5', 0)} top-5s, and still no trophy. {name} has come close, "
          f"but the first Cup win has stayed just out of reach.",
-         f"“It'll come. When it does, it's going to feel that much better,” {_ln(name)} said."])
+         f"“It'll come. When it does, it's going to feel that much better,” {_ln(name)} said.",
+         _news_cup_season_line(name),
+         _news_next_race_line()])
 
 
 def build_years_ago_news():
@@ -42789,7 +42930,8 @@ def build_years_ago_news():
                     f"{back} years ago this week: {winner} won the {past.get('race_name') or race.get('name')}.",
                     [f"Back in {current_year - back}, the Cup Series came to {race.get('name')} and #{past.get('winner_number', '')} {winner} took the win.",
                      note,
-                     f"{past.get('pole')} started on the pole that day." if past.get("pole") else None])
+                     f"{past.get('pole')} started on the pole that day." if past.get("pole") else None,
+                     _news_years_since_line(winner)])
     return None
 
 
@@ -42811,7 +42953,8 @@ def build_track_specialist_news():
     return _news_story(
         f"{name} goes for {get_pronoun(name, 'possessive')} {_pos_text(n + 1)} win at {race.get('name')}.",
         [f"Nobody in the field has won more at {race.get('name')} than {name}, with {n} victories.",
-         f"“Some places just fit your style. This is one of them,” {_ln(name)} said."])
+         f"“Some places just fit your style. This is one of them,” {_ln(name)} said.",
+         _news_cup_season_line(name)])
 
 
 def build_cup_moonlighting_news():
@@ -42838,7 +42981,9 @@ def build_cup_moonlighting_news():
                 if pos == 1 else f"Cup regular {name} raced in the {series}" + (f" at {where}" if where else "") + f", finishing {_pos_text(pos)}.")
     return _news_story(headline, [
         f"{name} took a weekend side job in the {series}" + (f" at {where}" if where else "") + f" and came home {_pos_text(pos)}.",
-        f"“Any laps are good laps. And it's fun,” {_ln(name)} said."])
+        f"“Any laps are good laps. And it's fun,” {_ln(name)} said.",
+        (f"{((res.get('full_results') or res.get('results') or [{}])[0]).get('driver')} won the race." if pos != 1 else None),
+        _news_cup_season_line(name)])
 
 
 def build_olympic_news():
@@ -42959,7 +43104,9 @@ def build_owner_driver_split_news():
         [f"{team_name}'s #{car} sits first in owner points with {pts}. "
          + (f"It's been driven by {_join_list(drivers_in_car)} this season." if len(drivers_in_car) > 1
             else f"{drivers_in_car[0]} has driven it every week."),
-         f"{leader['driver']} leads the driver standings in the #{leader.get('number')}."])
+         f"{leader['driver']} leads the driver standings in the #{leader.get('number')}.",
+         "Owner points follow the car, not the driver, so a car can lead them even when its regular hasn't run every race -- or a car shared by several drivers can sit ahead of the top driver's.",
+         "Owner points matter at the end of the year: the top cars earn a bigger share of the season's money."])
 
 
 def build_hof_ballot_preview_news():
@@ -43064,7 +43211,9 @@ def build_dominant_car_news():
     return _news_story(
         f"Is anyone going to beat the #{number}? {name} has led the most laps {streak} races in a row.",
         [f"{name} has been the class of the field, leading the most laps in each of the last {streak} races.",
-         f"“The car's just fast right now. We're trying to enjoy it,” {_ln(name)} said."])
+         f"“The car's just fast right now. We're trying to enjoy it,” {_ln(name)} said.",
+         _news_cup_season_line(name),
+         "The rest of the garage is studying the car's speed, and more than one crew chief says they're bringing something new this week."])
 
 
 def _is_dnf_row(row):
@@ -43089,7 +43238,9 @@ def build_bad_luck_news():
     return _news_story(
         f"{name} can't catch a break: {c} DNFs already this season.",
         [f"{name} has had {c} races end early this year: {reasons}.",
-         f"“We're due for some luck,” {_ln(name)} said."])
+         f"“We're due for some luck,” {_ln(name)} said.",
+         _news_cup_season_line(name),
+         "Every DNF costs a pile of points, and the team knows it can't afford many more."])
 
 
 def build_pole_conversion_news():
@@ -43117,7 +43268,10 @@ def build_pole_conversion_news():
         headline = f"{name} has turned {w} of {get_pronoun(name, 'possessive')} {n} poles into wins this season."
         body = f"{name} leads the series with {n} poles, and has won from the top spot {w} time{'s' if w != 1 else ''}."
     total_pole_wins = sum(converted.values())
-    return _news_story(headline, [body, f"Across the series, the pole-sitter has won {total_pole_wins} of {len(races)} races this year."])
+    others = sorted(((d, c) for d, c in poles.items() if d != name and c >= 2), key=lambda kv: (-kv[1], kv[0]))[:4]
+    return _news_story(headline, [body, f"Across the series, the pole-sitter has won {total_pole_wins} of {len(races)} races this year.",
+                                  ("Also with multiple poles: " + ", ".join(f"{d} ({c})" for d, c in others) + ".") if others else None,
+                                  _news_cup_season_line(name)])
 
 
 def _season_stage_points():
@@ -43144,7 +43298,9 @@ def build_stage_points_news():
     headline = (f"Quietly consistent: winless {name} leads the series in stage points." if wins == 0
                 else f"{name} leads the Cup Series with {p} stage points.")
     return _news_story(headline, [
-        f"{name} has piled up {p} stage points this season" + (" without a win -- points that add up come playoff time." if wins == 0 else ".")])
+        f"{name} has piled up {p} stage points this season" + (" without a win -- points that add up come playoff time." if wins == 0 else "."),
+        "Most stage points this season:\n" + "\n".join(f"{i + 1}. {n} — {v}" for i, (n, v) in enumerate(sorted(pts.items(), key=lambda kv: (-kv[1], kv[0]))[:5])),
+        _news_cup_season_line(name)])
 
 
 def build_road_ringer_news():
@@ -43163,6 +43319,10 @@ def build_road_ringer_news():
     paras = [f"Turning right is a specialty for {name}, one of the best road racers in the Cup garage -- and better there than on ovals."]
     if intl:
         paras.append("International drivers in the field this week: " + ", ".join(f"{n} ({country_of_driver(n)})" for n in sorted(intl)[:5]) + ".")
+    paras.append(_news_cup_season_line(name))
+    last = next((r for r in race_winner_history.get(current_year - 1) or [] if r and r.get("track") == race.get("name") and r.get("winner")), None)
+    if last:
+        paras.append(f"{last['winner']} won here last year.")
     return _news_story(f"Road course ace {name} has {race.get('name')} circled on the calendar.", paras)
 
 
@@ -43175,7 +43335,9 @@ def build_last_lap_pass_news():
     return _news_story(
         f"Last-lap pass of the year? {race.get('winner')} stole it at {race.get('track')}.",
         [str(race.get("last_lap_pass_note")),
-         f"It's the {_pos_text(count)} last-lap pass for the win this season." if count > 1 else "It's the first last-lap pass for the win this season."])
+         f"It's the {_pos_text(count)} last-lap pass for the win this season." if count > 1 else "It's the first last-lap pass for the win this season.",
+         f"“I saw a hole and I went for it. You don't get many chances like that,” {_ln(race.get('winner'))} said.",
+         _news_cup_season_line(race.get("winner"))])
 
 
 def build_contract_year_news(sorted_standings=None):
@@ -43194,6 +43356,8 @@ def build_contract_year_news(sorted_standings=None):
     return _news_story(
         f"Contract year pressure: {name} is {_pos_text(pos)} in points with {get_pronoun(name, 'possessive')} deal running out.",
         [f"{name}'s contract with {get_driver_team_name(name)} is up after this season, and {_pos_text(pos)} in points isn't helping {get_pronoun(name, 'possessive')} case.",
+         _news_cup_season_line(name, rows),
+         f"“I can't worry about that. All I can do is go out and run well,” {_ln(name)} said.",
          "Other drivers in the same spot: " + ", ".join(n for n, _p in pool if n != name)[:200] + "." if len(pool) > 1 else None])
 
 
@@ -43218,7 +43382,8 @@ def build_teammate_order_news(sorted_standings=None):
     return _news_story(
         f"Pecking order at {team_name}: {top} is {_pos_text(pos[top])}, {bottom} {_pos_text(pos[bottom])}.",
         [f"There's no question who's leading {team_name} this year. {top} is {_pos_text(pos[top])} in points, {gap} spots ahead of teammate {bottom}.",
-         f"“We all share information. Some weeks it clicks for one car and not the other,” {_ln(bottom)} said."])
+         f"“We all share information. Some weeks it clicks for one car and not the other,” {_ln(bottom)} said.",
+         _news_cup_season_line(top, rows), _news_cup_season_line(bottom, rows)])
 
 
 def build_veteran_resurgence_news(sorted_standings=None):
@@ -43245,7 +43410,9 @@ def build_veteran_resurgence_news(sorted_standings=None):
     return _news_story(
         f"Age is just a number: {name}, {age}, is having {get_pronoun(name, 'possessive')} best season in years.",
         [f"{name} is averaging a {avg:.1f} finish this season, better than any of {get_pronoun(name, 'possessive')} last few years.",
-         f"“I'm having more fun than ever,” the {age}-year-old said."])
+         f"“I'm having more fun than ever,” the {age}-year-old said.",
+         _news_cup_season_line(name),
+         _news_career_line(name)])
 
 
 def build_sophomore_news(sorted_standings=None):
@@ -43268,7 +43435,10 @@ def build_sophomore_news(sorted_standings=None):
     else:
         return None
     return _news_story(head, [f"{name} won Rookie of the Year honors in {current_year - 1}, finishing {_pos_text(last)} in points. "
-                              f"{get_pronoun(name, 'subject').capitalize()} is {_pos_text(now)} so far this season."])
+                              f"{get_pronoun(name, 'subject').capitalize()} is {_pos_text(now)} so far this season.",
+                              _news_cup_season_line(name, rows),
+                              ("“Year two you know the tracks, you know the people. It makes a big difference,” " if now < last
+                               else "“Everybody talks about the sophomore slump. We're working our way out of it,” ") + _ln(name) + " said."])
 
 
 TRACK_PLACES = {
@@ -43308,7 +43478,9 @@ def build_hometown_hero_news():
         f"{name} races in front of a home crowd at {race.get('name')} this week.",
         [f"For {name}, a {place} native, the {get_race_display_name(race)} is a home race.",
          f"“All my family and friends will be there. I want to give them something to cheer about,” {_ln(name)} said.",
-         ("Also racing at home: " + ", ".join(others) + ".") if others else None])
+         ("Also racing at home: " + ", ".join(others) + ".") if others else None,
+         _news_track_record_line(name, race.get("name")),
+         _news_cup_season_line(name)])
 
 
 def build_comeback_rumor_news():
@@ -43348,7 +43520,16 @@ def build_champion_defense_news(sorted_standings=None):
         head = f"Defending champion {champ} is just {_pos_text(pos)} in points. What's gone wrong?"
     else:
         return None
-    return _news_story(head, [f"{champ} won the {current_year - 1} title. This season {get_pronoun(champ, 'subject')} has {wins} win{'s' if wins != 1 else ''} and sits {_pos_text(pos)} in the standings."])
+    last = next((e for e in standings_history.get(current_year - 1) or [] if e.get("driver") == champ), {})
+    leader = rows[0] if rows else {}
+    gap = (leader.get("points") or 0) - (next((e.get("points") for e in rows if e.get("driver") == champ), 0) or 0)
+    return _news_story(head, [
+        f"{champ} won the {current_year - 1} title. This season {get_pronoun(champ, 'subject')} has {wins} win{'s' if wins != 1 else ''} and sits {_pos_text(pos)} in the standings.",
+        (f"Last year's title run came with {news_plural(last.get('wins', 0), 'win')} and {news_plural(last.get('top5', 0), 'top-5')}." if last else None),
+        _news_cup_season_line(champ, rows),
+        (f"{_ln(champ)} is {news_plural(gap, 'point')} behind leader {leader.get('driver')}." if gap > 0 and leader.get("driver") != champ else None),
+        ("“Nobody hands you a second one. We know what it takes now, and we're doing it,” " + _ln(champ) + " said." if pos <= 3
+         else "“It hasn't been the year we wanted, but there's a lot of racing left,” " + _ln(champ) + " said.")])
 
 
 def build_senior_reunion_news():
@@ -43388,7 +43569,9 @@ def build_lower_rising_star_news():
     return _news_story(
         f"Is {name} ready for Cup? {get_pronoun(name, 'subject').capitalize()} has {row['wins']} {get_series_name(key)} wins this year.",
         [f"{name} is {_pos_text(row.get('position'))} in {get_series_name(key)} points with {row['wins']} wins.",
-         (f"{suitors[0]} and {suitors[1]} are said to be keeping an eye on {get_pronoun(name, 'object')}." if suitors else None)])
+         (f"{suitors[0]} and {suitors[1]} are said to be keeping an eye on {get_pronoun(name, 'object')}." if suitors else None),
+         f"At {(get_lower_series_source(name) or {}).get('age', '?')}, {_ln(name)} also has {news_plural(row.get('top5', 0), 'top-5')} in {news_plural(row.get('starts', 0), 'start')}.",
+         f"“I'm just trying to win races where I am. If the call comes, I'll be ready,” {_ln(name)} said."])
 
 
 def build_manufacturer_drought_news():
@@ -43419,10 +43602,16 @@ def build_manufacturer_drought_news():
         return _news_story(
             f"{make} is still looking for its first Cup win, {n} races in.",
             [f"{make} hasn't won a Cup race yet in {n} tries.",
+             f"{news_plural(sum(1 for t in teams if t.get('manufacturer') == make), 'team')} {'runs' if sum(1 for t in teams if t.get('manufacturer') == make) == 1 else 'run'} {make} cars in the Cup Series.",
              f"{make} officials say they're working with their teams on more speed."])
+    last_year, last_race = history[since[make]]
+    rows = get_news_sorted_standings()
+    make_drivers = [e for e in rows if team_make.get(get_driver_team_name(e.get("driver"))) == make]
     return _news_story(
         f"{make} has gone {n} races without a Cup win.",
         [f"It's been a rough stretch for {make}: {n} straight races without a trip to Victory Lane.",
+         f"{make}'s last win came with {last_race.get('winner')} in the {last_year} {last_race.get('race_name') or last_race.get('track')}.",
+         (f"Its best driver in points right now is {make_drivers[0]['driver']}, {_pos_text(make_drivers[0].get('position'))}." if make_drivers else None),
          f"{make} officials say they're working with their teams on more speed."])
 
 
@@ -43449,9 +43638,13 @@ def build_team_expansion_news(sorted_standings=None):
     if kind == "add":
         return _news_story(f"Rumor: {name} is exploring a car #{n + 1} for next season.",
                            [f"With all {n} of its cars running well, {name} is said to be looking at expanding.",
+                            _news_team_line(name, rows),
+                            "Adding a car means finding a charter or racing in as an open team, plus a driver and a crew.",
                             "Nothing is final, and team officials declined to comment."])
     return _news_story(f"Rumor: {name} could cut back to {n - 1} cars next season.",
                        [f"A tough season has {name} reviewing its budget, and sources say a car could be on the chopping block.",
+                        _news_team_line(name, rows),
+                        "A charter could be worth a lot on the open market if the team decides to sell one.",
                         "The team says no decisions have been made."])
 
 
@@ -43468,7 +43661,9 @@ def build_new_investor_news(sorted_standings=None):
     return _news_story(
         f"Rumor: {group[0].upper() + group[1:]} is in talks to buy into {t.get('name')}.",
         [f"{t.get('name')} is reportedly talking with {group} about a minority stake.",
-         "Investment in Cup teams has been growing, and the team is expected to keep its current leadership."])
+         "Investment in Cup teams has been growing, and the team is expected to keep its current leadership.",
+         _news_team_line(t.get("name")),
+         "A new partner would mean more money for equipment and people, and teams are always looking for an edge."])
 
 
 def build_charter_value_news():
@@ -43478,12 +43673,15 @@ def build_charter_value_news():
     moves = charter_transfer_history.get(current_year - 1) or charter_transfer_history.get(current_year) or []
     total = sum(1 for t in teams for s in t.get("seats", []) if s.get("chartered") or s.get("charter"))
     rng = random.Random(f"charter-value:{league_start_year}:{current_year}")
-    value = 40 + rng.randint(-8, 15) + (current_year - league_start_year) * rng.choice([1, 2, 2, 3])
+    base = 40 + rng.randint(-8, 15)
+    value = base + (current_year - league_start_year) * rng.choice([1, 2, 2, 3])
     direction = "up" if value >= 45 else "down"
     return _news_story(
         f"Charter values are trending {direction}: estimates put one at about ${value} million.",
         [f"There are {total} charters in the Cup Series, and teams who own them aren't eager to sell.",
-         (f"Last offseason saw {len(moves)} charter or ownership moves." if moves else "It's been a quiet market lately.")])
+         (f"Last offseason saw {len(moves)} charter or ownership moves." if moves else "It's been a quiet market lately."),
+         (f"When the league began in {league_start_year}, a charter was worth about ${base} million." if current_year > league_start_year else None),
+         "A charter guarantees a car a spot in every race and a bigger share of the purse, which is why the price keeps climbing as the sport grows."])
 
 
 def build_driver_owner_news(sorted_standings=None):
@@ -43507,7 +43705,8 @@ def build_driver_owner_news(sorted_standings=None):
         [f"{name} isn't just driving -- {get_pronoun(name, 'subject')} owns {t.get('name')}"
          + (f", and is {_pos_text(p)} in points." if p else "."),
          (f"The team also fields {_join_list(mates)}." if mates else None),
-         f"“I sign the checks, then I go drive. Some weeks that's the easy part,” {_ln(name)} said."])
+         f"“I sign the checks, then I go drive. Some weeks that's the easy part,” {_ln(name)} said.",
+         _news_cup_season_line(name, rows)])
 
 
 

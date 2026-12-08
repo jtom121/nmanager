@@ -210,7 +210,8 @@ export const api = {
   nascarNewsFull: () => get('/api/nascar-news/full'),
   nascarNewsHistory: () => get('/api/nascar-news/history'),
   nascarNewsHistoryEntry: (key) => get(`/api/nascar-news/history/${encodeURIComponent(key)}`),
-  seasonPreview: () => get('/api/season-preview'),
+  // A POST: the first view generates the season's preview, and it's kept.
+  seasonPreview: () => post('/api/season-preview', {}),
   allTimeRecords: () => get('/api/history/all-time-records'),
   // All-Star Race
   allstarStatus: () => get('/api/allstar/status'),
