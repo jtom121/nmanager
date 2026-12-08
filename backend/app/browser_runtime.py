@@ -235,6 +235,20 @@ def _reply(status, body):
 
 def handle(method, path, body_text=None):
     """One request: returns '{"status": <code>, "body": <json>}'."""
+    try:
+        return _handle(method, path, body_text)
+    finally:
+        # Past seasons unpacked for this request go back to packed-only,
+        # and a season just finished is packed (phones' memory).
+        try:
+            from app.simulation import engine as _engine
+            _engine.pack_season_archives()
+            _engine.archive_cache_clear()
+        except Exception:
+            pass
+
+
+def _handle(method, path, body_text=None):
     url = urlparse(path)
     query = parse_qs(url.query)
     for route_method, pattern, fn, signature in _routes:

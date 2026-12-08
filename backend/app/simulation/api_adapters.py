@@ -1552,7 +1552,18 @@ def api_speedweeks_status(pending_session: dict):
         "duel2_done": bool(session.get("duel2_done")),
         "grid_assembled": bool(session.get("grid_assembled")),
         "race_done": bool(session.get("race_done")),
+        "race_saved": bool(session.get("race_saved")),
     }
+    # Who won each event so far (the Race Weekend page's Cup card).
+    def winner(rows):
+        top = next((r for r in rows or [] if r.get("position") == 1), None)
+        if not top:
+            return None
+        badge = {"driver": top.get("driver"), "number": top.get("number", "?")}
+        _attach_current_number_colors([badge])
+        return badge
+    result["clash_winner"] = winner(session.get("clash_results"))
+    result["duel_winners"] = [w for w in (winner(session.get("duel1_results")), winner(session.get("duel2_results"))) if w]
     return result, session
 
 
@@ -1684,7 +1695,7 @@ def api_speedweeks_starting_lineup(pending_session: dict):
     return result, session
 
 
-def api_speedweeks_run_race(pending_session: dict):
+def api_speedweeks_run_race(pending_session: dict, hold=False):
     """Same finish line as api_race_weekend_run_race -- ensures the grid is
     fully assembled (cascading through Clash/Qualifying/Duels if needed),
     then hands off to the exact same run_race()/history-saving/current_race-
@@ -1693,7 +1704,7 @@ def api_speedweeks_run_race(pending_session: dict):
     if session is None:
         return None, None
     _ensure_grid(session)
-    return api_race_weekend_run_race(session)
+    return api_race_weekend_run_race(session, hold=hold)
 
 
 # ---------------------------------------------------------------------------
@@ -12551,7 +12562,68 @@ def api_race_weekend_next_weekend(pending_session):
     if not saved:
         session = api_get_or_create_pending_session(pending_session)
         if session is not None:
+            if engine.is_daytona_500(week):
+                _ensure_grid(session)  # The Clash, qualifying and the Duels first
             api_race_weekend_run_race(session, hold=True)
     api_run_all_lower_series_this_week()
     engine.current_race = week + 1
     return {"season_complete": engine.current_race >= len(engine.schedule), "week": engine.current_race + 1}, None
+
+
+# ---------------------------------------------------------------------------
+# All-Star weekend page (NMBeta 0.0.8.5): laid out like Race Weekend
+# ---------------------------------------------------------------------------
+
+def api_allstar_overview(pending_allstar):
+    """The All-Star weekend's status plus its track, forecast and the
+    All-Star Race's history (most recent winner, active and all-time
+    leaders)."""
+    result = api_allstar_status(pending_allstar)
+    track = engine.get_allstar_track()
+    place, _climate = engine.track_location(track)
+    counts, recent = {}, None
+    for row in api_allstar_winners():
+        if row.get("driver") and row.get("year") != engine.current_year:
+            counts[row["driver"]] = counts.get(row["driver"], 0) + 1
+            recent = _winner_badge(row["driver"], row.get("number"), row.get("number_colors"))
+            recent["year"] = row["year"]
+    active = _active_driver_names()
+
+    def leader(pool):
+        if not pool:
+            return None
+        name, wins = max(pool.items(), key=lambda kv: (kv[1], kv[0]))
+        number, colors = _driver_badge_now(name)
+        return {"driver": name, "wins": wins, "number": number, "number_colors": colors}
+
+    result.update({
+        "track": track.get("name"),
+        "location": place,
+        "type": track.get("type"),
+        "track_length": track.get("track_length"),
+        "forecast": engine.allstar_weekend_forecast(),
+        "history": {
+            "most_recent": recent,
+            "active_leader": leader({n: w for n, w in counts.items() if n in active}),
+            "all_time_leader": leader(counts),
+        },
+    })
+    return result
+
+
+def api_allstar_finish(pending_allstar):
+    """NEXT WEEKEND on the All-Star weekend: runs whatever's left (The Open,
+    a fan vote if none was cast, the race)."""
+    session = pending_allstar
+    if engine.allstar_result_cache and engine.allstar_result_cache.get("year") == engine.current_year:
+        return session
+    if not session or not session.get("open_results"):
+        session = api_allstar_run_open(session)
+    if not session.get("fan_vote_winner"):
+        candidates = session.get("fan_vote_candidates", [])
+        name = None
+        if candidates:
+            entry = random.choice(candidates)
+            name = entry["driver"] if isinstance(entry, dict) else entry
+        session = api_allstar_cast_fan_vote(session, name)
+    return api_allstar_run_race(session)

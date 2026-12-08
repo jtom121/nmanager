@@ -184,9 +184,11 @@ def write_state_file(path, payload: dict):
 
         put(("head", {k: v for k, v in payload.items() if k != "state"}))
         for name, value in (payload.get("state") or {}).items():
-            if type(value) is dict:
+            if isinstance(value, dict):
                 put(("dict", name))
-                for key, item in value.items():
+                # A SeasonArchive unpacks one season at a time here.
+                items = value.items_transient() if hasattr(value, "items_transient") else value.items()
+                for key, item in items:
                     put(("item", name, key, item))
             elif type(value) is list:
                 put(("list", name))
@@ -199,6 +201,9 @@ def write_state_file(path, payload: dict):
     os.replace(tmp, path)
 
 
+_PACKED_ON_READ = ("race_winner_history", "lower_series_race_archive")
+
+
 def read_state_file(path) -> dict:
     """Read a save file written by write_state_file() (or the 0.2.3.9.0-
     0.2.3.9.4 format, one pickle of the whole payload)."""
@@ -208,7 +213,7 @@ def read_state_file(path) -> dict:
             payload = _PlainDataUnpickler(_ZlibReader(f)).load()
         elif magic == SAVE_MAGIC:
             reader = _ZlibReader(f)
-            payload, live = {}, {}
+            payload, live, packing = {}, {}, []
             while True:
                 # A fresh unpickler per entry (each was pickled on its own).
                 entry = _PlainDataUnpickler(reader).load()
@@ -220,13 +225,23 @@ def read_state_file(path) -> dict:
                 if kind == "head":
                     payload.update(entry[1])
                 elif kind == "dict":
-                    live[entry[1]] = {}
+                    if entry[1] in _PACKED_ON_READ:
+                        # Past seasons are packed as they're read, so the
+                        # whole history is never unpacked at once (phones).
+                        from app.simulation.engine import SeasonArchive
+                        live[entry[1]] = SeasonArchive()
+                        packing.append(live[entry[1]])
+                    else:
+                        live[entry[1]] = {}
                 elif kind == "list":
                     live[entry[1]] = []
                 elif kind == "item":
                     target = live[entry[1]]
-                    if type(target) is dict:
+                    if isinstance(target, dict):
                         target[entry[2]] = entry[3]
+                        if any(target is t for t in packing) and isinstance(entry[2], int):
+                            # All but the newest season (packed on load).
+                            target.pack(max(dict.keys(target)))
                     else:
                         target.append(entry[3])
                 elif kind == "var":

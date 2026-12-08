@@ -1,49 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/client';
-import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox, OpenCarDot } from '../components/Common';
 import { DriverNameLink } from '../components/DriverCardModal';
 import { TeamNameLink } from '../components/TeamCardModal';
-import { useNameCardModals } from '../components/useNameCardModals';
 import NumberBadge from '../components/NumberBadge';
 import RaceResultSummary, { RaceEventsModal } from '../components/RaceResultSummary';
-import { RaceResultsView, LowerSeriesResultView, EntryListView, DevelopmentSeriesBox, QualifyingWatch } from './RaceWeekendPage';
+import { RaceResultsView, EntryListView, QualifyingWatch, MultiEventCard } from './RaceWeekendPage';
 import { getSettings } from '../settings';
-import WeekendChallenge from '../components/WeekendChallenge';
 
-// type "view" -> repeatable, just displays a panel, never "runs" anything.
-// type "run"  -> fires the corresponding sim once; the backend is
-//                cascading + idempotent (calling it again just re-returns
-//                the same result), so the button staying clickable after
-//                it's "done" is safe -- it just re-shows the same panel.
-const STEPS = [
-  { key: 'clash_field', type: 'view', label: 'VIEW CLASH FIELD' },
-  { key: 'clash', type: 'run', runLabel: 'RUN THE CLASH', doneLabel: 'CLASH RESULTS' },
-  { key: 'entry_list', type: 'view', label: 'VIEW ENTRY LISTS' },
-  { key: 'qualifying', type: 'run', runLabel: 'RUN QUALIFYING', doneLabel: 'QUALIFYING RESULTS' },
-  { key: 'duels', type: 'run', runLabel: 'RUN DUELS', doneLabel: 'DUEL RESULTS' },
-  { key: 'starting_lineup', type: 'view', label: 'STARTING LINEUP' },
-  { key: 'race', type: 'run', runLabel: 'RUN RACE', doneLabel: 'RACE RESULTS' },
-];
-
-// Everything a given step needs already simulated before it makes sense --
-// used only to optimistically mark earlier buttons "done" in the UI when a
-// later one cascades past them server-side; the backend enforces the real
-// cascade regardless of what this component thinks has run.
-const PREREQS = {
-  clash: [], qualifying: ['clash'], duels: ['clash', 'qualifying'],
-  race: ['clash', 'qualifying', 'duels'],
-};
-
-// Grouped for display -- matches how the real event actually flows: The
-// Clash, then Daytona 500 qualifying (which now includes the Duels since
-// they're what finish setting the grid), then the 500 itself.
-const GROUPS = [
-  { title: 'THE CLASH', steps: ['clash_field', 'clash'] },
-  { title: 'DAYTONA 500 QUALIFYING', steps: ['entry_list', 'qualifying', 'duels'] },
-  { title: 'DAYTONA 500', steps: ['starting_lineup', 'race'] },
-];
-const STEP_BY_KEY = Object.fromEntries(STEPS.map((s) => [s.key, s]));
+// Speedweeks on the Race Weekend page (NMBeta 0.0.8.5): the Cup card has a
+// row per event -- The Clash, the Duels (with Daytona 500 qualifying), the
+// Daytona 500 -- and the picked step's panel under them. Each step's backend
+// call cascades through anything earlier that hasn't run yet, and calling a
+// finished step again just shows its result.
 
 function TransferTag({ row }) {
   // Chartered cars (and whoever already owns the front-row spot) never
@@ -54,186 +23,116 @@ function TransferTag({ row }) {
   return null;
 }
 
-export default function SpeedweeksPage({ onDone }) {
-  const { data: raceInfo, error: infoError, loading: infoLoading, refetch } = useApiData(
-    () => api.raceWeekendInfo(),
-    []
+function Winner({ label, w, openDriver }) {
+  if (!w) return null;
+  return (
+    <>
+      {label}
+      <NumberBadge number={w.number} colors={w.number_colors} driverName={w.driver} size="sm" />
+      <DriverNameLink name={w.driver} onOpen={openDriver} />
+    </>
   );
-  const { openDriver, openTeam, Modals } = useNameCardModals();
+}
 
-  const [ran, setRan] = useState(new Set());
+export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, openDriver, openTeam, extra }) {
+  const [status, setStatus] = useState(null);
   const [active, setActive] = useState(null);
   const [panelData, setPanelData] = useState({});
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(null);
   const [actionError, setActionError] = useState(null);
-  const [raceResult, setRaceResult] = useState(null);
-  const [fullResultsRaceIndex, setFullResultsRaceIndex] = useState(null);
-  const [statusLoaded, setStatusLoaded] = useState(false);
-  // Race Events for The Clash or a Duel: {title, events, rows, laps}.
   const [eventsView, setEventsView] = useState(null);
   const [watchingQualifying, setWatchingQualifying] = useState(false);
+  const [raceView, setRaceView] = useState(null); // {result, fresh, full}
 
-  const markRan = (keys) => setRan((prev) => new Set([...prev, ...keys]));
+  const loadStatus = () => api.speedweeksStatus().then(setStatus).catch(() => {});
+  useEffect(() => { loadStatus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Restore what's already been simulated this Daytona week so navigating
-  // away and back doesn't make it look like The Clash (or qualifying, or
-  // the Duels) reset -- the backend never actually re-runs a completed
-  // step, but the buttons need to reflect that on load too.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const status = await api.speedweeksStatus();
-        if (cancelled || !status) return;
-        if (status.race_done) {
-          onDone();
-          return;
-        }
-        const done = [];
-        if (status.clash_done) done.push('clash');
-        if (status.qualifying_done) done.push('qualifying');
-        if (status.duel1_done && status.duel2_done) done.push('duels');
-        markRan(done);
-      } catch (err) {
-        // Nothing simulated yet for a brand-new week is a normal state,
-        // not an error worth surfacing here.
-      } finally {
-        if (!cancelled) setStatusLoaded(true);
-      }
-    })();
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const raceDone = !!card.race_done;
+  const clashDone = !!status?.clash_done;
+  const qualDone = !!status?.qualifying_done;
+  const duelsDone = !!(status?.duel1_done && status?.duel2_done);
 
   const runStep = async (key) => {
-    setBusy(true);
+    setBusy(key);
     setActionError(null);
+    setOpen(true);
     try {
       let data;
       switch (key) {
-        case 'clash_field':
-          data = await api.speedweeksClashField();
-          break;
-        case 'clash':
-          data = await api.speedweeksRunClash();
-          markRan(['clash']);
-          break;
-        case 'entry_list':
-          data = await api.raceWeekendEntryList();
-          break;
+        case 'clash_field': data = await api.speedweeksClashField(); break;
+        case 'clash': data = await api.speedweeksRunClash(); break;
+        case 'entry_list': data = await api.raceWeekendEntryList(); break;
         case 'qualifying':
           data = await api.speedweeksRunQualifying();
-          // Watch Races: a qualifying session just run plays out car by car.
-          setWatchingQualifying(!ran.has('qualifying') && !!getSettings().watchRaces && (data.qualifying_run || []).length > 0);
-          markRan([...PREREQS.qualifying, 'qualifying']);
+          setWatchingQualifying(!qualDone && !!getSettings().watchRaces && (data.qualifying_run || []).length > 0);
           break;
         case 'duels': {
           const [d1, d2] = await Promise.all([api.speedweeksRunDuel1(), api.speedweeksRunDuel2()]);
           data = { duel1: d1, duel2: d2 };
-          markRan([...PREREQS.duels, 'duels']);
           break;
         }
-        case 'starting_lineup':
-          data = await api.speedweeksStartingLineup();
-          markRan(PREREQS.duels.concat('duels'));
-          break;
+        case 'starting_lineup': data = await api.speedweeksStartingLineup(); break;
         case 'race': {
-          const res = await api.speedweeksRunRace();
-          markRan([...PREREQS.race, 'race']);
-          setRaceResult(res);
-          setBusy(false);
-          return;
+          const res = await api.speedweeksRunRace(true);
+          setRaceView({ result: res, fresh: !raceDone, full: false });
+          break;
         }
-        default:
-          setBusy(false);
-          return;
+        default: return;
       }
-      setPanelData((prev) => ({ ...prev, [key]: data }));
+      if (data) setPanelData((prev) => ({ ...prev, [key]: data }));
       setActive(key);
+      if (key !== 'clash_field' && key !== 'entry_list') {
+        loadStatus();
+        onChanged();
+      }
     } catch (err) {
       setActionError(err);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
 
-  if (fullResultsRaceIndex !== null) {
-    return (
-      <div>
-        {raceResult && !raceResult.season_complete && (
-          <div className="cta-row" style={{ marginTop: 0 }}>
-            <button className="cta" onClick={onDone}>VIEW NEXT RACE</button>
-          </div>
-        )}
-        <RaceResultSummary
-          raceIndex={fullResultsRaceIndex}
-          defaultShowFull
-          onClose={() => setFullResultsRaceIndex(null)}
-        />
-        <Modals />
-      </div>
-    );
-  }
+  const toggle = (value) => {
+    setOpen(value);
+    if (value && !active) {
+      // Opens on where the weekend is.
+      runStep(raceDone ? 'race' : duelsDone ? 'starting_lineup' : qualDone ? 'qualifying' : clashDone ? 'clash' : 'clash_field');
+    }
+  };
 
-  if (raceResult) {
-    return (
-      <div>
-        <RaceResultsView
-          result={raceResult}
-          onViewFullResults={() => setFullResultsRaceIndex(raceResult.race_index)}
-          onNextRace={onDone}
-          openDriver={openDriver}
-          openTeam={openTeam}
-          autoWatch
-        />
-        <Modals />
-      </div>
-    );
-  }
-
-  if (infoLoading || !statusLoaded) return <Loading />;
-  if (infoError) return <ErrorBox error={infoError} onRetry={refetch} />;
-  if (!raceInfo) return null;
+  const events = [
+    { key: 'clash', title: 'THE CLASH',
+      sub: clashDone ? <Winner label="Winner:" w={status?.clash_winner} openDriver={openDriver} /> : 'Non-points exhibition',
+      buttons: [
+        { key: 'clash_field', label: 'ENTRY LIST' },
+        { key: 'clash', label: clashDone ? 'RESULTS' : 'RUN THE CLASH', primary: clashDone },
+      ] },
+    { key: 'duels', title: 'THE DUELS',
+      sub: duelsDone && (status?.duel_winners || []).length
+        ? status.duel_winners.map((w, i) => <Winner key={w.driver} label={i ? ' · ' : 'Winners:'} w={w} openDriver={openDriver} />)
+        : 'Qualifying sets the front row, the Duels the rest',
+      buttons: [
+        { key: 'entry_list', label: 'ENTRY LIST' },
+        { key: 'qualifying', label: 'QUALIFYING', primary: qualDone },
+        { key: 'duels', label: duelsDone ? 'RESULTS' : 'RUN DUELS', primary: duelsDone },
+      ] },
+    { key: 'race', title: String(card.race_name || 'DAYTONA 500').toUpperCase(),
+      sub: raceDone && card.winner ? <Winner label="Race Winner:" w={card.winner} openDriver={openDriver} /> : `${card.laps} laps, ${card.miles} miles`,
+      buttons: [
+        { key: 'starting_lineup', label: 'LINEUP', primary: duelsDone },
+        { key: 'race', label: raceDone ? 'RESULTS' : 'RUN RACE', primary: raceDone },
+      ] },
+  ];
 
   return (
-    <div>
-      <div className="box">
-        <div className="box-title">RACE {raceInfo.race_number} — {raceInfo.name.toUpperCase()} (SPEEDWEEKS)</div>
-        <div className="stat-strip">
-          <div><span className="label">TRACK</span><span className="value">{raceInfo.track}</span></div>
-          <div><span className="label">TYPE</span><span className="value">{raceInfo.type.replace('_', ' ').toUpperCase()}</span></div>
-          <div><span className="label">LAPS</span><span className="value">{raceInfo.laps}</span></div>
-          <div><span className="label">MILES</span><span className="value">{raceInfo.distance_miles}</span></div>
-        </div>
-        <ErrorBox error={actionError} />
-        {busy ? (
-          <Loading label="WORKING..." />
-        ) : (
-          GROUPS.map((group, i) => (
-            <div key={group.title} style={i > 0 ? { marginTop: '1.125rem' } : undefined}>
-              <div className="section-heading" style={{ marginTop: 0 }}>{group.title}</div>
-              <div className="cta-row">
-                {group.steps.map((key) => {
-                  const s = STEP_BY_KEY[key];
-                  const isRunStep = s.type === 'run';
-                  const isRan = isRunStep && ran.has(s.key);
-                  const label = isRunStep ? (isRan ? s.doneLabel : s.runLabel) : s.label;
-                  const cls = isRunStep ? 'cta' : 'cta secondary';
-                  return (
-                    <button key={s.key} className={cls} onClick={() => runStep(s.key)}>
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-
-      <WeekendChallenge weekKey={`${raceInfo.race_number}`} qualifyingDone={false} />
-      <DevelopmentSeriesBox weekKey="speedweeks" active={active} setActive={setActive} openDriver={openDriver} />
-
+    <MultiEventCard title="CUP SERIES - SPEEDWEEKS" subs={[`Race ${card.race_number} of ${card.races_total}`]}
+      events={events} open={open} setOpen={toggle} onButton={runStep} busy={busy || pageBusy} extra={extra}>
+      <ErrorBox error={actionError} />
+      {busy && <Loading label="WORKING..." />}
+      {active === 'race' && raceView && !busy && (raceView.full
+        ? <RaceResultSummary raceIndex={raceView.result.race_index} defaultShowFull onClose={() => setRaceView({ ...raceView, full: false, fresh: false })} />
+        : <RaceResultsView result={raceView.result} onViewFullResults={() => setRaceView({ ...raceView, full: true, fresh: false })}
+            openDriver={openDriver} openTeam={openTeam} autoWatch={raceView.fresh} />)}
       {active === 'clash_field' && panelData.clash_field && (
         <div className="box">
           <div className="box-title">THE CLASH — ENTRY LIST</div>
@@ -412,7 +311,6 @@ export default function SpeedweeksPage({ onDone }) {
         <RaceEventsModal title={eventsView.title} trackType="superspeedway" events={eventsView.events} rows={eventsView.rows}
           scheduledLaps={eventsView.laps} onClose={() => setEventsView(null)} />
       )}
-      <Modals />
-    </div>
+    </MultiEventCard>
   );
 }

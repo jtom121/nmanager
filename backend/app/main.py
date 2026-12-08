@@ -1096,7 +1096,7 @@ def speedweeks_starting_lineup():
 
 
 @app.post("/api/race-weekend/speedweeks/run-race")
-def speedweeks_run_race():
+def speedweeks_run_race(hold: bool = False):
     """Run the Daytona 500 itself. Auto-runs anything not yet simulated
     first, then completes the race weekend exactly like any other race."""
     global CURRENT_STATE
@@ -1104,7 +1104,7 @@ def speedweeks_run_race():
     with game_lock, guarded_state():
         state.load_state(CURRENT_STATE)
         pending = CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY)
-        result, session = api.api_speedweeks_run_race(pending)
+        result, session = api.api_speedweeks_run_race(pending, hold=hold)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
         CURRENT_STATE = dump_state_keeping_race_weekend()
@@ -2202,6 +2202,28 @@ def allstar_fan_vote(req: FanVoteRequest):
         state.load_state(CURRENT_STATE)
         pending = CURRENT_STATE.get(state.PENDING_ALLSTAR_SESSION_KEY)
         updated = api.api_allstar_cast_fan_vote(pending, req.chosen_driver)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+        CURRENT_STATE[state.PENDING_ALLSTAR_SESSION_KEY] = updated
+    return api.api_allstar_status(updated)
+
+
+@app.get("/api/allstar/overview")
+def allstar_overview():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_allstar_overview(CURRENT_STATE.get(state.PENDING_ALLSTAR_SESSION_KEY))
+
+
+@app.post("/api/allstar/finish")
+def allstar_finish():
+    """NEXT WEEKEND on the All-Star weekend: run whatever's left."""
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock, guarded_state():
+        state.load_state(CURRENT_STATE)
+        pending = CURRENT_STATE.get(state.PENDING_ALLSTAR_SESSION_KEY)
+        updated = api.api_allstar_finish(pending)
         CURRENT_STATE = dump_state_keeping_race_weekend()
         CURRENT_STATE[state.PENDING_ALLSTAR_SESSION_KEY] = updated
     return api.api_allstar_status(updated)

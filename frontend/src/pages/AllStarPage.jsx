@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
@@ -6,6 +6,7 @@ import { DriverNameLink } from '../components/DriverCardModal';
 import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
 import { RaceEventsModal } from '../components/RaceResultSummary';
+import { WeekendInfoBoard, MultiEventCard } from './RaceWeekendPage';
 import NumberBadge from '../components/NumberBadge';
 import { getSettings } from '../settings';
 
@@ -17,24 +18,6 @@ function entryLabel(e) {
   const name = entryName(e);
   return num ? `#${num} ${name}` : name;
 }
-
-// Laid out like Speedweeks: the weekend's steps as buttons in three groups,
-// with whatever step was picked shown below. "view" steps only show a
-// panel; "run" steps run that part of the weekend (once -- clicking again
-// just shows its results).
-const GROUPS = [
-  { title: 'THE OPEN', steps: ['open_field', 'open'] },
-  { title: 'FAN VOTE', steps: ['fan_vote'] },
-  { title: 'ALL-STAR RACE', steps: ['allstar_field', 'allstar'] },
-];
-const STEP_LABELS = {
-  open_field: { label: 'VIEW OPEN FIELD' },
-  open: { run: 'RUN THE OPEN', done: 'OPEN RESULTS' },
-  fan_vote: { run: 'FAN VOTE', done: 'FAN VOTE RESULT' },
-  allstar_field: { label: 'VIEW ALL-STAR FIELD' },
-  allstar: { run: 'RUN ALL-STAR RACE', done: 'ALL-STAR RESULTS' },
-};
-const STEP_ORDER = ['open_field', 'fan_vote', 'allstar_field', 'complete'];
 
 function FieldTable({ title, entries, openDriver, openTeam, note }) {
   return (
@@ -92,26 +75,24 @@ function ResultsBox({ title, subtitle, results, events, laps, openDriver, openTe
   );
 }
 
+const STEP_ORDER = ['open_field', 'fan_vote', 'allstar_field', 'complete'];
+
+// The All-Star weekend (NMBeta 0.0.8.5), laid out like Race Weekend: its
+// track, forecast and All-Star history up top, then the Cup Series card --
+// the only series racing -- with a row each for The Open, the fan vote and
+// the All-Star Race.
 export default function AllStarPage({ onDone }) {
-  const { data, error, loading, refetch } = useApiData(() => api.allstarStatus(), []);
-  const [busy, setBusy] = useState(false);
+  const { data, error, loading, refetch } = useApiData(() => api.allstarOverview(), []);
+  const [busy, setBusy] = useState(null);
   const [actionError, setActionError] = useState(null);
   const [fanVote, setFanVote] = useState('');
   const [active, setActive] = useState(null);
+  const [open, setOpen] = useState(false);
   const [notice, setNotice] = useState(null);
   const [events, setEvents] = useState(null); // {title, events, rows, laps}
   const { openDriver, openTeam, Modals } = useNameCardModals();
 
-  // Open on the step the weekend is at.
-  useEffect(() => {
-    if (!data || active) return;
-    if (data.completed || data.step === 'complete') setActive('allstar');
-    else if (data.step === 'fan_vote') setActive('fan_vote');
-    else if (data.step === 'allstar_field') setActive('allstar_field');
-    else setActive('open_field');
-  }, [data, active]);
-
-  if (loading) return <Loading />;
+  if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data) return null;
 
@@ -140,24 +121,25 @@ export default function AllStarPage({ onDone }) {
     if (getSettings().watchRaces && (result.events || []).length) setEvents({ title, ...result });
   };
 
-  const act = async (fn, next, after) => {
-    setBusy(true);
+  const act = async (key, fn, next, after) => {
+    setBusy(key);
     setActionError(null);
     setNotice(null);
+    setOpen(true);
     try {
-      await fn();
-      const fresh = await api.allstarStatus();
+      const fresh = await fn();
       refetch();
       setActive(next);
       if (after) after(fresh);
     } catch (err) { setActionError(err); }
-    finally { setBusy(false); }
+    finally { setBusy(null); }
   };
 
   const runStep = (key) => {
     setNotice(null);
+    setOpen(true);
     if (key === 'open' && !ran.open) {
-      act(() => api.allstarRunOpen(), 'open', (fresh) => fresh && watch(`${year} ${(fresh.open_track || 'The Open').toUpperCase()}`,
+      act(key, () => api.allstarRunOpen(), 'open', (fresh) => fresh && watch(`${year} ${(fresh.open_track || 'The Open').toUpperCase()}`,
         { events: fresh.open_events, rows: fresh.open_results, laps: fresh.open_laps, trackType: fresh.open_track_type }));
       return;
     }
@@ -173,51 +155,79 @@ export default function AllStarPage({ onDone }) {
         setActive(ran.open ? 'fan_vote' : 'open_field');
         return;
       }
-      act(() => api.allstarRunRace(), 'allstar', (fresh) => fresh && watch(`${year} ${(fresh.allstar_track || 'All-Star Race').toUpperCase()}`,
+      act(key, () => api.allstarRunRace(), 'allstar', (fresh) => fresh && watch(`${year} ${(fresh.allstar_track || 'All-Star Race').toUpperCase()}`,
         { events: fresh.allstar_events, rows: fresh.allstar_results, laps: fresh.allstar_laps, trackType: fresh.allstar_track_type }));
       return;
     }
     setActive(key);
   };
 
+  const toggle = (value) => {
+    setOpen(value);
+    if (value && !active) {
+      // Opens on the step the weekend is at.
+      setActive(ran.allstar ? 'allstar' : ran.fan_vote ? 'allstar_field' : ran.open ? 'fan_vote' : 'open_field');
+    }
+  };
+
+  const done = onDone || (() => { window.location.hash = '#/race-weekend'; });
+  const nextWeekend = async () => {
+    if (completed) { done(); return; }
+    setBusy('next');
+    setActionError(null);
+    try {
+      await api.allstarFinish();
+      done();
+    } catch (err) {
+      setActionError(err);
+      setBusy(null);
+    }
+  };
+
+  const badge = (e, label) => e && (
+    <>
+      {label}
+      <NumberBadge number={e.number} colors={e.number_colors} driverName={e.driver} alt={e.number_colors_alt} size="sm" />
+      <DriverNameLink name={e.driver} onOpen={openDriver} />
+    </>
+  );
+  const miles = (laps) => (laps && data.track_length ? Math.round(laps * data.track_length) : null);
+  const openTop = (open_results || [])[0];
+  const winner = (allstar_results || [])[0];
+  const eventRows = [
+    { key: 'open', title: 'THE OPEN',
+      sub: ran.open && openTop ? badge(openTop, 'Winner:') : `${data.open_laps ?? '—'} laps · the top two transfer`,
+      buttons: [
+        { key: 'open_field', label: 'ENTRY LIST' },
+        { key: 'open', label: ran.open ? 'RESULTS' : 'RUN THE OPEN', primary: ran.open },
+      ] },
+    { key: 'fan_vote', title: 'FAN VOTE',
+      sub: ran.fan_vote && fan_vote_winner ? badge({ ...fan_vote_winner, number_colors: (allstar_field || []).find((e) => entryName(e) === fanVoteName)?.number_colors }, 'Voted in:') : 'One more driver from The Open',
+      buttons: [{ key: 'fan_vote', label: ran.fan_vote ? 'RESULT' : 'FAN VOTE', primary: ran.fan_vote }] },
+    { key: 'allstar', title: 'ALL-STAR RACE',
+      sub: ran.allstar && winner ? badge(winner, 'Race Winner:') : `${data.allstar_laps ?? '—'} laps${miles(data.allstar_laps) ? `, ${miles(data.allstar_laps)} miles` : ''}`,
+      buttons: [
+        { key: 'allstar_field', label: 'ENTRY LIST' },
+        { key: 'allstar', label: ran.allstar ? 'RESULTS' : 'RUN RACE', primary: ran.allstar },
+      ] },
+  ];
+
   return (
     <div>
-      <div className="box">
-        <div className="box-title">{year} ALL-STAR WEEKEND</div>
-        <div className="stat-strip">
-          <div><span className="label">THE OPEN</span><span className="value">{open_track}</span></div>
-          <div><span className="label">OPEN LAPS</span><span className="value">{data.open_laps ?? '—'}</span></div>
-          <div><span className="label">ALL-STAR</span><span className="value">{allstar_track}</span></div>
-          <div><span className="label">ALL-STAR LAPS</span><span className="value">{data.allstar_laps ?? '—'}</span></div>
+      <div className="rw-board">
+        <div className="rw-header">
+          <h1 className="rw-title">ALL-STAR WEEKEND: {String(data.track || '').toUpperCase()}</h1>
+          <button className="cta" disabled={!!busy} onClick={nextWeekend}>
+            {busy === 'next' ? 'RUNNING THE WEEKEND...' : 'NEXT WEEKEND'}
+          </button>
         </div>
         <ErrorBox error={actionError} />
-        {busy ? (
-          <Loading label="WORKING..." />
-        ) : (
-          GROUPS.map((group, i) => (
-            <div key={group.title} style={i > 0 ? { marginTop: '1.125rem' } : undefined}>
-              <div className="section-heading" style={{ marginTop: 0 }}>{group.title}</div>
-              <div className="cta-row">
-                {group.steps.map((key) => {
-                  const s = STEP_LABELS[key];
-                  const isRun = !!s.run;
-                  const label = isRun ? (ran[key] ? s.done : s.run) : s.label;
-                  return (
-                    <button key={key} className={isRun ? 'cta' : 'cta secondary'} onClick={() => runStep(key)}>{label}</button>
-                  );
-                })}
-              </div>
-            </div>
-          ))
-        )}
-        {notice && <p className="muted" style={{ marginBottom: 0 }}>{notice}</p>}
-        {completed && onDone && (
-          <div className="cta-row">
-            <button className="cta" onClick={onDone}>NEXT RACE WEEKEND</button>
-          </div>
-        )}
-      </div>
-
+        <WeekendInfoBoard data={data} historySeries="cup" setHistorySeries={() => {}} openDriver={openDriver} historyTitle="ALL-STAR HISTORY" />
+        <div className="rw-cards">
+          <MultiEventCard title="CUP SERIES - ALL-STAR RACE" subs={[`${year} · Non-points exhibition`]} events={eventRows}
+            open={open} setOpen={toggle} onButton={runStep} busy={busy}>
+            {busy && busy !== 'next' && <Loading label="WORKING..." />}
+            {notice && <p className="muted" style={{ marginTop: 0 }}>{notice}</p>}
       {active === 'open_field' && (
         <FieldTable title="THE OPEN — ENTRY LIST" entries={open_field} openDriver={openDriver} openTeam={openTeam}
           note="the top two transfer to the All-Star Race" />
@@ -247,7 +257,7 @@ export default function AllStarPage({ onDone }) {
                 ))}
               </div>
               <div className="cta-row">
-                <button className="cta" disabled={!fanVote || busy} onClick={() => act(() => api.allstarFanVote(fanVote), 'allstar_field')}>
+                <button className="cta" disabled={!fanVote || busy} onClick={() => act('fan_vote', () => api.allstarFanVote(fanVote), 'allstar_field')}>
                   {busy ? 'VOTING...' : 'CAST FAN VOTE'}
                 </button>
               </div>
@@ -277,6 +287,9 @@ export default function AllStarPage({ onDone }) {
       {events && (
         <RaceEventsModal title={events.title} trackType={events.trackType} events={events.events} rows={events.rows} scheduledLaps={events.laps} onClose={() => setEvents(null)} />
       )}
+          </MultiEventCard>
+        </div>
+      </div>
       <Modals />
     </div>
   );

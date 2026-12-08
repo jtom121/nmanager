@@ -27,7 +27,7 @@ export function shouldAutoWatch(autoWatch, result) {
   return true;
 }
 import AllStarPage from './AllStarPage';
-import SpeedweeksPage from './SpeedweeksPage';
+import { SpeedweeksCupCard } from './SpeedweeksPage';
 
 /**
  * A National/Truck/ARCA entry list for the weekend: the exact field that
@@ -562,7 +562,7 @@ function HistoryRow({ label, entry, openDriver, showWins }) {
   );
 }
 
-function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDriver }) {
+export function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDriver, historyTitle = 'TRACK HISTORY' }) {
   const fc = data.forecast || {};
   const h = data.history || {};
   const type = (data.type || '').replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
@@ -586,7 +586,7 @@ function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDriver })
       </section>
       <section className="rw-info-col">
         <div className="rw-col-head">
-          <h3 className="rw-col-title">TRACK HISTORY</h3>
+          <h3 className="rw-col-title">{historyTitle}</h3>
           {(data.history_options || []).length > 1 && (
             <select value={historySeries} onChange={(e) => setHistorySeries(e.target.value)} aria-label="Series">
               {data.history_options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}
@@ -601,11 +601,52 @@ function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDriver })
   );
 }
 
-function Chevron({ open, onClick, label }) {
+export function Chevron({ open, onClick, label }) {
   return (
     <button type="button" className={`series-card-chevron${open ? ' open' : ''}`} onClick={onClick} aria-label={label} aria-expanded={open}>
       <svg viewBox="0 0 24 14" aria-hidden="true"><path d="M2 2l10 10L22 2" /></svg>
     </button>
+  );
+}
+
+/**
+ * A Cup card with more than one event this weekend (Speedweeks: The Clash,
+ * the Duels, the Daytona 500; the All-Star weekend: The Open, the fan vote,
+ * the All-Star Race): the card's title and race info, a row per event with
+ * its buttons, and the picked step's panel under them.
+ * events: [{key, title, sub, buttons: [{key, label, primary, final, disabled}]}]
+ */
+export function MultiEventCard({ title, subs, events, open, setOpen, onButton, busy, children, extra }) {
+  return (
+    <div className={`rw-card${open ? ' open' : ''}`}>
+      <div className="rw-card-head">
+        <div className="rw-card-text">
+          <h2 className="rw-card-title">{title}</h2>
+          {subs.map((sub, i) => <div key={i} className="rw-card-sub rw-winner">{sub}</div>)}
+        </div>
+        <Chevron open={open} onClick={() => setOpen(!open)} label={`${open ? 'Hide' : 'Show'} ${title}`} />
+      </div>
+      <div className="rw-events">
+        {events.map((ev) => (
+          <div key={ev.key} className="rw-event">
+            <div className="rw-event-text">
+              <h3 className="rw-event-title">{ev.title}</h3>
+              {ev.sub && <div className="rw-card-sub rw-winner">{ev.sub}</div>}
+            </div>
+            <div className="rw-card-actions">
+              {ev.buttons.map((b) => (
+                <button key={b.key} className={b.primary ? 'cta' : `cta secondary${b.final ? ' season-final' : ''}`}
+                  disabled={!!busy || b.disabled} onClick={() => onButton(b.key)}>
+                  {busy === b.key ? 'RUNNING...' : b.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+      {extra}
+      {open && <div className="rw-card-panel">{children}</div>}
+    </div>
   );
 }
 
@@ -680,7 +721,7 @@ function SeriesCard({ card, cupTrack, open, setOpen, panel, busy, onAction, open
             </button>
           </div>
         )}
-        <Chevron open={open} onClick={() => setOpen(!open)} label={`${open ? 'Hide' : 'Show'} ${card.name}`} />
+        {card.racing && <Chevron open={open} onClick={() => setOpen(!open)} label={`${open ? 'Hide' : 'Show'} ${card.name}`} />}
       </div>
       {extra}
       {open && (
@@ -744,9 +785,6 @@ export default function RaceWeekendPage() {
     return <ErrorBox error={error} onRetry={refetch} />;
   }
   if (!data) return null;
-  if (data.is_speedweeks) {
-    return <SpeedweeksPage onDone={() => { refreshMenuState(); refreshTeamStatus(); setTick((t) => t + 1); }} />;
-  }
 
   const setPanel = (id, panel) => setPanels((p) => ({ ...p, [id]: panel }));
   const openCard = (id) => setOpenIds((o) => ({ ...o, [id]: true }));
@@ -835,14 +873,20 @@ export default function RaceWeekendPage() {
         <ErrorBox error={actionError} />
         <WeekendInfoBoard data={data} historySeries={historySeries} setHistorySeries={setHistorySeries} openDriver={openDriver} />
         <div className="rw-cards">
-          {data.cards.map((card) => (
+          {data.cards.map((card) => (card.series === 'cup' && data.is_speedweeks ? (
+            <SpeedweeksCupCard key={`sw-${data.week}`} card={card} open={!!openIds.cup}
+              setOpen={(v) => setOpenIds((o) => ({ ...o, cup: v }))}
+              onChanged={() => { refreshMenuState(); refreshTeamStatus(); setTick((t) => t + 1); }}
+              pageBusy={busy} openDriver={openDriver} openTeam={openTeam}
+              extra={<div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}`} qualifyingDone={card.qualifying_done} /></div>} />
+          ) : (
             <SeriesCard key={card.id} card={card} cupTrack={data.track} open={!!openIds[card.id]} setOpen={setOpen(card)}
               panel={panels[card.id]} busy={busy} onAction={onAction}
               openDriver={openDriver} openTeam={openTeam} cupChase={cupChase}
               extra={card.series === 'cup' ? (
                 <div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}`} qualifyingDone={cup?.qualifying_done} /></div>
               ) : null} />
-          ))}
+          )))}
         </div>
       </div>
       <NewsBox />

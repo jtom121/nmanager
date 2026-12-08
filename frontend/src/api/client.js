@@ -216,6 +216,8 @@ export const api = {
   allstarRunOpen: () => post('/api/allstar/run-open', {}),
   allstarFanVote: (chosenDriver) => post('/api/allstar/fan-vote', { chosen_driver: chosenDriver }),
   allstarRunRace: () => post('/api/allstar/run-race', {}),
+  allstarOverview: () => get('/api/allstar/overview'),
+  allstarFinish: () => post('/api/allstar/finish', {}),
   // Editor
   editorDrivers: () => get('/api/editor/drivers'),
   editorNameLists: () => get('/api/editor/name-lists'),
@@ -327,7 +329,7 @@ export const api = {
   speedweeksRunDuel1: () => post('/api/race-weekend/speedweeks/run-duel-1', {}),
   speedweeksRunDuel2: () => post('/api/race-weekend/speedweeks/run-duel-2', {}),
   speedweeksStartingLineup: () => get('/api/race-weekend/speedweeks/starting-lineup'),
-  speedweeksRunRace: () => post('/api/race-weekend/speedweeks/run-race', {}),
+  speedweeksRunRace: (hold = false) => post(`/api/race-weekend/speedweeks/run-race${hold ? '?hold=true' : ''}`, {}),
 
   // Standings / Schedule
   standings: () => get('/api/standings'),

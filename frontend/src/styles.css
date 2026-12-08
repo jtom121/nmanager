@@ -1608,3 +1608,11 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
   .rw-card-title{ font-size: 1.45rem; }
 }
 .rw-card-head > .series-card-chevron{ grid-column: -2 / -1; }
+/* Speedweeks / All-Star: a row per event inside the Cup card. */
+.rw-events{ margin-top: 0.9rem; }
+.rw-event{ display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1rem; padding: 0.8rem 0; border-top: 1px solid var(--panel-light); }
+.rw-event-title{ font-family: var(--font-pixel); font-weight: 700; color: var(--white); font-size: 1.2rem; line-height: 1.1; margin: 0 0 0.15rem; }
+@media (max-width: 860px){
+  .rw-event{ grid-template-columns: 1fr; row-gap: 0.6rem; }
+  .rw-event .rw-card-actions{ justify-content: flex-start; }
+}

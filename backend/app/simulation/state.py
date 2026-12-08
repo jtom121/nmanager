@@ -928,6 +928,8 @@ def load_state(state: dict):
     # from before it was tracked, filled in from the saved results).
     engine.backfill_lower_series_finish_totals()
     engine.repair_lower_series_chase_fields()
+    # Past seasons' full results kept compressed in memory (phones).
+    engine.pack_season_archives()
 
 
 def export_league_bundle(state: dict) -> dict:

@@ -9059,6 +9059,8 @@ def retire_old_unsigned_free_agents():
 def advance_to_next_year():
 		global current_year
 		current_year += 1
+		# The season just finished is packed now (phones' memory).
+		pack_season_archives()
 		apply_pending_follow_types()
 		suspension_news.clear()
 		recovery_news.clear()
@@ -21880,6 +21882,12 @@ def rename_driver_everywhere(old_name, new_name):
     for var_name in DRIVER_RENAME_STATE_VARS:
         current_value = globals().get(var_name)
         if current_value is None:
+            continue
+        if isinstance(current_value, SeasonArchive):
+            # Packed seasons: unpack each, rename, store back, repack.
+            for year, season in current_value.items_transient():
+                current_value[year] = _rename_driver_in_value(season, old_name, new_name)
+                current_value.pack(current_year)
             continue
         updated = _rename_driver_in_value(current_value, old_name, new_name)
         # dicts/lists are mutated in place above, but sets/tuples/top-level
@@ -44071,9 +44079,13 @@ def race_weekend_forecast(week=None):
     week = current_race if week is None else week
     if not (0 <= week < len(schedule)):
         return None
-    race = schedule[week]
+    return track_forecast(schedule[week], race_week_date(week), f"race-forecast:{league_start_year}:{current_year}:{week}")
+
+
+def track_forecast(race, date, seed):
+    """A race-day forecast at a track on a date (see race_weekend_forecast)."""
     kind = race.get("type")
-    rng = random.Random(f"race-forecast:{league_start_year}:{current_year}:{week}")
+    rng = random.Random(seed)
     if kind == "road_course":
         rain = rng.choice([5, 10, 15, 20, 25, 30, 40, 55])
     elif kind == "short_track":
@@ -44081,7 +44093,7 @@ def race_weekend_forecast(week=None):
     else:
         rain = rng.choice([0, 0, 0, 0, 5, 5, 5, 10, 10, 15, 20, 40])
     _place, climate = track_location(race)
-    temp = _normal_high(climate, race_week_date(week)) + rng.uniform(-7, 7) - (4 if rain >= 30 else 0)
+    temp = _normal_high(climate, date) + rng.uniform(-7, 7) - (4 if rain >= 30 else 0)
     key, label = next((k, lbl) for low, k, lbl in WEATHER_CONDITIONS if rain >= low)
     if key == "sunny" and rng.random() < 0.4:
         key, label = "partly", "Partly sunny"
@@ -44133,3 +44145,172 @@ def lower_series_lineup(series, create=True):
             lower_series_qualifying_runs.pop(old, None)
     lower_series_qualifying_runs[key] = {"order": order, "rained_out": rained_out}
     return lower_series_qualifying_runs[key]
+
+
+# =============================================================================
+# PAST SEASONS KEPT PACKED IN MEMORY (NMBeta 0.0.8.4)
+# =============================================================================
+# race_winner_history and lower_series_race_archive hold every past
+# season's full results and race events -- about 85% of a long league's
+# memory (~10 MB a season), which phones can't spare. A SeasonArchive keeps
+# each past season as one compressed blob and unpacks it only when it's
+# read; what's unpacked is kept until the request ends (archive_cache_clear(),
+# called by the browser runtime after each request).
+import zlib as _zlib
+import pickle as _pickle
+
+
+class _PackedSeason:
+    __slots__ = ("data",)
+
+    def __init__(self, data):
+        self.data = data
+
+    def __reduce__(self):
+        return (_PackedSeason, (self.data,))
+
+
+_ARCHIVE_CACHES = []
+ARCHIVE_CACHE_SEASONS = 3
+
+
+def _season_archive_from_raw(raw):
+    out = SeasonArchive()
+    for k, v in raw.items():
+        dict.__setitem__(out, k, v)
+    return out
+
+
+class SeasonArchive(dict):
+    """A dict of {year: season} whose past seasons are stored compressed.
+    Reads look like a normal dict; a season that's changed must be stored
+    back (archive[year] = value) to keep the change."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._cache = {}
+        _ARCHIVE_CACHES.append(self._cache)
+
+    def _unpack(self, key, raw, cache=True):
+        if key in self._cache:
+            return self._cache[key]
+        value = _pickle.loads(_zlib.decompress(raw.data))
+        if cache:
+            # Only the last few seasons read stay unpacked, so a walk over
+            # every past season never holds them all at once.
+            while len(self._cache) >= ARCHIVE_CACHE_SEASONS:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[key] = value
+        return value
+
+    def __getitem__(self, key):
+        raw = dict.__getitem__(self, key)
+        return self._unpack(key, raw) if isinstance(raw, _PackedSeason) else raw
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __iter__(self):
+        # Not the raw dict iterator: dict(archive) and the like go through
+        # keys() + __getitem__ and so get unpacked seasons.
+        return iter(list(dict.keys(self)))
+
+    def values(self):
+        return [self[k] for k in list(dict.keys(self))]
+
+    def items(self):
+        return [(k, self[k]) for k in list(dict.keys(self))]
+
+    def items_transient(self):
+        """Every season, unpacked one at a time and not kept (saving)."""
+        for k in list(dict.keys(self)):
+            raw = dict.__getitem__(self, k)
+            yield k, (self._unpack(k, raw, cache=False) if isinstance(raw, _PackedSeason) else raw)
+
+    def __setitem__(self, key, value):
+        self._cache.pop(key, None)
+        dict.__setitem__(self, key, value)
+
+    def __delitem__(self, key):
+        self._cache.pop(key, None)
+        dict.__delitem__(self, key)
+
+    def pop(self, key, *default):
+        if key in self:
+            value = self[key]
+            del self[key]
+            return value
+        if default:
+            return default[0]
+        raise KeyError(key)
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            self[key] = default
+        return self[key]
+
+    def copy(self):
+        return dict(self.items())
+
+    def __deepcopy__(self, memo):
+        out = SeasonArchive()
+        for k in list(dict.keys(self)):
+            raw = dict.__getitem__(self, k)
+            dict.__setitem__(out, k, raw if isinstance(raw, _PackedSeason) else copy.deepcopy(raw, memo))
+        return out
+
+    def __reduce__(self):
+        # Stays packed (the desktop version's undo copy).
+        return (_season_archive_from_raw, ({k: dict.__getitem__(self, k) for k in dict.keys(self)},))
+
+    def pack(self, before_year):
+        """Compress every season before before_year that isn't yet."""
+        for k in list(dict.keys(self)):
+            raw = dict.__getitem__(self, k)
+            try:
+                old = int(k) < int(before_year)
+            except (TypeError, ValueError):
+                old = False
+            if old and not isinstance(raw, _PackedSeason):
+                value = self._cache.pop(k, raw)
+                dict.__setitem__(self, k, _PackedSeason(_zlib.compress(_pickle.dumps(value, _pickle.HIGHEST_PROTOCOL), 6)))
+
+
+ARCHIVED_SEASON_VARS = ("race_winner_history", "lower_series_race_archive")
+
+
+def pack_season_archives():
+    """Make the past-season archives SeasonArchives and pack every season
+    before this one (on load and at each season's end)."""
+    pack_season_archives_before(current_year)
+
+
+def pack_season_archives_before(year):
+    for name in ARCHIVED_SEASON_VARS:
+        value = globals().get(name)
+        if value is None:
+            continue
+        if not isinstance(value, SeasonArchive):
+            value = SeasonArchive(value)
+            globals()[name] = value
+        value.pack(year)
+
+
+def archive_cache_clear():
+    """Drop the seasons unpacked during this request."""
+    for cache in _ARCHIVE_CACHES:
+        cache.clear()
+    # Archives no longer in use (a released league) stop being tracked.
+    live = [globals().get(n) for n in ARCHIVED_SEASON_VARS]
+    _ARCHIVE_CACHES[:] = [a._cache for a in live if isinstance(a, SeasonArchive)]
+
+
+def allstar_weekend_forecast():
+    """The All-Star weekend's forecast: its track, the week before the
+    points race it comes before."""
+    before = ALLSTAR_BEFORE_RACE_INDEX - 1
+    date = race_week_date(before) - datetime.timedelta(days=7)
+    return track_forecast(get_allstar_track(), date, f"allstar-forecast:{league_start_year}:{current_year}")
