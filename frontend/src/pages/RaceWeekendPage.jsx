@@ -499,16 +499,50 @@ function SeriesRaceBox({ title, keys, weekKey, active, setActive, openDriver, in
 // run whatever's left and move on.
 // ---------------------------------------------------------------------------
 
+// Filled weather icons in the accent color (the board's dark ground cuts a
+// gap where a cloud sits over the sun).
+const CLOUD = 'M19 52h29a12 12 0 0 0 1.5-23.9A16 16 0 0 0 19.3 24 13 13 0 0 0 19 52z';
+
+function Sun({ cx, cy, r }) {
+  const rays = [...Array(8)].map((_, i) => {
+    const a = (i * Math.PI) / 4;
+    return <line key={i} x1={cx + Math.cos(a) * (r + 4)} y1={cy + Math.sin(a) * (r + 4)}
+      x2={cx + Math.cos(a) * (r + 9)} y2={cy + Math.sin(a) * (r + 9)} />;
+  });
+  return <g className="rw-wx-sun"><circle cx={cx} cy={cy} r={r} />{rays}</g>;
+}
+
+function Drops({ n = 3, y = 54 }) {
+  return [...Array(n)].map((_, i) => (
+    <path key={i} className="rw-wx-fill" d={`M${22 + i * 10} ${y}c2.5 3.5 3.8 5.6 3.8 7.2a3.8 3.8 0 0 1-7.6 0c0-1.6 1.3-3.7 3.8-7.2z`} />
+  ));
+}
+
 function ForecastIcon({ icon }) {
-  const sun = <><circle cx="20" cy="20" r="8" /><path d="M20 4v5M20 31v5M4 20h5M31 20h5M8.7 8.7l3.5 3.5M27.8 27.8l3.5 3.5M8.7 31.3l3.5-3.5M27.8 12.2l3.5-3.5" /></>;
-  const cloud = (x = 0, y = 0) => <path transform={`translate(${x} ${y})`} d="M14 40h22a8 8 0 0 0 0-16 11 11 0 0 0-21-2 7 7 0 0 0-1 18z" />;
-  const drops = (n) => [...Array(n)].map((_, i) => <path key={i} d={`M${18 + i * 9} 45l-3 7`} />);
   return (
-    <svg className="rw-wx-icon" viewBox="0 0 56 56" aria-hidden="true">
-      {icon === 'sunny' && <g transform="translate(8 8)">{sun}</g>}
-      {icon === 'partly' && <><g>{sun}</g>{cloud(6, 4)}</>}
-      {icon === 'cloudy' && cloud(2, -4)}
-      {(icon === 'showers' || icon === 'rain') && <>{cloud(2, -8)}{drops(icon === 'rain' ? 4 : 3)}</>}
+    <svg className="rw-wx-icon" viewBox="0 0 68 68" aria-hidden="true">
+      {icon === 'sunny' && <Sun cx={34} cy={34} r={13} />}
+      {icon === 'partly' && <><Sun cx={23} cy={23} r={11} /><path className="rw-wx-fill rw-wx-cut" transform="translate(15 13) scale(0.85)" d={CLOUD} /></>}
+      {icon === 'cloudy' && <><path className="rw-wx-fill" transform="translate(14 -4) scale(0.8)" d={CLOUD} style={{ opacity: 0.55 }} /><path className="rw-wx-fill rw-wx-cut" transform="translate(2 6)" d={CLOUD} /></>}
+      {(icon === 'showers' || icon === 'rain') && <><path className="rw-wx-fill" transform="translate(2 -10)" d={CLOUD} /><Drops n={icon === 'rain' ? 4 : 3} y={47} /></>}
+    </svg>
+  );
+}
+
+function RainIcon() {
+  return (
+    <svg className="rw-wx-small" viewBox="0 0 68 68" aria-hidden="true">
+      <path className="rw-wx-fill" transform="translate(2 -12)" d={CLOUD} /><Drops n={3} y={45} />
+    </svg>
+  );
+}
+
+function ThermometerIcon() {
+  return (
+    <svg className="rw-wx-small" viewBox="0 0 68 68" aria-hidden="true">
+      <path className="rw-wx-line" d="M28 40V14a6 6 0 0 1 12 0v26a11 11 0 1 1-12 0z" />
+      <circle className="rw-wx-fill" cx="34" cy="49" r="6" />
+      <rect className="rw-wx-fill" x="31.5" y="26" width="5" height="22" rx="2.5" />
     </svg>
   );
 }
@@ -545,8 +579,8 @@ function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDriver })
         <div className="rw-forecast">
           <div className="rw-forecast-main"><ForecastIcon icon={fc.icon} /><span>{fc.condition}</span></div>
           <div className="rw-forecast-nums">
-            <span><b>{fc.rain}%</b> rain</span>
-            <span><b>{fc.temp}°F</b></span>
+            <span className="rw-wx-stat"><RainIcon /><b>{fc.rain}%</b><span className="sr-only"> chance of rain</span></span>
+            <span className="rw-wx-stat"><ThermometerIcon /><b>{fc.temp}°F</b></span>
           </div>
         </div>
       </section>
@@ -602,7 +636,7 @@ function LowerLineupView({ data, title, openDriver }) {
   );
 }
 
-function SeriesCard({ card, open, setOpen, panel, busy, onAction, openDriver, openTeam, cupChase, extra }) {
+function SeriesCard({ card, cupTrack, open, setOpen, panel, busy, onAction, openDriver, openTeam, cupChase, extra }) {
   const title = card.racing
     ? `${card.name.toUpperCase()} - ${String(card.race_name || '').toUpperCase()}`
     : `${card.name.toUpperCase()} - OFF WEEK`;
@@ -621,7 +655,11 @@ function SeriesCard({ card, open, setOpen, panel, busy, onAction, openDriver, op
             </div>
           ) : card.racing ? (
             <>
-              <div className="rw-card-sub">{card.laps} laps, {card.miles} miles</div>
+              <div className="rw-card-sub">
+                {card.laps} laps, {card.miles} miles
+                {/* A series racing somewhere else this weekend says where. */}
+                {card.series !== 'cup' && card.track && card.track !== cupTrack ? ` · ${card.track}` : ''}
+              </div>
               <div className="rw-card-sub">Race {card.race_number} of {card.races_total}{card.season_final ? ' · Season finale' : ''}</div>
             </>
           ) : (
@@ -647,7 +685,7 @@ function SeriesCard({ card, open, setOpen, panel, busy, onAction, openDriver, op
       {extra}
       {open && (
         <div className="rw-card-panel">
-          {!panel && <p className="muted">{card.racing ? 'Pick ENTRY LIST, QUALIFYING or RUN RACE.' : 'Loading the last race...'}</p>}
+          {!panel && <Loading />}
           {panel?.error && <ErrorBox error={panel.error} />}
           <ChaseDriversContext.Provider value={chase}>
             {panel?.kind === 'cup-entry' && <CupEntryList data={{ ...panel.data, lower_series: [] }} openDriver={openDriver} openTeam={openTeam} />}
@@ -753,6 +791,11 @@ export default function RaceWeekendPage() {
 
   const setOpen = (card) => async (value) => {
     setOpenIds((o) => ({ ...o, [card.id]: value }));
+    if (value && card.racing && !panels[card.id]) {
+      // Opens on where the weekend is: results, else the lineup, else the entry list.
+      onAction(card, card.race_done ? 'race' : card.qualifying_done ? 'lineup' : 'entry');
+      return;
+    }
     if (value && !card.racing && !panels[card.id]) {
       try {
         const res = await api.lowerSeriesLastResult(card.series);
@@ -793,7 +836,7 @@ export default function RaceWeekendPage() {
         <WeekendInfoBoard data={data} historySeries={historySeries} setHistorySeries={setHistorySeries} openDriver={openDriver} />
         <div className="rw-cards">
           {data.cards.map((card) => (
-            <SeriesCard key={card.id} card={card} open={!!openIds[card.id]} setOpen={setOpen(card)}
+            <SeriesCard key={card.id} card={card} cupTrack={data.track} open={!!openIds[card.id]} setOpen={setOpen(card)}
               panel={panels[card.id]} busy={busy} onAction={onAction}
               openDriver={openDriver} openTeam={openTeam} cupChase={cupChase}
               extra={card.series === 'cup' ? (
