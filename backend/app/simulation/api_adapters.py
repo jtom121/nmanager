@@ -11030,9 +11030,14 @@ def _track_catalog_rows():
                 if race.get("type") == "road_course" else None,
             "junior_race_name": ((engine.junior_series_track(race) or {}).get("junior") or {}).get("race_name")
                 if race.get("type") == "short_track" else None,
+            # Victory lane (NMBeta 0.0.9.7): the track's own celebration and,
+            # for a street course, the local teams whose jersey the winner dons.
+            "celebration": (engine.track_victory_celebrations or {}).get(race.get("name")) or "",
+            "street_teams": ", ".join((engine.street_course_teams or {}).get(race.get("name")) or []),
         })
         row = {
             "race_name": name,
+            "celebration": (engine.race_victory_celebrations or {}).get(name) or "",
             "laps": race.get("laps"),
             "crown_jewel": engine.is_crown_jewel_race(name),
             "on_schedule": schedule_weeks.get(name, []),
@@ -11110,6 +11115,11 @@ def api_editor_update_track_info(track_name, updates):
         if error:
             return result, error
         new_name = " ".join(str(updates.get("name", track_name) or "").split()) or track_name
+        engine.rename_victory_celebration_keys("track", track_name, new_name)
+        if "celebration" in updates:
+            _set_celebration(engine.track_victory_celebrations, new_name, updates["celebration"])
+        if "street_teams" in updates:
+            _set_street_teams(new_name, updates["street_teams"])
         copy = next(_all_race_copies(lambda r: r.get("name") == new_name), None) or {}
         engine.update_series_track_everywhere(track_name, new_name, copy.get("type"), copy.get("track_length"))
         return api_editor_get_track_catalog(), None
@@ -11131,6 +11141,9 @@ def api_editor_update_track_info(track_name, updates):
         if not (0.1 <= length <= 5):
             return None, "Track length must be between 0.1 and 5 miles."
     engine.update_series_track_everywhere(track_name, new_name, track_type, length)
+    engine.rename_victory_celebration_keys("track", track_name, new_name)
+    if "celebration" in updates:
+        _set_celebration(engine.track_victory_celebrations, new_name, updates["celebration"])
     return api_editor_get_track_catalog(), None
 
 
@@ -11282,7 +11295,28 @@ def api_editor_update_race_info(race_name, updates):
             race[series] = dict(entry)
     if new_name != race_name and engine.is_crown_jewel_race(race_name):
         engine.crown_jewel_race_names[:] = [new_name if n == race_name else n for n in engine.crown_jewel_race_names]
+    engine.rename_victory_celebration_keys("race", race_name, new_name)
+    if "celebration" in updates:
+        _set_celebration(engine.race_victory_celebrations, new_name, updates["celebration"])
     return api_editor_get_track_catalog(), None
+
+
+def _set_celebration(store, key, text):
+    """A victory celebration from the Editor ("" clears it)."""
+    text = " ".join(str(text or "").split())[:200]
+    if text:
+        store[key] = text
+    else:
+        store.pop(key, None)
+
+
+def _set_street_teams(track_name, text):
+    teams = [" ".join(t.split())[:40] for t in str(text or "").split(",")]
+    teams = [t for t in teams if t][:16]
+    if teams:
+        engine.street_course_teams[track_name] = teams
+    else:
+        engine.street_course_teams.pop(track_name, None)
 
 
 def api_editor_add_catalog_race(track_name, race):
@@ -11343,6 +11377,10 @@ def api_editor_add_catalog_race(track_name, race):
     if street:
         new_race["arca"] = None  # ARCA never races on street courses
     (engine.street_courses if street else engine.potential_races).append(new_race)
+    if street and race.get("street_teams") is not None:
+        _set_street_teams(track_name, race.get("street_teams"))
+    if race.get("celebration"):
+        _set_celebration(engine.race_victory_celebrations, race_name, race.get("celebration"))
     return api_editor_get_track_catalog(), None
 
 

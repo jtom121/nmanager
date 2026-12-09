@@ -1014,6 +1014,28 @@ function LowerSeriesFields({ label, value, onChange }) {
   );
 }
 
+// Victory lane (NMBeta 0.0.9.7): a race's or track's own celebration, and a
+// street course's local teams (the winner dons one's jersey).
+function CelebrationField({ label, value, onChange }) {
+  return (
+    <label style={{ fontSize: '0.9rem', display: 'block', marginBottom: '0.375rem' }}>{label}<br />
+      <input type="text" value={value} maxLength={200} placeholder="e.g. by posing with a lobster in victory lane."
+        style={{ width: '100%' }} onChange={(e) => onChange(e.target.value)} />
+      <span className="muted" style={{ fontSize: '0.8rem' }}>{'Replaces the usual celebration: “[Winner] celebrates the win …”. Fill-ins: {number} car number, {nth} first/second/… win here, {he} / {his} pronouns, {guitar} poorly → like a pro as wins here add up. Blank = none.'}</span>
+    </label>
+  );
+}
+
+function StreetTeamsField({ value, onChange }) {
+  return (
+    <label style={{ fontSize: '0.9rem', display: 'block', marginBottom: '0.375rem' }}>Local sports teams (comma separated, most likely first):<br />
+      <input type="text" value={value} placeholder="e.g. Pittsburgh Steelers, Pittsburgh Penguins, Pittsburgh Pirates"
+        style={{ width: '100%' }} onChange={(e) => onChange(e.target.value)} />
+      <span className="muted" style={{ fontSize: '0.8rem' }}>The winner celebrates by donning one of their jerseys with the winning car's number -- unless the track has its own celebration.</span>
+    </label>
+  );
+}
+
 function CatalogRaceRow({ race, onSaved, street }) {
   const [edits, setEdits] = useState({});
   const [busy, setBusy] = useState(false);
@@ -1050,6 +1072,8 @@ function CatalogRaceRow({ race, onSaved, street }) {
           <LowerSeriesFields label="ARCA Series" value={merged.arca} onChange={(v) => setEdits((p) => ({ ...p, arca: v }))} />
         )}
       </div>
+      <CelebrationField label="Victory celebration (this race):" value={edits.celebration ?? race.celebration ?? ''}
+        onChange={(v) => setEdits((p) => ({ ...p, celebration: v }))} />
       <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 0.375rem' }}>
         {race.on_schedule.length ? `On this season's schedule: Race ${race.on_schedule.join(', ')}.` : 'Not on this season\'s schedule.'}
         {race.crown_jewel ? ' Crown jewel.' : ''}
@@ -1072,7 +1096,7 @@ function CatalogRaceRow({ race, onSaved, street }) {
 }
 
 function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
-  const blank = { track: '', type: 'intermediate', track_length: 1.5, street: false, race_name: '', laps: 300, intl: '', addToSchedule: true };
+  const blank = { track: '', type: 'intermediate', track_length: 1.5, street: false, race_name: '', laps: 300, intl: '', addToSchedule: true, street_teams: '' };
   const [form, setForm] = useState(blank);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -1084,7 +1108,8 @@ function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
       onSaved(await api.editorAddCatalogRace(trackName, form.intl
         // A track for one International Series only.
         ? { intl_series: form.intl, race_name: form.race_name, type: form.type, track_length: form.track_length, add_to_schedule: form.addToSchedule }
-        : { race_name: form.race_name, laps: form.laps, type: form.type, track_length: form.track_length, street: form.street }));
+        : { race_name: form.race_name, laps: form.laps, type: form.type, track_length: form.track_length, street: form.street,
+            ...(isNewTrack && form.street ? { street_teams: form.street_teams } : {}) }));
       setForm(blank);
     } catch (err) { setError(errText(err)); }
     finally { setBusy(false); }
@@ -1131,6 +1156,9 @@ function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
           <input type="checkbox" checked={form.street} onChange={(e) => set({ street: e.target.checked })} />
           Street course (rotates through the schedule's street-race week)
         </label>
+      )}
+      {isNewTrack && !form.intl && form.type === 'road_course' && form.street && (
+        <StreetTeamsField value={form.street_teams} onChange={(v) => set({ street_teams: v })} />
       )}
       <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 0.375rem' }}>
         {form.intl
@@ -1259,6 +1287,12 @@ function TrackCard({ track, onSaved }) {
               </div>
             );
           })()}
+          <CelebrationField label="Victory celebration (every race here):" value={edits.celebration ?? track.celebration ?? ''}
+            onChange={(v) => setEdits((p) => ({ ...p, celebration: v }))} />
+          {merged.street && !track.series_only && (
+            <StreetTeamsField value={edits.street_teams ?? track.street_teams ?? ''}
+              onChange={(v) => setEdits((p) => ({ ...p, street_teams: v }))} />
+          )}
           {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
           <div className="cta-row" style={{ marginBottom: '0.5rem' }}>
             <button className="cta" disabled={busy || Object.keys(edits).length === 0} onClick={save}>{busy ? 'SAVING...' : 'SAVE TRACK'}</button>

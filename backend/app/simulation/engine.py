@@ -7733,7 +7733,7 @@ def finish_lower_series_events(session, final_order, stage_winners, fastest_lap_
         return compact_race_events(events + build_post_race_events(session))
     winner = session["lead_timeline"][-1]["driver"] if session.get("lead_timeline") else final_order[0]
     post = []
-    celebration = _post_race_celebration(session, winner)
+    celebration = _special_or_usual_celebration(session, winner)
     if celebration:
         post.append({"phase": "post", "lap": None, "tag": "Celebration", "text": celebration, "driver": winner})
     inspection = _post_race_inspection(session)
@@ -28734,6 +28734,21 @@ def _post_race_celebration(session, winner):
     return f"{winner} celebrates the win {_celebration_sentence(text)}"
 
 
+def _special_or_usual_celebration(session, winner):
+    """A race's or track's own celebration (NMBeta 0.0.9.7) takes the place
+    of every other: the winner's signature one, a homage, the defaults."""
+    if session.get("weather_type") == "rain_shortened":
+        return None
+    winner_row = next((r for r in session.get("race_results") or [] if r.get("driver") == winner), {})
+    try:
+        special = special_victory_celebration(session, winner, winner_row.get("number", ""))
+    except Exception:
+        special = None
+    if special:
+        return f"{winner} celebrates the win {_celebration_sentence(special)}"
+    return _post_race_celebration(session, winner)
+
+
 TITLE_COUNT_WORDS = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth",
                      7: "seventh", 8: "eighth", 9: "ninth", 10: "tenth"}
 
@@ -28901,7 +28916,7 @@ def build_post_race_events(session):
                        "driver": drivers[0] if len(drivers) == 1 else None,
                        "drivers": list(drivers) if len(drivers) > 1 else None})
 
-    celebration = _post_race_celebration(session, winner)
+    celebration = _special_or_usual_celebration(session, winner)
     if celebration:
         add("Celebration", celebration, [winner])
     champion_line = _post_race_champion_celebration(session)
@@ -44671,3 +44686,153 @@ def allstar_weekend_forecast():
     before = ALLSTAR_BEFORE_RACE_INDEX - 1
     date = race_week_date(before) - datetime.timedelta(days=7)
     return track_forecast(get_allstar_track(), date, f"allstar-forecast:{league_start_year}:{current_year}")
+
+
+# =============================================================================
+# SPECIAL VICTORY CELEBRATIONS (NMBeta 0.0.9.7)
+# =============================================================================
+# Some races and tracks have their own victory-lane tradition, which takes
+# the place of the winner's usual celebration in the Race Events: "[Winner]
+# celebrates the win <text>". Editable per track and per race in the Editor's
+# Tracks tab. Placeholders:
+#   {number} the winner's car number    {nth}  first, second, ... 11th (wins
+#   {he} / {his} the winner's pronouns          of this race / at this track,
+#   {guitar} poorly / surprisingly well / like a pro   counting this one)
+# A race's celebration (by Cup race name) wins over its track's; a track's
+# applies to every series that races there.
+RACE_VICTORY_CELEBRATIONS_DEFAULT = {
+    "World 600": "by pointing to the name of a fallen soldier on the #{number} car's windshield.",
+    "Daytona 500": "by lifting the Harley J. Earl trophy in victory lane for the {nth} time!",
+    "Southern 500": "by lifting the Johnny Mantz trophy in victory lane for the {nth} time!",
+    "Bristol Night Race": "with a custom gladiator sword in victory lane.",
+}
+TRACK_VICTORY_CELEBRATIONS_DEFAULT = {
+    "Indianapolis": "with {his} team, kissing the yard of bricks at the start/finish line for the {nth} time!",
+    "Martinsville": "by contemplating where {he}'ll fit {his} {nth} grandfather clock.",
+    "New Hampshire": "by posing with a lobster in victory lane.",
+    "Nashville": "with a custom guitar in victory lane, playing it {guitar}.",
+    "Texas": "by wearing a cowboy hat and firing off six-shooters in victory lane.",
+    "Dover": "by posing with Miles the Monster in victory lane, both holding miniature #{number} cars.",
+    "Sonoma": "by taking a large sip of wine in victory lane.",
+    "California": "with a custom surfboard in victory lane.",
+}
+# Street courses: the winner dons a local team's jersey with his car number.
+# Teams are listed most likely first.
+STREET_COURSE_TEAMS_DEFAULT = {
+    "Arlington": ["Dallas Cowboys", "Texas Rangers", "Dallas Mavericks", "Dallas Stars"],
+    "Boston": ["Boston Red Sox", "Boston Bruins", "New England Patriots", "Boston Celtics"],
+    "Chicago": ["Chicago Cubs", "Chicago Bears", "Chicago Bulls", "Chicago Blackhawks", "Chicago White Sox"],
+    "Denver": ["Denver Broncos", "Colorado Avalanche", "Denver Nuggets", "Colorado Rockies"],
+    "Detroit": ["Detroit Red Wings", "Detroit Lions", "Detroit Tigers", "Detroit Pistons"],
+    "Houston": ["Houston Astros", "Houston Oilers", "Houston Rockets"],
+    "Long Beach": ["LA Lakers", "LA Dodgers", "LA Rams", "LA Kings", "LA Clippers", "LA Angels", "LA Chargers"],
+    "New York City": ["New York Yankees", "New York Knicks", "New York Giants", "New York Rangers",
+                      "New York Mets", "Brooklyn Nets", "New York Jets", "New York Islanders"],
+    "Pittsburgh": ["Pittsburgh Steelers", "Pittsburgh Penguins", "Pittsburgh Pirates"],
+    "San Francisco": ["San Francisco Giants", "San Francisco 49ers", "Golden State Warriors", "San Jose Sharks"],
+    "Seattle": ["Seattle Seahawks", "Seattle Mariners", "Seattle Kraken", "Seattle SuperSonics"],
+    "St. Petersburg": ["Tampa Bay Lightning", "Tampa Bay Buccaneers", "Tampa Bay Rays"],
+    "Toronto": ["Toronto Maple Leafs", "Toronto Blue Jays", "Toronto Raptors"],
+    "Washington D.C.": ["Washington Capitals", "Washington Commanders", "Washington Nationals", "Washington Wizards"],
+}
+STREET_JERSEY_CELEBRATION = "by donning a #{number} {team} jersey in victory lane."
+# Real-life Daytona 500 wins of drivers in the 2027 field ({nth} counts them).
+REAL_DAYTONA_500_WIN_COUNTS = {
+    "Denny Hamlin": 3, "William Byron": 2, "Jimmie Johnson": 2, "Austin Cindric": 1, "Austin Dillon": 1,
+    "Joey Logano": 1, "Ricky Stenhouse Jr.": 1, "Michael McDowell": 1,
+}
+
+# Real-life Southern 500 wins (2005-2025) of drivers in the 2027 field.
+REAL_SOUTHERN_500_WIN_COUNTS = {
+    "Denny Hamlin": 3, "Erik Jones": 2, "Chase Briscoe": 2, "Kyle Busch": 1, "Brad Keselowski": 1,
+    "Kyle Larson": 1, "Jimmie Johnson": 1,
+}
+
+race_victory_celebrations = {k: v for k, v in RACE_VICTORY_CELEBRATIONS_DEFAULT.items()}
+track_victory_celebrations = {k: v for k, v in TRACK_VICTORY_CELEBRATIONS_DEFAULT.items()}
+street_course_teams = {k: list(v) for k, v in STREET_COURSE_TEAMS_DEFAULT.items()}
+
+NTH_WORDS = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth",
+             7: "seventh", 8: "eighth", 9: "ninth", 10: "tenth"}
+
+
+def _nth_word(n):
+    return NTH_WORDS.get(n) or ordinal(n)
+
+
+def _victory_count(winner, track_name, race_name, series):
+    """How many times the winner has now won this race (race_name) or at
+    this track (track_name), counting today's win and, for the Cup Series,
+    real-life wins before the league began."""
+    prior = 0
+    if series:
+        for year, wins in (lower_series_win_history or {}).items():
+            for w in wins or []:
+                if (w.get("series") == series and w.get("driver") == winner and w.get("track") == track_name
+                        and not (year == current_year and w.get("race_index") == current_race)):
+                    prior += 1
+        # This race's own entry is written after its Race Events.
+        return prior + 1
+    for year, race in _all_cup_races():
+        if race.get("winner") != winner:
+            continue
+        if year == current_year and race.get("race_number") == current_race + 1:
+            continue
+        if (race_name and get_race_display_name(race) == race_name) or (not race_name and race.get("track") == track_name):
+            prior += 1
+    if race_name == "Daytona 500":
+        prior += REAL_DAYTONA_500_WIN_COUNTS.get(winner, 0)
+    elif race_name == "Southern 500":
+        prior += REAL_SOUTHERN_500_WIN_COUNTS.get(winner, 0)
+    elif not race_name:
+        from .api_adapters import get_seed_track_wins  # real-life track wins
+        seed = get_seed_track_wins(track_name)
+        for key in ("leaders", "others"):
+            names, count = seed.get(key, ([], 0))
+            if winner in names:
+                prior += count
+    return prior + 1
+
+
+def _fill_victory_celebration(text, winner, number, count):
+    guitar = "poorly" if count <= 1 else "surprisingly well" if count == 2 else "like a pro"
+    out = str(text)
+    for key, value in (("{number}", str(number or "")), ("{nth}", _nth_word(count)),
+                       ("{he}", get_pronoun(winner, "subject")), ("{his}", get_pronoun(winner, "possessive")),
+                       ("{guitar}", guitar)):
+        out = out.replace(key, value)
+    return out
+
+
+def special_victory_celebration(session, winner, number):
+    """The race's or track's own celebration, or a street course's local
+    jersey, or None (the winner's usual one)."""
+    track = session.get("track") or {}
+    track_name = track.get("name")
+    series = session.get("lower_series")
+    race_name = None if series else get_race_display_name(track)
+    text, by_race = None, False
+    if race_name and (race_victory_celebrations or {}).get(race_name):
+        text, by_race = race_victory_celebrations[race_name], True
+    elif track_name and (track_victory_celebrations or {}).get(track_name):
+        text = track_victory_celebrations[track_name]
+    if text:
+        count = _victory_count(winner, track_name, race_name if by_race else None, series) if (
+            "{nth}" in text or "{guitar}" in text) else 1
+        return _fill_victory_celebration(text, winner, number, count)
+    teams = [t for t in (street_course_teams or {}).get(track_name) or [] if str(t).strip()]
+    if teams and (is_street_course(track) or track.get("street")):
+        # Listed most likely first.
+        team = random.choices(teams, weights=list(range(len(teams), 0, -1)), k=1)[0]
+        return _fill_victory_celebration(STREET_JERSEY_CELEBRATION.replace("{team}", str(team).strip()), winner, number, 1)
+    return None
+
+
+def rename_victory_celebration_keys(kind, old_name, new_name):
+    """Keep a race's or track's celebration (and street teams) through a rename."""
+    if not old_name or not new_name or old_name == new_name:
+        return
+    stores = [race_victory_celebrations] if kind == "race" else [track_victory_celebrations, street_course_teams]
+    for store in stores:
+        if old_name in store and new_name not in store:
+            store[new_name] = store.pop(old_name)
