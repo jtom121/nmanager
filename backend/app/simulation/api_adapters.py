@@ -1054,10 +1054,23 @@ def api_race_weekend_run_qualifying(pending_session: dict):
         "max_field_size": engine.MAX_RACE_FIELD_SIZE,
         # Watch Races: each car's run, in the order they went out (none
         # when rain washed qualifying out).
-        "qualifying_run": [] if session.get("qualifying_rained_out") else _qualifying_run_order(session),
+        "qualifying_run": [] if session.get("qualifying_rained_out") or session.get("qualifying_format", "time_trials") != "time_trials"
+                          else _qualifying_run_order(session),
         "rained_out": bool(session.get("qualifying_rained_out")),
+        "qualifying_format": session.get("qualifying_format", "time_trials"),
+        "heats": _heat_rows(session.get("heat_results")),
     }
     return result, session
+
+
+def _heat_rows(heats):
+    """Heat races for the page: each heat's finishing order, with badges."""
+    out = []
+    for heat in heats or []:
+        rows = [dict(r) for r in heat.get("results") or []]
+        _attach_current_number_colors(rows)
+        out.append({"heat": heat.get("heat"), "results": rows})
+    return out
 
 
 def _lower_series_key(series):
@@ -5291,10 +5304,17 @@ def _recap_manufacturer_card(text):
 def _recap_promotion_card(text, year):
     t = " ".join(_recap_no_hash(text).split())
     driver, series, detail = None, None, ""
-    m = _re.match(r"(.+?) Series champion (.+?) moves up to the (.+?)\.$", t)
+    # Every line reads "[Driver] moves up to the [series]." (a champion's
+    # line used to lead with the series -- and only "... Series" champions
+    # were caught, so the CARS Tour's and Modified Tour's still did).
+    m = _re.match(r"(.+?) champion (.+?) moves up to the (.+?)\.$", t)
+    m_from = _re.match(r"(.+?) moves up from the (.+?) to the (.+?)\.$", t)
     if m:
         driver, series = m.group(2), m.group(3)
-        detail = f"The {m.group(1)} Series champion makes the jump."
+        detail = f"The {m.group(1)} champion makes the jump."
+    elif m_from:
+        driver, series = m_from.group(1), m_from.group(3)
+        detail = f"Moves up from the {m_from.group(2)}."
     else:
         m = _re.match(r"(.+?) moves up to the (.+?) after (.+?)\.$", t)
         if m:
@@ -5511,11 +5531,21 @@ def build_offseason_recap(year, events, recap):
         if (ev.get("event_type") or "") == "prospect_affiliation" or "development rights" in (ev.get("text") or "") \
                 or "unaffiliated prospect" in (ev.get("text") or ""):
             text = " ".join(_recap_no_hash(ev.get("text")).split()).rstrip(".")
+            top = text.startswith("Top prospect ")
+            if top:
+                # Driver first, like every other line here.
+                text = text[len("Top prospect "):]
             m = _re.match(r"(.+?) after (.+)$", text)
             if m:
                 head, detail = m.group(1) + ".", m.group(2)[:1].upper() + m.group(2)[1:] + "."
             else:
                 head, detail = _recap_split(text)
+            if top:
+                who = _re.match(r"(.+?) (?:leaves|signs|joins|moves) ", text)
+                rank = engine.top_prospect_rank(who.group(1)) if who else None
+                lead = (f"{engine._ln(who.group(1))} is ranked {ordinal_text(rank)} on the NASCAR top prospects list."
+                        if rank else "A top prospect.")
+                detail = (lead + " " + detail).strip()
             development.append({"headline": head, "detail": detail, "number": None, "number_colors": None})
 
     # International Series drivers leaving for the U.S. series.
@@ -9245,10 +9275,13 @@ SERIES_SETTING_LABELS = {
     "playoff_points": "playoff points", "po_per_win": "playoff points per win", "po_per_stage": "playoff points per stage",
     "genders": "driver genders", "nationalities": "nationalities", "foreign_share": "foreign driver share",
     "nationality_mix": "nationalities", "home_states": "home states",
+    "qualifying_format": "qualifying format", "heat_races": "heat races",
+    "require_full_time": "require full-time", "road_course_ringers": "road course ringers",
+    "heat_points": "heat race points", "heat_points_table": "heat race points table",
 }
 # Changing these mid-Chase/Playoffs would leave its field in a state that
 # doesn't match the format.
-CHAMPIONSHIP_SETTINGS = {"format", "chase_qualifiers", "chase_races", "wild_cards", "chase_start_points",
+CHAMPIONSHIP_SETTINGS = {"format", "require_full_time", "chase_qualifiers", "chase_races", "wild_cards", "chase_start_points",
                          "playoff_qualifiers", "playoff_races", "round_length", "eliminations", "win_and_in",
                          "playoff_start_points", "playoff_points", "po_per_win", "po_per_stage"}
 
@@ -9261,6 +9294,7 @@ def _series_settings_row(key):
     extra = engine.extra_series_defs.get(key) or {}
     settings = {name: engine.get_series_setting(key, name) for name in SERIES_SETTING_LABELS}
     settings["points"] = list(engine.series_points_table(key))
+    settings["heat_points_table"] = engine.heat_race_points_table(key)
     settings["stage_points"] = list(engine.series_stage_points_table(key))
     custom_points = (list(engine.POINTS_SYSTEM) != list(engine.DEFAULT_POINTS_SYSTEM)) if key == "cup" \
         else bool(engine.get_series_setting(key, "points"))
@@ -9487,7 +9521,22 @@ def api_update_series_settings(key, data):
                 raise ValueError("Pick at least one country.")
             extra["countries"], extra["country"] = countries, countries[0]
             changed.append("nations represented")
-        for name in ("stages", "stage_cautions", "double_points_finale", "playoff_points"):
+        if "road_course_ringers" in data and key != "cup":
+            raise ValueError("Road course ringers are a Cup Series setting.")
+        if "heat_points_table" in data:
+            table = data.pop("heat_points_table")
+            if table is None:
+                set_(key, "heat_points_table", None)
+            else:
+                if isinstance(table, str):
+                    table = [t for t in table.replace(" ", "").split(",") if t]
+                if not isinstance(table, list) or not (1 <= len(table) <= 40):
+                    raise ValueError("Enter 1 to 40 heat race point values.")
+                table = [_int_in(v, 0, 100, "Heat race points") for v in table]
+                set_(key, "heat_points_table", table)
+            changed.append("heat race points table")
+        for name in ("stages", "stage_cautions", "double_points_finale", "playoff_points",
+                     "require_full_time", "road_course_ringers", "heat_points"):
             if name in data:
                 value = bool(data.pop(name))
                 if value != bool(engine.get_series_setting(key, name)):
@@ -9623,6 +9672,18 @@ def api_update_series_settings(key, data):
             if fmt != engine.series_postseason(key)[0]:
                 set_(key, "format", fmt)
                 changed.append(f"championship format {({'chase': 'Chase', 'playoffs': 'Playoffs', 'full_season': 'Full-Season'})[fmt]}")
+        if "qualifying_format" in data:
+            fmt = data.pop("qualifying_format")
+            if fmt not in engine.QUALIFYING_FORMATS:
+                raise ValueError("Unknown qualifying format.")
+            if fmt != engine.series_qualifying_format(key):
+                set_(key, "qualifying_format", fmt)
+                changed.append(f"qualifying format {engine.QUALIFYING_FORMAT_LABELS[fmt]}")
+        if "heat_races" in data:
+            value = _int_in(data.pop("heat_races"), 2, 8, "Heat races")
+            if value != int(engine.get_series_setting(key, "heat_races") or 4):
+                set_(key, "heat_races", value)
+                changed.append(f"{value} heat races")
         if "win_and_in" in data:
             value = data.pop("win_and_in")
             if value not in engine.WIN_AND_IN_MODES:
@@ -12465,6 +12526,7 @@ def _series_card_weekly(key, week):
             "miles": round(float(laps or 0) * float(track.get("track_length") or 0), 1),
             "race_number": (slots.index(week) + 1) if week in slots else None, "races_total": len(slots),
             "qualifying_done": _qualifying_kept(key, None) is not None, "race_done": status["already_run"],
+            "qualifying_format": engine.series_qualifying_format(key),
             "winner": win, "season_final": status["season_final"],
             "champion": _series_champion_badge(key) if status["season_final"] and status["already_run"] else None,
         }
@@ -12496,6 +12558,7 @@ def _series_cards_extra(key, week):
             "miles": round(float(laps or 0) * float(info.get("track_length") or 0), 1),
             "race_number": slot + 1, "races_total": len(plan),
             "qualifying_done": _qualifying_kept(key, slot) is not None, "race_done": done,
+            "qualifying_format": engine.series_qualifying_format(key),
             "winner": win, "season_final": slot == len(plan) - 1,
             "champion": _series_champion_badge(key) if done and slot == len(plan) - 1 else None,
         })
@@ -12618,6 +12681,7 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
         "race_name": engine.get_race_display_name(race), "track": race.get("name"), "laps": race.get("laps"),
         "miles": engine.get_race_distance_miles(race), "race_number": week + 1, "races_total": len(engine.schedule),
         "qualifying_done": bool((session or {}).get("qualifying_done")) or bool(saved),
+        "qualifying_format": "time_trials" if engine.is_daytona_500(week) else engine.series_qualifying_format("cup"),
         "race_done": bool(saved), "winner": cup_win, "season_final": week == len(engine.schedule) - 1,
         "race_index": week,
         "champion": _series_champion_badge("cup") if saved and week == len(engine.schedule) - 1 else None,
@@ -12687,6 +12751,7 @@ def api_lower_series_qualify(series, slot=None):
                          "driver": name, "make": e.get("make"),
                          "status": "Full-time" if e.get("full_time") else ("Part-time" if e.get("scores_points") else "Guest")})
         return {"series": series, "rained_out": lineup["rained_out"], "lineup": rows,
+                "qualifying_format": lineup.get("format") or "time_trials", "heats": _heat_rows(lineup.get("heats")),
                 "chase_drivers": _lower_series_chase_driver_names(series)}
     result = _with_slot(series, slot, build)
     if not result:

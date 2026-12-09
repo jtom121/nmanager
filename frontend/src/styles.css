@@ -1623,3 +1623,8 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
 .skip-winners td{ padding-top: 0.35rem; padding-bottom: 0.35rem; }
 .skip-winner-series{ white-space: nowrap; font-size: 0.85rem; }
 @keyframes skip-winner-in{ from{ opacity: 0; transform: translateY(-0.4rem); } to{ opacity: 1; transform: none; } }
+
+/* Heat races (Qualifying Format): the heats side by side where there's room. */
+.heat-grid{ display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 0.75rem 1.25rem; }
+.heat-box table{ width: 100%; }
+.heat-box td, .heat-box th{ padding-top: 0.3rem; padding-bottom: 0.3rem; }

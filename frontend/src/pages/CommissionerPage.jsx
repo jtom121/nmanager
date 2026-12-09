@@ -146,6 +146,18 @@ function OptionGroup({ options, value, onChange, disabled }) {
   );
 }
 
+// Heat race points, edited as "10, 9, 8, ..." and saved when the field loses focus.
+function HeatPointsInput({ value, onCommit }) {
+  const text = (value || []).join(', ');
+  const [draft, setDraft] = useState(text);
+  useEffect(() => { setDraft(text); }, [text]);
+  return (
+    <input type="text" className="setting-input" value={draft} style={{ width: '100%', maxWidth: '22rem' }}
+      aria-label="Heat race points by finish" onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => { if (draft.trim() !== text) onCommit(draft); }} />
+  );
+}
+
 function ToggleSetting({ value, onChange, disabled }) {
   return (
     <button type="button" className={`opt-btn${value ? ' active' : ''}`} disabled={disabled} aria-pressed={!!value}
@@ -471,6 +483,40 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
         <Stepper label="max field size" value={st.max_field_size} min={isCup ? 20 : 4} max={isCup ? 43 : 50}
           onCommit={(v) => set({ max_field_size: v })} />
       </SettingRow>
+      <SettingRow label="Qualifying Format"
+        note={st.qualifying_format === 'heats'
+          ? `The field is split into heats by ${isCup ? 'owner' : 'driver'} points; their results set the lineup${isCup ? ' and any DNQs' : ''}.`
+          : st.qualifying_format === 'none'
+            ? `The lineup is set by ${isCup ? 'owner' : 'driver'} points${isCup ? ' (open cars outside the field don\u2019t qualify)' : ''}.`
+            : `Single-car runs set the lineup.${isCup ? ' The Daytona 500 always qualifies this way (its Duels set the grid).' : ''}`}>
+        <select className="setting-select" value={st.qualifying_format || 'time_trials'}
+          onChange={(e) => set({ qualifying_format: e.target.value })}>
+          <option value="time_trials">Time Trials</option>
+          <option value="heats">Heat Races</option>
+          <option value="none">None</option>
+        </select>
+      </SettingRow>
+      {st.qualifying_format === 'heats' && (
+        <SettingRow label="Heat Races">
+          <Stepper label="heat races" value={st.heat_races || 4} min={2} max={8} onCommit={(v) => set({ heat_races: v })} />
+        </SettingRow>
+      )}
+      {st.qualifying_format === 'heats' && (
+        <SettingRow label="Heat Race Points" note={st.heat_points ? 'Added to drivers\u2019 and owners\u2019 points for the race, like stage points.' : null}>
+          <ToggleSetting value={!!st.heat_points} onChange={(v) => set({ heat_points: v })} />
+        </SettingRow>
+      )}
+      {st.qualifying_format === 'heats' && st.heat_points && (
+        <SettingRow label="Heat Points by Finish" note="1st place first, comma separated. Finishes past the end of the list score 0.">
+          <HeatPointsInput value={st.heat_points_table || []} onCommit={(v) => set({ heat_points_table: v })} />
+        </SettingRow>
+      )}
+      {isCup && (
+        <SettingRow label="Road Course Ringers"
+          note="On road courses, a car whose driver is weak overall and on road courses can put a road-racing specialist in for the weekend.">
+          <ToggleSetting value={!!st.road_course_ringers} onChange={(v) => set({ road_course_ringers: v })} />
+        </SettingRow>
+      )}
     </>
   );
 
@@ -561,6 +607,14 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
       <SettingRow label="Championship Format">
         <OptionGroup options={FORMAT_OPTIONS} value={fmt} disabled={locked} onChange={(v) => set({ format: v })} />
       </SettingRow>
+      {fmt !== 'full_season' && (
+        <SettingRow label="Require Full-Time"
+          note={st.require_full_time
+            ? `Only full-time drivers can make the ${fmt === 'chase' ? 'Chase' : 'Playoffs'}${isCup ? ' (a driver who hands their car to a road course ringer isn\u2019t full-time that season)' : ''}.`
+            : `Anyone who scores points can make the ${fmt === 'chase' ? 'Chase' : 'Playoffs'}.`}>
+          <ToggleSetting value={!!st.require_full_time} disabled={locked} onChange={(v) => set({ require_full_time: v })} />
+        </SettingRow>
+      )}
       {fmt === 'chase' && (
         <>
           <SettingRow label="Chase Qualifiers"><Stepper label="Chase qualifiers" value={st.chase_qualifiers} min={2} max={40} disabled={locked} onCommit={(v) => set({ chase_qualifiers: v })} /></SettingRow>

@@ -203,6 +203,45 @@ export function QualifyingWatch({ title, run, onDone, openDriver, doneLabel = 'S
   );
 }
 
+/**
+ * Heat races (a series' Qualifying Format): each heat's finishing order.
+ * Every heat winner starts ahead of every runner-up, and so on.
+ */
+function HeatRacesView({ heats, openDriver }) {
+  if (!heats || !heats.length) return null;
+  return (
+    <div style={{ marginBottom: '1rem' }}>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {heats.length} heat races set the field: the heat winners start up front (heat 1&rsquo;s first), then the runners-up, and so on.
+      </p>
+      <div className="heat-grid">
+        {heats.map((h) => (
+          <div key={h.heat} className="heat-box">
+            <div className="section-heading">HEAT {h.heat}</div>
+            <table>
+              <thead><tr><th>Fin</th><th>#</th><th>Driver</th><th>St</th></tr></thead>
+              <tbody>
+                {h.results.map((r) => (
+                  <tr key={r.driver}>
+                    <td className="pos-num">{r.finish}</td>
+                    <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
+                    <td>
+                      <DriverNameLink name={r.driver} onOpen={openDriver} />
+                      {r.status !== 'Running' && <span className="muted" style={{ fontSize: '0.85em' }}> &middot; {r.status}</span>}
+                    </td>
+                    <td className="muted">{r.start}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+      <div className="section-heading" style={{ marginTop: '1rem' }}>STARTING LINEUP</div>
+    </div>
+  );
+}
+
 function StartingLineupView({ data, openDriver, openTeam }) {
   return (
     <div className="box">
@@ -210,6 +249,10 @@ function StartingLineupView({ data, openDriver, openTeam }) {
       {data.rained_out && (
         <p style={{ marginBottom: 0 }}>🌧️ Qualifying was rained out -- the field is set by owner points.</p>
       )}
+      {data.qualifying_format === 'none' && (
+        <p style={{ marginBottom: 0 }}>No qualifying -- the field is set by owner points.</p>
+      )}
+      <HeatRacesView heats={data.heats} openDriver={openDriver} />
       <p className="muted">
         {data.starting_lineup.length} starters
         {data.dnq_results.length > 0 ? ` \u00b7 ${data.dnq_results.length} did not qualify` : ''}
@@ -655,6 +698,8 @@ function LowerLineupView({ data, title, openDriver }) {
     <div className="box">
       <div className="box-title">{title} — STARTING LINEUP</div>
       {data.rained_out && <p style={{ marginTop: 0 }}>Qualifying was rained out -- the field lines up by points.</p>}
+      {data.qualifying_format === 'none' && <p style={{ marginTop: 0 }}>No qualifying -- the field lines up by points.</p>}
+      <HeatRacesView heats={data.heats} openDriver={openDriver} />
       <div className="table-scroll">
         <table>
           <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Make</th></tr></thead>
@@ -721,7 +766,8 @@ function SeriesCard({ card, cupTrack, open, setOpen, panel, busy, onAction, open
           <div className="rw-card-actions">
             <button className="cta secondary" disabled={busy} onClick={() => onAction(card, 'entry')}>ENTRY LIST</button>
             <button className={card.qualifying_done ? 'cta' : 'cta secondary'} disabled={busy} onClick={() => onAction(card, 'lineup')}>
-              {card.qualifying_done ? 'LINEUP' : 'QUALIFYING'}
+              {card.qualifying_done || card.qualifying_format === 'none' ? 'LINEUP'
+                : card.qualifying_format === 'heats' ? 'HEAT RACES' : 'QUALIFYING'}
             </button>
             <button className={card.race_done ? 'cta' : `cta secondary${finalCls}`} disabled={busy}
               title={card.season_final ? 'Season finale' : undefined} onClick={() => onAction(card, 'race')}>

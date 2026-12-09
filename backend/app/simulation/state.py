@@ -102,6 +102,7 @@ STATE_VARS = [
     "race_victory_celebrations",
     "track_victory_celebrations",
     "street_course_teams",
+    "road_ringer_replaced",
     "charter_system_enabled",
     "silly_season_enabled",
     "stages_enabled",

@@ -7155,6 +7155,8 @@ def maybe_start_lower_series_chase(series):
         return None
     _, field_size = get_lower_series_chase_settings(series)
     rows = title_eligible_rows(get_lower_series_standings_rows(series))
+    if get_series_setting(series, "require_full_time"):
+        rows = [r for r in rows if r.get("full_time")] or rows
     order = [r["driver"] for r in rows]
     wins = {r["driver"]: r.get("wins", 0) for r in rows}
     standings_dict = lower_series_standings_dict(series)
@@ -7580,6 +7582,10 @@ def start_lower_series_events(series, track, race_laps, scored, dnfs, variance, 
     if conditions.get("rained_out"):
         order = {name: i for i, name in enumerate(conditions.get("points_order") or [])}
         lineup = sorted(rows, key=lambda r: order.get(r["driver"], len(order)))
+    elif conditions.get("qualifying_format") in ("heats", "none") and conditions.get("lineup_order"):
+        # Heat races or no qualifying: the field starts in exactly that order.
+        order = {name: i for i, name in enumerate(conditions["lineup_order"])}
+        lineup = sorted(rows, key=lambda r: order.get(r["driver"], len(order)))
     else:
         lineup = sorted(rows, key=lambda r: r["performance"] + random.uniform(-variance, variance), reverse=True)
         pole = conditions.get("pole")
@@ -7604,6 +7610,8 @@ def start_lower_series_events(series, track, race_laps, scored, dnfs, variance, 
         session.update({
             "lower_series": series, "is_finale": bool(conditions.get("is_finale")),
             "qualifying_rained_out": bool(conditions.get("rained_out")),
+            "qualifying_format": conditions.get("qualifying_format") or "time_trials",
+            "heat_results": conditions.get("heats") or [],
             "history_meta": conditions.get("meta"),
             "display_race_name": (conditions.get("meta") or {}).get("race_name"),
         })
@@ -7897,6 +7905,7 @@ def _run_lower_series_race(series):
         event_session = start_lower_series_events(series, track, race_laps, scored, dnfs, variance, conditions={
             "scheduled_laps": scheduled_laps, "weather": weather, "overtime_laps": overtime_laps,
             "pole": pole_sitter, "rained_out": rained_out, "points_order": points_order,
+            "qualifying_format": lineup.get("format"), "heats": lineup.get("heats"), "lineup_order": lineup.get("order"),
             "is_finale": is_finale, "meta": meta, "stage_end_laps": stage_end_laps,
             "stage_cautions": bool(get_series_setting(series, "stage_cautions")),
         })
@@ -8105,7 +8114,7 @@ def _run_lower_series_race(series):
         if not res.get("scores_points") or res.get("disqualified"):
             continue
         bonus = series_bonus_points(series, {"driver": res["driver"], "laps_led": laps_led.get(res["driver"], 0)},
-                                    pole_sitter, most_laps_name)
+                                    pole_sitter, most_laps_name, lineup.get("heats"))
         if bonus:
             bonus *= 2 if double_points else 1
             res["points"] += bonus
@@ -9425,13 +9434,16 @@ def reset_chase_state():
 
 def get_chase_eligible_driver_names():
     # The real 2026 format takes the top 16 in regular-season points.
-    # In-game, part-time/open cars can score points, so this keeps the Chase
-    # focused on full-time chartered drivers.
-    if 'get_full_time_driver_names' in globals():
+    # In-game, part-time/open cars can score points, so by default this keeps
+    # the Chase to full-time drivers (the Commissioner's Require Full-Time);
+    # a driver who handed his car to a road course ringer this season isn't
+    # full-time then either.
+    if get_series_setting("cup", "require_full_time"):
         names = get_full_time_driver_names()
         if names:
-            return names
-    return get_active_driver_names()
+            replaced = set((road_ringer_replaced or {}).get(str(current_year)) or [])
+            return {n for n in names if n not in replaced} or names
+    return set(standings) | set(get_active_driver_names())
 
 
 def apply_chase_reset():
@@ -16335,6 +16347,7 @@ def maybe_free_agent_veteran_starts_team():
 def run_charter_market():
     sell_charters_over_team_limit()
     initialize_extra_cars()
+    maybe_add_open_cars_for_full_charter_teams()
 
     # Team mergers are part of the charter-market/ownership phase. This call was
     # previously missing, so merger logic existed but almost never ran.
@@ -18864,7 +18877,7 @@ def build_next_gen_prospect_hype_news():
         ]
         return _news_story(headline, article)
     headline = f"{name}, {age}, is viewed as one of the next great Cup Series talents."
-    top10 = sorted([tp for tp in prospects if tp.get("age", 0) >= 17], key=lambda x: x.get("skill", 0), reverse=True)[:10]
+    top10 = top_prospects_list()[:10]
     rank = next((i + 1 for i, tp in enumerate(top10) if tp.get("name") == name), None)
     if rank is not None and random.randint(1, 100) <= 50:
         lines = []
@@ -23064,6 +23077,11 @@ def build_race_entry_list(session):
             parked_entry_ids = {id(entry) for index, entry in enumerate(part_time_open_entries) if index in entries_to_park}
             entries = [entry for entry in entries if id(entry) not in parked_entry_ids]
 
+    if track.get("type") == "road_course" and get_series_setting("cup", "road_course_ringers"):
+        replacement_notes.extend(apply_road_course_ringers(session, entries))
+    if is_daytona_500_track(track):
+        replacement_notes.extend(add_daytona_500_one_off_entries(entries, already_used_drivers))
+
     session["entry_list"] = entries
     session["replacement_notes"] = replacement_notes
     return entries
@@ -24323,6 +24341,31 @@ def run_qualifying(session):
             # The qualifying order is the points order.
             q["qualifying_speed"] = 1000 - rank
         print("\nQualifying was rained out -- the field is set by owner points.")
+
+    # The series' qualifying format (not the Daytona 500: its Duels set the
+    # grid). Heat races or no qualifying at all set the order here; the
+    # qualifying order then goes through the same field selection (charters
+    # in, the slowest -- here, worst-finishing -- open cars out).
+    fmt = series_qualifying_format("cup")
+    session["qualifying_format"] = "time_trials"
+    session["heat_results"] = []
+    if fmt != "time_trials" and not is_daytona_500_track(track) and (fmt == "none" or not session["qualifying_rained_out"]):
+        session["qualifying_format"] = fmt
+        session["qualifying_rained_out"] = False
+        points = owner_points_by_car()
+        ranked = sorted(all_qualifying_results,
+                        key=lambda q: (-points.get(str(q.get("number")), -1), -(q.get("car_rating") or 0), q.get("driver") or ""))
+        if fmt == "heats":
+            heats, order = run_heat_races(
+                [{"driver": q["driver"], "number": q.get("number"), "team": q.get("team"),
+                  "strength": q["qualifying_speed"]} for q in ranked],
+                int(get_series_setting("cup", "heat_races") or 4),
+                random.Random(f"heats:{league_start_year}:{current_year}:{session.get('race_index')}"), track_type)
+            session["heat_results"] = heats
+            by_name = {q["driver"]: q for q in ranked}
+            ranked = [by_name[n] for n in order]
+        for rank, q in enumerate(ranked):
+            q["qualifying_speed"] = 1000 - rank
 
     all_qualifying_results.sort(key=lambda x: x["qualifying_speed"], reverse=True)
     session["all_qualifying_results"] = all_qualifying_results
@@ -27701,6 +27744,16 @@ def build_race_events(session):
     def names(items):
         return _join_list(list(items))
 
+    # How the field was set (a series' Qualifying Format, NMBeta 0.0.9.8).
+    if not session.get("qualifying_rained_out"):
+        if session.get("qualifying_format") == "none":
+            add("pre", 0, 0, "Qualifying", "There's no qualifying -- the field is set by points.")
+        elif session.get("qualifying_format") == "heats" and session.get("heat_results"):
+            heats = session["heat_results"]
+            winners = [h["results"][0]["driver"] for h in heats if h.get("results")]
+            add("pre", 0, 0, "Qualifying", f"{news_plural(len(heats), 'heat race')} set the field. Heat winners: "
+                + ", ".join(f"{w} (heat {i + 1})" for i, w in enumerate(winners)) + ".", winners[0] if winners else None)
+
     story_cache = []
 
     def story_once():
@@ -29151,7 +29204,7 @@ def run_race(session):
         stage_bonus = session["stage_points"].get(result["driver"], 0)
         if result.get("fastest_lap"):
             stage_bonus += int(get_series_setting("cup", "fastest_lap_bonus") or 0)
-        stage_bonus += series_bonus_points("cup", result, pole_name, most_laps_name)
+        stage_bonus += series_bonus_points("cup", result, pole_name, most_laps_name, session.get("heat_results"))
         if double_points:
             finish_points *= 2
             stage_bonus *= 2
@@ -29616,7 +29669,7 @@ def get_owner_race_points(session, result, position):
     pole_name = (get_pole_result(session) or {}).get("driver")
     most_led = max(race_results, key=lambda r: r.get("laps_led", 0) or 0, default=None)
     most_laps_name = most_led["driver"] if most_led and (most_led.get("laps_led") or 0) > 0 else None
-    bonus += series_bonus_points("cup", result, pole_name, most_laps_name)
+    bonus += series_bonus_points("cup", result, pole_name, most_laps_name, session.get("heat_results"))
     if session.get("double_points"):
         points *= 2
         bonus *= 2
@@ -36820,7 +36873,9 @@ _BUILTIN_STANDALONE_SERIES_SPEC = {
                    "Texas Dirt", "Lakeside", "Davenport", "Kokomo", "Grandview", "Port Royal", "Butler", "I-94",
                    "Granite City", "Mansfield", "West Virginia", "Eldora", "Lernerville", "Bridgeport",
                    "Thunderbowl", "Calistoga", "Douglas County", "Skagit"],
-        "settings": {"max_field_size": 22, "nationality_mix": {"USA": 100}},
+        # Dirt racing sets its fields with heat races.
+        "settings": {"max_field_size": 22, "nationality_mix": {"USA": 100},
+                     "qualifying_format": "heats", "heat_races": 4},
     },
 }
 # Their Commissioner settings until the player changes them.
@@ -38743,6 +38798,20 @@ def series_setting_defaults(key):
         "follow_types": None,
         # U.S. states its American drivers come from (None: anywhere).
         "home_states": None,
+        # How the starting lineup is set (NMBeta 0.0.9.8): "time_trials",
+        # "heats" (heat_races of them) or "none" (points order).
+        "qualifying_format": "time_trials",
+        "heat_races": 4,
+        # Points for the heat finishes (heat_points_table; None: 10 to 1).
+        "heat_points": False,
+        "heat_points_table": None,
+        # Chase/Playoffs: only full-time drivers can make the field (the
+        # Cup Series' long-standing rule; the other series since 0.0.9.4
+        # let anyone who scores points in).
+        "require_full_time": key == "cup",
+        # Cup Series: a weak car's driver can hand the car to a road-course
+        # specialist on road courses (NMBeta 0.0.9.8).
+        "road_course_ringers": False,
         **BUILTIN_SERIES_SETTING_DEFAULTS.get(key, {}),
     }
 
@@ -38977,10 +39046,11 @@ def series_foreign_country(key, rng, default_percent, default_weights):
     return pick_weighted(rng, default_weights)
 
 
-def series_bonus_points(key, row, pole_name, most_laps_name):
+def series_bonus_points(key, row, pole_name, most_laps_name, heats=None):
     """Bonus points beyond finish/stage/fastest lap: leading a lap, leading
-    the most laps, winning the pole."""
-    bonus = 0
+    the most laps, winning the pole -- and, with heat races and heat points
+    on, the driver's heat finish."""
+    bonus = heat_race_points(key, heats, row.get("driver"))
     if (row.get("laps_led") or 0) > 0:
         bonus += int(get_series_setting(key, "lap_leader_bonus") or 0)
     if most_laps_name and row.get("driver") == most_laps_name:
@@ -44441,10 +44511,18 @@ def lower_series_lineup(series, create=True):
     points_order = [e["driver"] for e in sorted(
         field, key=lambda e: (-((year_points.get(e["driver"]) or {}).get("points", -1)), -e["skill"], e["driver"]))]
     rng = random.Random(f"lower-qual:{league_start_year}:{current_year}:{series}:{slot}")
-    rained_out = track_type != "road_course" and random.Random(
+    fmt = series_qualifying_format(series)
+    rained_out = fmt != "none" and track_type != "road_course" and random.Random(
         f"lower-qual-rain:{league_start_year}:{current_year}:{series}:{slot}").randint(1, 100) <= QUALIFYING_RAINOUT_CHANCE
-    if rained_out:
+    heats = []
+    if rained_out or fmt == "none":
         order = points_order
+    elif fmt == "heats":
+        by_name = {e["driver"]: e for e in field}
+        heats, order = run_heat_races(
+            [{"driver": n, "number": by_name[n].get("number"), "strength": _lower_qualifying_score(series, by_name[n], 0, rng)}
+             for n in points_order],
+            int(get_series_setting(series, "heat_races") or 4), rng, track_type)
     else:
         qual_variance = 30 if track_type == "superspeedway" else 14
         scored = []
@@ -44459,8 +44537,82 @@ def lower_series_lineup(series, create=True):
     if len(lower_series_qualifying_runs) > 400:
         for old in [k for k in lower_series_qualifying_runs if f"|{current_year}|" not in k]:
             lower_series_qualifying_runs.pop(old, None)
-    lower_series_qualifying_runs[key] = {"order": order, "rained_out": rained_out}
+    lower_series_qualifying_runs[key] = {"order": order, "rained_out": rained_out,
+                                         "format": "time_trials" if rained_out else fmt, "heats": heats}
     return lower_series_qualifying_runs[key]
+
+
+def _lower_qualifying_score(series, entry, variance, rng):
+    """A car's speed in a non-Cup series' qualifying (or a heat race's
+    starting strength): driver, track rating, equipment, plus luck."""
+    return (entry["skill"] * 0.75 + entry["track_skill"] * 0.75
+            + ((entry["team_rating"] - 80) * 0.35 if entry.get("team_rating") is not None else 0)
+            - (TRUCK_SERIES_PART_TIME_PENALTY if series == "truck" and not entry["full_time"]
+               and not entry.get("scores_points") else 0)
+            + (rng.uniform(-variance, variance) if variance else 0))
+
+
+QUALIFYING_FORMATS = ("time_trials", "heats", "none")
+# Heat race points (when on): 10 for a heat win down to 1 for 10th.
+DEFAULT_HEAT_POINTS = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+
+
+def heat_race_points_table(key):
+    table = get_series_setting(key, "heat_points_table")
+    return [int(v) for v in table] if isinstance(table, list) and table else list(DEFAULT_HEAT_POINTS)
+
+
+def heat_race_points(key, heats, driver):
+    """A driver's points for his heat finish (none unless the series runs
+    heat races with heat points on)."""
+    if not heats or not driver or not get_series_setting(key, "heat_points"):
+        return 0
+    table = heat_race_points_table(key)
+    for heat in heats:
+        for row in heat.get("results") or []:
+            if row.get("driver") == driver:
+                pos = int(row.get("finish") or 0)
+                return table[pos - 1] if 1 <= pos <= len(table) else 0
+    return 0
+QUALIFYING_FORMAT_LABELS = {"time_trials": "Time Trials", "heats": "Heat Races", "none": "None"}
+
+
+def series_qualifying_format(key):
+    fmt = get_series_setting(key, "qualifying_format")
+    return fmt if fmt in QUALIFYING_FORMATS else "time_trials"
+
+
+def run_heat_races(ranked, count, rng, track_type="intermediate"):
+    """Heat races: the field, best in points first, is dealt into `count`
+    heats (1st to heat 1, 2nd to heat 2, ...), starting each in that order.
+    Each heat is a short race -- the faster car usually wins, starting up
+    front helps, and now and then a car drops out. The starting lineup is
+    every heat's winner (heat 1's first), then every runner-up, and so on.
+    ranked: [{driver, number, team, strength}]. Returns (heats, order):
+    heats = [{"heat": n, "results": [{driver, number, team, start, finish,
+    status}]}] and order = drivers, the lineup."""
+    count = max(1, min(int(count or 1), len(ranked)))
+    variance = 34 if track_type == "superspeedway" else 22
+    heats, finishes = [], []
+    for h in range(count):
+        group = ranked[h::count]
+        scored = []
+        for start, car in enumerate(group, start=1):
+            out = rng.random() < 0.03
+            score = car["strength"] + rng.uniform(-variance, variance) - start * 1.5
+            scored.append((out, -score, start, car))
+        scored.sort(key=lambda t: (t[0], t[1]))
+        rows = [{"driver": car["driver"], "number": car.get("number"), "team": car.get("team"), "start": start,
+                 "finish": pos, "status": "DNF" if out else "Running"}
+                for pos, (out, _s, start, car) in enumerate(scored, start=1)]
+        heats.append({"heat": h + 1, "results": rows})
+        finishes.append([r["driver"] for r in rows])
+    order = []
+    for pos in range(max(len(f) for f in finishes)):
+        for f in finishes:
+            if pos < len(f):
+                order.append(f[pos])
+    return heats, order
 
 
 # =============================================================================
@@ -44836,3 +44988,217 @@ def rename_victory_celebration_keys(kind, old_name, new_name):
     for store in stores:
         if old_name in store and new_name not in store:
             store[new_name] = store.pop(old_name)
+
+
+# =============================================================================
+# ROAD COURSE RINGERS (NMBeta 0.0.9.8; Commissioner -> Cup Series, off by default)
+# =============================================================================
+# On a road course, a car whose driver is weak both overall and on road
+# courses can hand the car to a road-racing specialist for the weekend -- as
+# teams really do with sports-car and Supercars aces. While the setting is
+# on, a handful of specialists wait in free agency (generated as needed).
+# The driver who stepped aside isn't full-time that season, so with Require
+# Full-Time on he can't make the Chase or Playoffs (road_ringer_replaced).
+ROAD_RINGER_POOL_SIZE = 6
+ROAD_RINGER_MAX_PER_RACE = 3
+ROAD_RINGER_WEAK_SKILL = 80        # "low overall": below this...
+ROAD_RINGER_WEAK_ROAD = 80         # ...and below this on road courses
+ROAD_RINGER_ELITE_ROAD = 88        # a ringer rates at least this on road courses
+ROAD_RINGER_COUNTRIES = {"USA": 38, "Australia": 15, "New Zealand": 6, "England": 10, "Germany": 6,
+                         "France": 5, "Italy": 5, "Brazil": 6, "Mexico": 5, "Japan": 4}
+
+# {"year": [drivers who handed their car to a ringer that season]}
+road_ringer_replaced = {}
+
+
+def road_ringer_pool():
+    """The specialists free to drive this weekend (not in a Cup seat)."""
+    seated = {s.get("driver") for t in teams for s in t.get("seats", []) if s.get("driver")}
+    return [d for d in drivers if d.get("road_ringer") and d["name"] not in seated
+            and not is_driver_injured(d["name"]) and not is_driver_suspended(d["name"])]
+
+
+def ensure_road_ringer_pool(rng=None):
+    rng = rng or random.Random(f"ringers:{league_start_year}:{current_year}:{current_race}")
+    pool = road_ringer_pool()
+    known = get_all_known_driver_names()
+    while len(pool) < ROAD_RINGER_POOL_SIZE:
+        road = rng.randint(ROAD_RINGER_ELITE_ROAD, 96)
+        skill = rng.randint(70, 78)
+        driver = {
+            "name": "", "age": rng.randint(27, 44), "skill": skill,
+            "consistency": rng.randint(65, 90), "aggression": rng.randint(55, 85),
+            "intermediate": skill - rng.randint(4, 12), "short_track": skill - rng.randint(4, 12),
+            "superspeedway": skill - rng.randint(2, 10), "road_course": road,
+            "track_mix_fit": 1, "manufacturer": rng.choice(get_active_manufacturers() or ["Chevrolet", "Ford", "Toyota"]),
+            "team": "None", "contract_years": 0, "gender": "female" if rng.random() < 0.08 else "male",
+            "road_ringer": True,
+        }
+        country = pick_weighted(rng, ROAD_RINGER_COUNTRIES)
+        if country == "USA":
+            firsts = FEMALE_PROSPECT_FIRST_NAMES if driver["gender"] == "female" else PROSPECT_FIRST_NAMES
+            driver["name"] = make_unique_driver_name(f"{rng.choice(firsts)} {rng.choice(PROSPECT_LAST_NAMES)}", known)
+            driver["home"] = pick_generated_home(rng)
+        else:
+            apply_nationality(driver, country, rng, known=known)
+        if isinstance(known, set):
+            known.add(driver["name"])
+        drivers.append(driver)
+        ensure_driver_records(driver["name"])
+        pool.append(driver)
+    return pool
+
+
+def apply_road_course_ringers(session, entries):
+    """Swap ringers into this road course race's entry list (in place).
+    Returns the notes for the race's pre-race events."""
+    rng = random.Random(f"ringer-pick:{league_start_year}:{current_year}:{session.get('race_index')}")
+    candidates = []
+    for entry in entries:
+        if entry.get("replacement_for") or is_user_team_data(entry.get("team_data")):
+            continue
+        data = get_driver_data(entry["driver"]) or {}
+        if data.get("road_ringer"):
+            continue
+        if data.get("skill", 80) < ROAD_RINGER_WEAK_SKILL and get_driver_track_rating(data, "road_course") < ROAD_RINGER_WEAK_ROAD:
+            # Open cars do it most; a chartered team now and then.
+            chance = 0.55 if entry.get("entry_status") != "chartered" else 0.3
+            if rng.random() < chance:
+                candidates.append(entry)
+    if not candidates:
+        return []
+    pool = sorted(ensure_road_ringer_pool(rng), key=lambda d: (-get_driver_track_rating(d, "road_course"), d["name"]))
+    used = {e["driver"] for e in entries}
+    notes = []
+    rng.shuffle(candidates)
+    for entry in candidates[:ROAD_RINGER_MAX_PER_RACE]:
+        ringer = next((d for d in pool if d["name"] not in used), None)
+        if not ringer:
+            break
+        original = entry["driver"]
+        used.add(ringer["name"])
+        entry.update({"driver": ringer["name"], "replacement_for": original, "road_ringer_for": original})
+        road_ringer_replaced.setdefault(str(current_year), [])
+        if original not in road_ringer_replaced[str(current_year)]:
+            road_ringer_replaced[str(current_year)].append(original)
+        notes.append(f"Road course ringer {ringer['name']} drives the #{entry.get('number')} in place of {original}.")
+    return notes
+
+
+# =============================================================================
+# EXTRA OPEN CARS (NMBeta 0.0.10.0)
+# =============================================================================
+# A team already holding as many charters as it may have can only grow with
+# an open car: now and then one adds a full-time or part-time open entry
+# (or brings back its parked one).
+FULL_CHARTER_OPEN_CAR_CHANCE = 15      # % per eligible team, each offseason
+FULL_CHARTER_OPEN_CARS_PER_OFFSEASON = 2
+FULL_CHARTER_OPEN_CAR_FULL_TIME = 35   # % of those that run every race
+
+
+def maybe_add_open_cars_for_full_charter_teams():
+    rng = random.Random(f"open-car-add:{league_start_year}:{current_year}")
+    pool = [t for t in teams if not is_user_team_data(t) and not t.get("dormant")]
+    rng.shuffle(pool)
+    added = 0
+    for team_data in pool:
+        if added >= FULL_CHARTER_OPEN_CARS_PER_OFFSEASON:
+            break
+        seats = team_data.get("seats", [])
+        if get_charter_count(team_data) < get_team_charter_limit(team_data) or get_charter_count(team_data) == 0:
+            continue
+        if any(is_open_seat(seat) for seat in seats):
+            continue  # already runs an open car
+        parked = next((seat for seat in seats if is_inactive_seat(seat)), None)
+        if not parked and len(seats) >= MAX_TEAM_CARS:
+            continue
+        if rng.randint(1, 100) > FULL_CHARTER_OPEN_CAR_CHANCE:
+            continue
+        full_time = rng.randint(1, 100) <= FULL_CHARTER_OPEN_CAR_FULL_TIME
+        seat = parked
+        if not seat:
+            seat = {"number": get_available_extra_number(team_data), "driver": "",
+                    "prestige": max(45, team_data.get("car_rating", 75) - 8), "charter": False, "chartered": False}
+            seats.append(seat)
+        set_seat_status(seat, "open")
+        seat["open_full_time"] = full_time
+        seat["planned_part_time_open"] = not full_time
+        seat["charter_market_open"] = True
+        added += 1
+        record_offseason_event("charter", (
+            f"{team_data['name']} adds a {'full-time' if full_time else 'part-time'} open car, the #{seat.get('number')} entry, "
+            f"to go with its {news_plural(get_charter_count(team_data), 'charter')}."))
+    return added
+
+
+# =============================================================================
+# DAYTONA 500 ONE-OFFS (NMBeta 0.0.10.0)
+# =============================================================================
+# Most years a team or two runs an extra car just for the Daytona 500 with
+# an accomplished driver who has no Cup ride -- a past champion or race
+# winner chasing one more 500. They race in as open cars (no points).
+DAYTONA_ONE_OFF_CHANCES = (60, 25)    # % for a first, then a second, one-off car
+
+
+def daytona_one_off_candidates(used):
+    seated = {s.get("driver") for t in teams for s in t.get("seats", []) if s.get("driver")}
+    out = []
+    for d in drivers:
+        name = d.get("name")
+        if not name or name in seated or name in used or d.get("road_ringer"):
+            continue
+        if is_driver_injured(name) or is_driver_suspended(name) or (d.get("age") or 30) > 55:
+            continue
+        c = career_stats.get(name) or {}
+        # Accomplished: a Cup winner or champion, or a long-time Cup veteran.
+        if (c.get("wins") or 0) >= 1 or (c.get("championships") or 0) >= 1 or (c.get("starts") or 0) >= 150:
+            out.append((-(c.get("championships") or 0) * 10 - (c.get("wins") or 0), -(c.get("starts") or 0), name))
+    return [n for *_k, n in sorted(out)]
+
+
+def add_daytona_500_one_off_entries(entries, used):
+    """Extra Daytona 500 entries (in place); returns their notes."""
+    rng = random.Random(f"d500-one-off:{league_start_year}:{current_year}")
+    notes = []
+    candidates = daytona_one_off_candidates(used | {e["driver"] for e in entries})
+    for chance in DAYTONA_ONE_OFF_CHANCES:
+        if not candidates or rng.randint(1, 100) > chance:
+            break
+        name = candidates.pop(rng.randrange(min(3, len(candidates))))
+        data = get_driver_data(name) or {}
+        # His old team if it has room, else a team running his make, else any with room.
+        rooms = [t for t in teams if not is_user_team_data(t) and len(t.get("seats", [])) < MAX_TEAM_CARS + 1
+                 and not t.get("dormant")]
+        if not rooms:
+            break
+        last_team = (career_stats.get(name) or {}).get("last_team") or data.get("last_team")
+        team_data = (next((t for t in rooms if t.get("name") == last_team), None)
+                     or next((t for t in rooms if t.get("manufacturer") == data.get("manufacturer")), None)
+                     or rng.choice(rooms))
+        number = get_available_extra_number(team_data)
+        # A car for this race only: never added to the team's roster.
+        seat = {"number": number, "driver": name, "prestige": max(50, team_data.get("car_rating", 75)),
+                "charter": False, "chartered": False, "entry_status": "open", "open_full_time": False,
+                "daytona_one_off": True}
+        ensure_driver_records(name)
+        used.add(name)
+        entries.append({
+            "number": number, "driver": name, "team": team_data.get("name", "Unknown"), "seat": seat,
+            "team_data": team_data, "entry_status": "open", "open_full_time": False,
+            "replacement_for": "", "injury_substitute": False, "daytona_one_off": True,
+        })
+        c = career_stats.get(name) or {}
+        notes.append(f"{name} ({news_plural(c.get('wins', 0), 'career win')}) runs a one-off #{number} for "
+                     f"{team_data.get('name')} in the Daytona 500.")
+    return notes
+
+
+def top_prospects_list():
+    """The NASCAR top prospects list (as NASCAR News runs it): prospects 17
+    and older, best first."""
+    return sorted([tp for tp in prospects if tp.get("age", 0) >= 17], key=lambda x: x.get("skill", 0), reverse=True)
+
+
+def top_prospect_rank(name):
+    """Where a prospect sits on that list (1 = the top), or None."""
+    return next((i + 1 for i, tp in enumerate(top_prospects_list()) if tp.get("name") == name), None)
