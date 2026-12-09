@@ -7154,7 +7154,7 @@ def maybe_start_lower_series_chase(series):
     if start is None or not is_lower_series_regular_season_complete(series):
         return None
     _, field_size = get_lower_series_chase_settings(series)
-    rows = [r for r in get_lower_series_standings_rows(series) if r["full_time"]]
+    rows = title_eligible_rows(get_lower_series_standings_rows(series))
     order = [r["driver"] for r in rows]
     wins = {r["driver"]: r.get("wins", 0) for r in rows}
     standings_dict = lower_series_standings_dict(series)
@@ -7365,17 +7365,62 @@ def pack_archived_race_events(result):
 
 
 def unpack_race_events(result):
-    """A race result with its race_events unpacked (a copy) when they were
-    archived compressed; the result itself otherwise."""
-    if not result or result.get("race_events") or not result.get("race_events_z"):
+    """A race result with everything archived compressed unpacked again (a
+    copy): its race_events, and its finishing-order tables (rows_z); the
+    result itself when nothing is packed."""
+    if not result or not (result.get("race_events_z") or result.get("rows_z")):
         return result
-    try:
-        events = json.loads(zlib.decompress(base64.b64decode(result["race_events_z"])).decode("utf-8"))
-    except Exception:
-        events = []
-    out = {k: v for k, v in result.items() if k != "race_events_z"}
-    out["race_events"] = events if isinstance(events, list) else []
+    out = {k: v for k, v in result.items() if k not in ("race_events_z", "rows_z")}
+    if result.get("race_events_z") and not result.get("race_events"):
+        try:
+            events = json.loads(zlib.decompress(base64.b64decode(result["race_events_z"])).decode("utf-8"))
+        except Exception:
+            events = []
+        out["race_events"] = events if isinstance(events, list) else []
+    if result.get("rows_z"):
+        try:
+            out.update(json.loads(zlib.decompress(base64.b64decode(result["rows_z"])).decode("utf-8")))
+        except Exception:
+            pass
     return out
+
+
+# A finished season's races keep these compressed (rows_z) -- the full
+# finishing order, the standings after the race, the stage results: thousands
+# of small records a season, most of a long league's memory, read in full
+# only when that one race is opened. The other series keep their top 3 out
+# for NASCAR Classics and lists; the Cup Series keeps its results and stages
+# out (stats, popups and owner points read them all the time) and packs only
+# the recap article, incidents and post-race standings.
+LOWER_PACKED_ROW_KEYS = ("results", "full_results", "standings_after", "stage_1_results", "stage_2_results", "stage_3_results")
+CUP_PACKED_ROW_KEYS = ("article", "incidents", "standings_after")
+
+
+def pack_archived_race_rows(result, keys, keep_top=0):
+    if not result or result.get("rows_z"):
+        return result
+    packed = {k: result[k] for k in keys if result.get(k)}
+    if not packed:
+        return result
+    out = {k: v for k, v in result.items() if k not in packed}
+    out["rows_z"] = base64.b64encode(
+        zlib.compress(json.dumps(packed, separators=(",", ":"), default=str).encode("utf-8"), 6)).decode("ascii")
+    if keep_top and packed.get("results"):
+        out["results"] = packed["results"][:keep_top]
+    return out
+
+
+def pack_finished_race(race, cup=False, rows=True):
+    """A finished season's race as kept: Race Events and (rows) its tables
+    packed. Idempotent."""
+    if not race:
+        return race
+    if race.get("race_events"):
+        race = pack_archived_race_events(race)
+    if rows and not race.get("rows_z"):
+        race = (pack_archived_race_rows(race, CUP_PACKED_ROW_KEYS) if cup
+                else pack_archived_race_rows(race, LOWER_PACKED_ROW_KEYS, keep_top=3))
+    return race
 
 
 def lower_series_is_finale(series, slot):
@@ -8309,12 +8354,19 @@ def get_lower_series_champion(series, year=None):
     Series History page and the season recap. "N/A" if that series never
     raced (or nobody earned points) that year, e.g. an old save from
     before this system existed."""
-    rows = get_lower_series_standings_rows(series, year=year)
-    if series != "arca":
-        # National/Truck titles go to full-time drivers only (part-timers
-        # rank in the same table but can't win the championship).
-        rows = [r for r in rows if r["full_time"]]
+    rows = title_eligible_rows(get_lower_series_standings_rows(series, year=year))
     return rows[0]["driver"] if rows else "N/A"
+
+
+def title_eligible_rows(rows):
+    """The standings rows that can win the title (and make a Chase or
+    Playoffs): everyone who scores points in the series, in standings
+    order -- the same drivers the standings rank at the top. (Until
+    NMBeta 0.0.9.4 only full-time drivers could, so a part-timer leading
+    the standings -- common in the Senior and other special series --
+    watched the title go to the top full-time driver.)"""
+    eligible = [r for r in rows if r.get("scores_points") or r.get("full_time")]
+    return eligible
 
 
 # How much a strong National/Truck Series season counts toward a driver's
@@ -19828,7 +19880,7 @@ def build_lower_series_spotlight_news():
     options = []
     for series in [k for k in ALL_LOWER_SERIES_KEYS if is_series_enabled(k) and k not in INTL_SERIES_KEYS]:
         series_name = get_series_name(series)
-        rows = [r for r in get_lower_series_standings_rows(series) if r.get("full_time") and r.get("starts", 0) > 0]
+        rows = [r for r in get_lower_series_standings_rows(series) if (r.get("scores_points") or r.get("full_time")) and r.get("starts", 0) > 0]
         if len(rows) >= 2 and rows[0].get("points", 0) > 0:
             options.append((series, series_name, rows))
     if not options:
@@ -27285,7 +27337,7 @@ def wreck_story(session, events):
                 story["contender_label"] = "Chase driver"
         elif series in ALL_LOWER_SERIES_KEYS:
             last = get_lower_series_standings_rows(series, year=current_year - 1)
-            story["champion"] = next((r.get("driver") for r in last if r.get("full_time", True)), None)
+            story["champion"] = next((r.get("driver") for r in title_eligible_rows(last)), None)
     except Exception:
         pass
     return story
@@ -39104,7 +39156,7 @@ def build_international_series_news():
     for key in INTL_SERIES_KEYS:
         if not is_series_enabled(key):
             continue
-        rows = [r for r in get_lower_series_standings_rows(key) if r.get("full_time") and r.get("starts", 0) > 0]
+        rows = [r for r in get_lower_series_standings_rows(key) if (r.get("scores_points") or r.get("full_time")) and r.get("starts", 0) > 0]
         if len(rows) < 2 or rows[0].get("points", 0) <= 0:
             continue
         label = _news_series_label(key)
@@ -44286,13 +44338,21 @@ def track_location(track):
 
 
 def race_week_date(week=None, year=None):
-    """The (approximate) date of schedule week `week`'s race: weekly from
-    mid-February."""
+    """The (approximate) date of schedule week `week`'s race. Like the real
+    calendar, the season runs from mid-February to the first Sunday of
+    November, with its off weekends spread through it -- so the later
+    weeks land when they really do (New Hampshire's fall race, week 32,
+    in early October), not two weeks early as straight weekly dates had
+    them. A short custom schedule stays weekly-ish (at most 10 days apart)."""
     week = current_race if week is None else week
     year = current_year if year is None else year
     start = datetime.date(int(year), *SEASON_OPENER_MONTH_DAY)
     start += datetime.timedelta(days=(6 - start.weekday()) % 7)  # that Sunday
-    return start + datetime.timedelta(days=7 * int(week))
+    end = datetime.date(int(year), 11, 1)
+    end += datetime.timedelta(days=(6 - end.weekday()) % 7)  # first Sunday of November
+    races = len(schedule) if schedule else 36
+    gap = min(10.0, max(7.0, (end - start).days / max(1, races - 1)))
+    return start + datetime.timedelta(days=int(round(gap * int(week))))
 
 
 def _normal_high(climate, date):
@@ -44332,7 +44392,9 @@ def track_forecast(race, date, seed):
     else:
         rain = rng.choice([0, 0, 0, 0, 5, 5, 5, 10, 10, 15, 20, 40])
     _place, climate = track_location(race)
-    temp = _normal_high(climate, date) + rng.uniform(-7, 7) - (4 if rain >= 30 else 0)
+    # Usually close to the normal high for the date; now and then a warm
+    # or cool spell (most days within about 3 degrees, never past 7).
+    temp = _normal_high(climate, date) + rng.triangular(-7, 7, 0) - (4 if rain >= 30 else 0)
     key, label = next((k, lbl) for low, k, lbl in WEATHER_CONDITIONS if rain >= low)
     if key == "sunny" and rng.random() < 0.4:
         key, label = "partly", "Partly sunny"
@@ -44550,34 +44612,37 @@ def pack_season_archives():
 
 
 def pack_past_race_events(before_year):
-    def pack_list(races):
+    """Pack every finished season's races (pack_finished_race). A Cup season
+    keeps its tables out one more year: owner points before a season's
+    first race read last season's."""
+    def pack_list(races, cup, rows):
         for i, race in enumerate(races or []):
-            if race and race.get("race_events"):
-                races[i] = pack_archived_race_events(race)
+            if race and (race.get("race_events") or (rows and not race.get("rows_z"))):
+                races[i] = pack_finished_race(race, cup=cup, rows=rows)
     for year, races in (race_winner_history or {}).items():
         if isinstance(year, int) and year < before_year:
-            pack_list(races)
+            pack_list(races, True, year < before_year - 1)
     for year, by_series in (lower_series_race_archive or {}).items():
         if isinstance(year, int) and year < before_year:
             for races in (by_series or {}).values():
-                pack_list(races)
+                pack_list(races, False, True)
 
 
 def _rename_in_packed_events(old_name, new_name):
     """A rename reaches the compressed Race Events of past races too."""
-    def walk(races):
+    def walk(races, cup):
         for i, race in enumerate(races or []):
-            if race and race.get("race_events_z"):
+            if race and (race.get("race_events_z") or race.get("rows_z")):
                 full = unpack_race_events(race)
-                text = json.dumps(full.get("race_events") or [])
+                text = json.dumps(full, default=str)
                 if old_name in text:
-                    full["race_events"] = json.loads(text.replace(old_name, new_name))
-                    races[i] = pack_archived_race_events(full)
+                    full = json.loads(text.replace(old_name, new_name))
+                    races[i] = pack_finished_race(full, cup=cup, rows=bool(race.get("rows_z")))
     for races in (race_winner_history or {}).values():
-        walk(races)
+        walk(races, True)
     for by_series in (lower_series_race_archive or {}).values():
         for races in (by_series or {}).values():
-            walk(races)
+            walk(races, False)
 
 
 def pack_season_archives_before(year):

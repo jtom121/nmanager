@@ -205,20 +205,20 @@ _PACKED_ON_READ = ("race_winner_history", "lower_series_race_archive")
 
 
 def _pack_season_events(archive, newest):
-    from app.simulation.engine import pack_archived_race_events
+    from app.simulation.engine import pack_finished_race
 
-    def pack_list(races):
+    def pack_list(races, cup, rows):
         for i, race in enumerate(races or []):
-            if isinstance(race, dict) and race.get("race_events"):
-                races[i] = pack_archived_race_events(race)
+            if isinstance(race, dict) and (race.get("race_events") or (rows and not race.get("rows_z"))):
+                races[i] = pack_finished_race(race, cup=cup, rows=rows)
     for year in list(archive):
         if isinstance(year, int) and year < newest:
             season = archive[year]
-            if isinstance(season, list):
-                pack_list(season)
+            if isinstance(season, list):   # the Cup Series (race_winner_history)
+                pack_list(season, True, year < newest - 1)
             elif isinstance(season, dict):
                 for races in season.values():
-                    pack_list(races)
+                    pack_list(races, False, True)
 
 
 def read_state_file(path) -> dict:

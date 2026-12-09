@@ -6720,6 +6720,9 @@ def api_misc_disqualifications(all_series=False):
             })
     if all_series:
         for year, key, idx, race in _lower_series_saved_races():
+            if not race.get("disqualifications"):
+                continue
+            race = engine.unpack_race_events(race)
             by_driver = {r.get("driver"): r for r in race.get("full_results") or race.get("results") or []}
             for dq in race.get("disqualifications") or []:
                 result_row = by_driver.get(dq.get("driver")) or {}
@@ -6767,6 +6770,9 @@ def api_misc_post_race_fights(all_series=False):
             })
     if all_series:
         for year, key, idx, race in _lower_series_saved_races():
+            if not race.get("fights"):
+                continue
+            race = engine.unpack_race_events(race)
             by_driver = {r.get("driver"): r for r in race.get("full_results") or race.get("results") or []}
             for fight in race.get("fights") or []:
                 cars = [{"driver": name, "number": (by_driver.get(name) or {}).get("number"),
@@ -11980,9 +11986,8 @@ def _classic_championships(lower_races):
         if any(season[idx + 1:]):
             continue
         rows = engine.get_lower_series_standings_rows(series, year=year)
-        if series != "arca":
-            full_time = [r for r in rows if r.get("full_time")]
-            rows = full_time if len(full_time) >= 2 else rows
+        eligible = engine.title_eligible_rows(rows)
+        rows = eligible if len(eligible) >= 2 else rows
         if len(rows) >= 2:
             margin = (rows[0].get("points") or 0) - (rows[1].get("points") or 0)
             out.append((margin, _lower_item(series, year, idx, result,
@@ -12394,9 +12399,7 @@ def _series_champion_badge(key):
             return _winner_badge(name, number, colors)
         if engine.is_tournament(key):
             return None
-        rows = engine.get_lower_series_standings_rows(key)
-        if key != "arca":
-            rows = [r for r in rows if r["full_time"]]
+        rows = engine.title_eligible_rows(engine.get_lower_series_standings_rows(key))
         if not rows:
             return None
         return _winner_badge(rows[0]["driver"], rows[0].get("number"), rows[0].get("number_colors"))
