@@ -224,6 +224,7 @@ export const api = {
   editorDrivers: () => get('/api/editor/drivers'),
   editorNameLists: () => get('/api/editor/name-lists'),
   editorTeams: () => get('/api/editor/teams'),
+  editorDaytonaOneOffDrivers: () => get('/api/editor/daytona-one-off-drivers'),
   editorTracks: () => get('/api/editor/tracks'),
   editorUpdateTrack: (pool, index, updates) => post('/api/editor/tracks/update', { pool, index, updates }),
   editorAddTrack: (pool, track) => post('/api/editor/tracks/add', { pool, track }),

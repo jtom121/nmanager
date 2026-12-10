@@ -1628,3 +1628,25 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
 .heat-grid{ display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 0.75rem 1.25rem; }
 .heat-box table{ width: 100%; }
 .heat-box td, .heat-box th{ padding-top: 0.3rem; padding-bottom: 0.3rem; }
+
+/* Race Events on wide screens (iPad, PC): the board -- running order,
+   championship, your team -- on the left, the filters and events on the
+   right, instead of the events squeezed in under the board. The lap line
+   runs across the top. (.race-events-top's children become grid items.) */
+@media (min-width: 1000px) and (min-height: 561px){
+  .modal-card.race-events-card{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-areas: "head head" "lap lap" "board filters" "board events";
+    column-gap: 2rem;
+    width: 96vw; max-width: 1500px;
+    height: calc(100vh - 6.25rem); height: calc(100dvh - 6.25rem);
+  }
+  .race-events-top{ display: contents; }
+  .race-events-title-row{ grid-area: head; }
+  .race-events-lapline{ grid-area: lap; }
+  .race-events-card .race-board{ grid-area: board; min-height: 0; overflow-y: auto; align-self: stretch; padding-top: 0.75rem; }
+  .race-events-top .event-filters{ grid-area: filters; margin: 0.75rem 0 0.35rem; }
+  .race-events-scroll{ grid-area: events; padding-top: 0.25rem; border-top: 1px solid var(--panel-light); }
+}

@@ -807,7 +807,7 @@ def race_weekend_info():
         # A pending session only counts if it's for the race we're actually
         # on -- if Skip Ahead or anything else moved current_race past it,
         # it's stale and the page should show "not started yet" instead.
-        if pending and pending.get("race_index") == engine.current_race:
+        if api.is_current_race_session(pending):
             result["entry_list_viewed"] = bool(pending.get("entry_list"))
             result["qualifying_done"] = bool(pending.get("qualifying_done"))
         else:
@@ -2293,6 +2293,14 @@ def editor_get_teams():
         return api.api_editor_get_teams()
 
 
+@app.get("/api/editor/daytona-one-off-drivers")
+def editor_daytona_one_off_drivers():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_daytona_one_off_drivers()
+
+
 @app.get("/api/editor/tracks")
 def editor_get_tracks():
     require_active_game()
@@ -2492,6 +2500,11 @@ def editor_update_team(team_name: str, req: TeamUpdateRequest):
         if error:
             raise HTTPException(status_code=400, detail=error)
         CURRENT_STATE = dump_state_keeping_race_weekend()
+        pending = CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY)
+        if (req.updates or {}).get("daytona_one_offs") is not None and api.is_current_race_session(pending) \
+                and not pending.get("qualifying_done"):
+            # Daytona 500 entry list not locked in yet: rebuild it with the change.
+            pending.pop("entry_list", None)
     return result
 
 
@@ -2783,12 +2796,20 @@ def import_series(req: ExtraSeriesRequest):
     return result
 
 
+def _with_qualifying_done(view):
+    """The weekend challenge, saying whether this week's Cup qualifying has
+    already run (so a qualifying boost no longer counts)."""
+    if view:
+        view["qualifying_done"] = api.cup_qualifying_done(CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY))
+    return view
+
+
 @app.get("/api/team/minigame")
 def team_minigame():
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return {"minigame": engine.minigame_view()}
+        return {"minigame": _with_qualifying_done(engine.minigame_view())}
 
 
 @app.post("/api/team/minigame")
@@ -2800,6 +2821,7 @@ def team_minigame_play(req: ExtraSeriesRequest):
         view, error = engine.play_minigame((req.data or {}).get("action") or "play", req.data or {})
         if error:
             raise HTTPException(status_code=400, detail=error)
+        view = _with_qualifying_done(view)
         CURRENT_STATE = dump_state_keeping_race_weekend()
     return {"minigame": view}
 

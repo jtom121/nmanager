@@ -416,7 +416,7 @@ function TrackWalkGame({ view, onSubmit, busy }) {
   );
 }
 
-export default function WeekendChallenge({ weekKey, qualifyingDone }) {
+export default function WeekendChallenge({ weekKey }) {
   const [view, setView] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -427,6 +427,8 @@ export default function WeekendChallenge({ weekKey, qualifyingDone }) {
     return () => { live = false; };
   }, [weekKey]);
   if (!view) return null;
+  // From the engine itself, so it's never a stale page value.
+  const qualifyingDone = !!view.qualifying_done;
   const send = async (data) => {
     setBusy(true); setError(null);
     try { setView((await api.playMinigame(data)).minigame); } catch (e) { setError(e); } finally { setBusy(false); }

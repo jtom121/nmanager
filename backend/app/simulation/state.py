@@ -103,6 +103,7 @@ STATE_VARS = [
     "track_victory_celebrations",
     "street_course_teams",
     "road_ringer_replaced",
+    "daytona_one_off_plan",
     "charter_system_enabled",
     "silly_season_enabled",
     "stages_enabled",
@@ -824,6 +825,8 @@ def load_state(state: dict):
     # saves, and the series lists matching this league's.
     engine.ensure_extra_series()
     engine.ensure_series_settings()
+    # Daytona week: this season's one-off cars (so they show and can be edited).
+    engine.daytona_one_off_entries()
     # A driver left in two Cup seats by the old career-ending-injury
     # replacement keeps only his full-time one.
     engine.repair_duplicate_seat_drivers()

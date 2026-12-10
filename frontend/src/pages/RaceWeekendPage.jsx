@@ -211,9 +211,6 @@ function HeatRacesView({ heats, openDriver }) {
   if (!heats || !heats.length) return null;
   return (
     <div style={{ marginBottom: '1rem' }}>
-      <p className="muted" style={{ marginTop: 0 }}>
-        {heats.length} heat races set the field: the heat winners start up front (heat 1&rsquo;s first), then the runners-up, and so on.
-      </p>
       <div className="heat-grid">
         {heats.map((h) => (
           <div key={h.heat} className="heat-box">
@@ -765,10 +762,12 @@ function SeriesCard({ card, cupTrack, open, setOpen, panel, busy, onAction, open
         {card.racing && (
           <div className="rw-card-actions">
             <button className="cta secondary" disabled={busy} onClick={() => onAction(card, 'entry')}>ENTRY LIST</button>
-            <button className={card.qualifying_done ? 'cta' : 'cta secondary'} disabled={busy} onClick={() => onAction(card, 'lineup')}>
-              {card.qualifying_done || card.qualifying_format === 'none' ? 'LINEUP'
-                : card.qualifying_format === 'heats' ? 'HEAT RACES' : 'QUALIFYING'}
-            </button>
+            {/* No qualifying (the field lines up by points): no button. */}
+            {card.qualifying_format !== 'none' && (
+              <button className={card.qualifying_done ? 'cta' : 'cta secondary'} disabled={busy} onClick={() => onAction(card, 'lineup')}>
+                {card.qualifying_done ? 'LINEUP' : card.qualifying_format === 'heats' ? 'HEAT RACES' : 'QUALIFYING'}
+              </button>
+            )}
             <button className={card.race_done ? 'cta' : `cta secondary${finalCls}`} disabled={busy}
               title={card.season_final ? 'Season finale' : undefined} onClick={() => onAction(card, 'race')}>
               {busy === card.id ? 'RUNNING...' : card.race_done ? 'RESULTS' : 'RUN RACE'}
@@ -941,13 +940,13 @@ export default function RaceWeekendPage() {
                 refreshMenuState(); refreshTeamStatus(); setTick((t) => t + 1);
               }}
               pageBusy={busy} openDriver={openDriver} openTeam={openTeam}
-              extra={<div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}`} qualifyingDone={card.qualifying_done} /></div>} />
+              extra={<div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}-${!!cup?.qualifying_done}`} /></div>} />
           ) : (
             <SeriesCard key={card.id} card={card} cupTrack={data.track} open={!!openIds[card.id]} setOpen={setOpen(card)}
               panel={panels[card.id]} busy={busy} onAction={onAction}
               openDriver={openDriver} openTeam={openTeam} cupChase={cupChase}
               extra={card.series === 'cup' ? (
-                <div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}`} qualifyingDone={cup?.qualifying_done} /></div>
+                <div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}-${!!cup?.qualifying_done}`} /></div>
               ) : null} />
           )))}
         </div>

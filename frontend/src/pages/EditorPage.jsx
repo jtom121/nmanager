@@ -495,6 +495,39 @@ function TeamOwnersEditor({ team, edits, setEdits }) {
   );
 }
 
+// This season's Daytona 500-only cars for a team (shown in Daytona week,
+// before the 500): number and driver for each, up to two.
+function DaytonaOneOffsEditor({ team, edits, setEdits }) {
+  const { data: pool } = useApiData(() => api.editorDaytonaOneOffDrivers(), []);
+  const rows = edits.daytona_one_offs ?? (team.daytona_one_offs || []).map((e) => ({ number: String(e.number), driver: e.driver }));
+  const setRows = (next) => setEdits((p) => ({ ...p, daytona_one_offs: next }));
+  const update = (i, patch) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const drivers = pool?.drivers || [];
+  return (
+    <div style={{ marginTop: '0.25rem', marginBottom: '0.5rem' }}>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>DAYTONA 500 ONE-OFF</div>
+      {rows.length === 0 && <p className="muted" style={{ margin: '0 0 0.375rem' }}>No extra car for the Daytona 500.</p>}
+      {rows.map((r, i) => (
+        <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.375rem' }}>
+          <NumberBadge number={r.number || '?'} size="sm" />
+          <label>Car #: <input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={3} value={r.number}
+            style={{ width: '3.75rem' }} onChange={(e) => update(i, { number: e.target.value.replace(/[^0-9]/g, '') })} /></label>
+          <select value={r.driver} style={{ flex: '1 1 12rem', minWidth: 0 }} onChange={(e) => update(i, { driver: e.target.value })}>
+            <option value="">Select driver...</option>
+            {[...new Set([r.driver, ...drivers].filter(Boolean))].map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+          <button className="cta secondary" style={{ fontSize: '0.8rem', padding: '2px 8px' }}
+            onClick={() => setRows(rows.filter((_, j) => j !== i))}>REMOVE</button>
+        </div>
+      ))}
+      {rows.length < 2 && (
+        <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '3px 10px' }}
+          onClick={() => setRows([...rows, { number: '', driver: '' }])}>ADD ONE-OFF</button>
+      )}
+    </div>
+  );
+}
+
 export function TeamEditFields({ team, edits, setEdits, charterSystemEnabled = true, onRemoveCar, allTeams }) {
   const conflicts = carNumberConflicts(team, edits, allTeams);
   return (
@@ -578,6 +611,9 @@ export function TeamEditFields({ team, edits, setEdits, charterSystemEnabled = t
           </div>
         );
       })}
+      {Array.isArray(team.daytona_one_offs) && !team.is_closed && (
+        <DaytonaOneOffsEditor team={team} edits={edits} setEdits={setEdits} />
+      )}
       {'development_car_number' in team && (
         <div style={{ marginTop: '0.25rem' }}>
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>DEVELOPMENT SERIES CAR</div>
@@ -606,7 +642,7 @@ function TeamRow({ team, charterSystemEnabled, onRefresh, allTeams }) {
     try {
       await api.editorUpdateTeam(team.name, edits);
       // The owners list reloads from the saved team (Owner checkboxes can change it too).
-      setEdits(({ owners, ...rest }) => rest);
+      setEdits(({ owners, daytona_one_offs, ...rest }) => rest);
       setSuccess('Saved.'); onRefresh();
     }
     catch (e) { setError(e?.detail || e?.message || 'Error'); }

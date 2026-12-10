@@ -784,6 +784,22 @@ def _session_to_dict(session, race_index):
     }
 
 
+def is_current_race_session(session):
+    """True if a held race weekend session is for this week's race of this
+    season (one left over from another week or season is stale)."""
+    return bool(session) and session.get("race_index") == engine.current_race \
+        and session.get("year", engine.current_year) == engine.current_year
+
+
+def cup_qualifying_done(pending_session):
+    """Whether this week's Cup qualifying has run: the held session says so,
+    or the race itself is already in the books."""
+    week = engine.current_race
+    if is_current_race_session(pending_session) and pending_session.get("qualifying_done"):
+        return True
+    return bool(week < len(engine.race_history) and engine.race_history[week])
+
+
 def api_get_or_create_pending_session(pending_session: dict):
     """Returns the in-progress race weekend session, creating a fresh one
     for the next scheduled race if none exists yet (or if the previously
@@ -1907,6 +1923,18 @@ def _lower_race_grid(series, year=None):
     return {"races": columns, "finishes": finishes}
 
 
+def _standings_car(driver):
+    """A driver's car number and team for this season's standings: his
+    seat, else (a road course ringer, a Daytona 500 one-off) the car he
+    last raced this season."""
+    number, team = engine.get_driver_number(driver), engine.get_driver_team_name(driver)
+    if str(number) == "??" or team in ("Free Agent", "", None):
+        ride = engine.last_season_cup_ride(driver)
+        if ride:
+            number, team = ride[0], ride[1] or team
+    return number, team
+
+
 def api_standings():
     # Standings for the CURRENT season should include anyone who actually
     # started a race this season, regardless of whether they're still on
@@ -1928,11 +1956,12 @@ def api_standings():
         stats = engine.season_stats.get(driver, {
             "wins": 0, "top5": 0, "top10": 0, "starts": 0, "laps_led": 0,
         })
+        number, team = _standings_car(driver)
         rows.append({
             "position": position,
             "driver": driver,
-            "number": engine.get_driver_number(driver),
-            "team": engine.get_driver_team_name(driver),
+            "number": number,
+            "team": team,
             "points": points,
             "avg_finish": engine.format_avg_finish(stats),
             "chase_avg_finish": engine.format_chase_avg_finish(driver) if engine.chase_active else None,
@@ -1976,11 +2005,12 @@ def api_non_chase_standings():
         stats = engine.season_stats.get(driver, {
             "wins": 0, "top5": 0, "top10": 0, "starts": 0, "laps_led": 0,
         })
+        number, team = _standings_car(driver)
         rows.append({
             "position": position,
             "driver": driver,
-            "number": engine.get_driver_number(driver),
-            "team": engine.get_driver_team_name(driver),
+            "number": number,
+            "team": team,
             "points": points,
             "avg_finish": engine.format_avg_finish(stats),
             "starts": stats["starts"],
@@ -5846,6 +5876,12 @@ def api_team_lookup(query: str):
                 "skill": (engine.get_driver_data(seat.get("driver")) or {}).get("skill") if seat.get("driver") else None,
             })
         current_lineup.sort(key=lambda row: engine.sort_car_number_value(row["number"]))
+        if not current_team.get("closed"):
+            for e in engine.team_daytona_one_offs(current_team.get("name")):
+                current_lineup.append({
+                    "number": e["number"], "driver": e["driver"], "status": "Daytona 500 only",
+                    "skill": (engine.get_driver_data(e["driver"]) or {}).get("skill"),
+                })
 
     win_log, championship_log = get_team_win_and_championship_log(history_name)
 
@@ -9884,6 +9920,8 @@ def api_editor_get_teams():
     is_closed so the frontend can show them distinctly (and offer
     REOPEN instead of SHUT DOWN)."""
     rows = []
+    one_off_open = engine.daytona_one_off_open()
+    one_offs = engine.daytona_one_off_entries()
     for t in engine.teams:
         owner_names = engine.get_team_driver_owner_names(t)
         seats = []
@@ -9918,7 +9956,10 @@ def api_editor_get_teams():
                 str(entry[2]) for seat in t.get("seats", []) if seat.get("daytona_2027_special")
                 for entry in engine.DAYTONA_2027_SPECIAL_ENTRIES
                 if entry[0] == t.get("name") and str(entry[1]) == str(seat.get("number"))
-            ],
+            ] + [str(e["number"]) for e in one_offs if e.get("team") == t.get("name")],
+            # This season's Daytona 500-only cars (None outside Daytona week).
+            "daytona_one_offs": ([{"number": e["number"], "driver": e["driver"]} for e in one_offs
+                                  if e.get("team") == t.get("name")] if one_off_open else None),
         })
     rows.sort(key=lambda r: (r["is_closed"], r["name"]))
     return rows
@@ -10346,6 +10387,11 @@ def api_editor_update_team(team_name: str, updates: dict):
         if projected > limit and projected > engine.get_charter_count(team_data):
             return None, f"'{team_data.get('name')}' can have at most {limit} charter{'s' if limit != 1 else ''} (Commissioner setting)."
 
+    if "daytona_one_offs" in updates and updates["daytona_one_offs"] is not None:
+        one_off_error = engine.set_team_daytona_one_offs(team_data, updates["daytona_one_offs"])
+        if one_off_error:
+            return None, one_off_error
+
     if "development_car_number" in updates:
         # Validated up front, before any other edit is applied, so a bad
         # number can't leave the rest of this save half-applied. Teams are
@@ -10389,6 +10435,7 @@ def api_editor_update_team(team_name: str, updates: dict):
             # the team looking brand new with none of its history.
             if not engine.rename_team_everywhere(old_name, new_name, allow_closed=True):
                 return None, f"Couldn't rename '{old_name}'."
+            engine.rename_daytona_one_off_team(old_name, new_name)
             if engine.team and engine.team.get("team_name") == old_name:
                 engine.team["team_name"] = new_name
     if "short_name" in updates:
@@ -10486,6 +10533,11 @@ def api_editor_update_team(team_name: str, updates: dict):
                     seat["number"] = engine.get_available_extra_number(other)
 
     return {"action": "updated", "team": team_data.get("name", team_name)}, None
+
+
+def api_daytona_one_off_drivers():
+    """Drivers the Editor can put in a Daytona 500 one-off car."""
+    return {"open": engine.daytona_one_off_open(), "drivers": engine.daytona_one_off_driver_choices()}
 
 
 def api_editor_get_silly_season_events():
@@ -12670,7 +12722,7 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
     week = engine.current_race
     race = engine.schedule[week]
     place, _climate = engine.track_location(race)
-    session = pending_session if (pending_session or {}).get("race_index") == week else None
+    session = pending_session if is_current_race_session(pending_session) else None
     saved = (engine.race_history[week] if week < len(engine.race_history) else None) or None
     cup_win = None
     if saved and saved.get("winner"):
