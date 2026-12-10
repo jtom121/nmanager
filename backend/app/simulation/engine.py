@@ -6274,7 +6274,34 @@ ev_series_numbers = {}
 
 
 def is_ev_specialist(source):
-    return isinstance(source, dict) and bool(source.get("ev_only"))
+    if not isinstance(source, dict):
+        return False
+    if source.get("road_ringer"):
+        # Road course ringers race the EV Series when it's on (0.0.11.4).
+        return ringer_home_series() == "ev"
+    return bool(source.get("ev_only"))
+
+
+def ringer_home_series():
+    """The series the generated road course ringers race full-time: the EV
+    Series if it's on, else an enabled series that races only road
+    courses, else none."""
+    if is_series_enabled("ev"):
+        return "ev"
+    for key in EXTRA_SERIES_KEYS:
+        if (not is_series_enabled(key) or extra_series_roster(key) in ("senior", "iroc", "women")
+                or is_international_series(key)):
+            continue
+        mix = extra_series_track_mix(key)
+        if mix.get("road_course", 0) >= 0.999:
+            return key
+    return None
+
+
+def road_ringer_free_drivers():
+    """{name: source} of the ringers without a Cup seat."""
+    seated = {s.get("driver") for t in teams for s in t.get("seats", []) if s.get("driver")}
+    return {d["name"]: d for d in drivers if d.get("road_ringer") and d.get("name") and d["name"] not in seated}
 
 
 def generate_ev_series_driver(rng=None):
@@ -6363,6 +6390,8 @@ def get_ev_series_specialists():
         d = get_driver_data(name)
         if is_ev_specialist(d):
             out[name] = d
+    if ringer_home_series() == "ev":
+        out.update(road_ringer_free_drivers())
     return out
 
 
@@ -13941,6 +13970,10 @@ def get_recent_champion_shutdown_multiplier(team_data):
 def get_charter_sale_candidate(exclude_teams=None):
     exclude_teams = set(exclude_teams or [])
     sellers = []
+    try:
+        rumored = charter_seller_rumor_team()
+    except Exception:
+        rumored = None
     for team_data in teams:
         if is_user_team_data(team_data):
             continue
@@ -13971,6 +14004,9 @@ def get_charter_sale_candidate(exclude_teams=None):
         if team_age_pressure_active():
             score += max(0, get_team_age(team_data) - 20) * 1.5
         score += random.randint(-15, 15)
+        # The team the news has had on the market all season is likelier to sell.
+        if rumored is not None and team_data is rumored:
+            score *= 1.5
         # A recent champion rarely sells off a charter.
         score *= get_recent_champion_shutdown_multiplier(team_data)
         sellers.append({"team": team_data, "score": score})
@@ -17713,36 +17749,63 @@ def build_new_crew_chief_news(sorted_standings):
     return None
 
 
-def build_charter_seller_news(sorted_standings):
-    team_candidates = []
-    for team_data in get_news_active_team_list(require_chartered=True):
-        chartered_seats = [seat for seat in team_data.get("seats", []) if is_chartered_seat(seat)] if 'is_chartered_seat' in globals() else team_data.get("seats", [])
-        if not chartered_seats:
-            continue
-        # A team winning races isn't "trending in the wrong direction".
-        if sum(news_season_wins(seat.get("driver")) for seat in team_data.get("seats", []) if seat.get("driver")) >= 2:
-            continue
-        team_points = sum(standings.get(seat.get("driver", ""), 0) for seat in chartered_seats)
-        avg_points = team_points / max(1, len(chartered_seats))
-        score = (100 - team_data.get("car_rating", 75)) + max(0, 120 - avg_points) + random.randint(-15, 15)
-        if len(chartered_seats) == 1:
-            score *= 0.5
-        team_candidates.append((score, team_data))
-    if not team_candidates:
+def charter_seller_rumor_team():
+    """The AI team the news says may sell a charter (from race 10 on): the
+    chartered team in the worst shape -- weak car, owner points in the
+    bottom third, at most one win. The offseason charter market leans
+    toward selling its charter (get_charter_sale_candidate)."""
+    if current_race < 10 or not charter_system_enabled:
         return None
-    team_candidates.sort(key=lambda item: item[0], reverse=True)
-    team_data = random.choice(team_candidates[:min(5, len(team_candidates))])[1]
+    rows = []
+    for t in teams:
+        if t.get("closed") or is_user_team_data(t):
+            continue
+        chartered = [x for x in get_full_time_seats(t) if is_chartered_seat(x)]
+        if not chartered:
+            continue
+        wins = sum(news_season_wins(x.get("driver")) for x in t.get("seats", []) if x.get("driver"))
+        rows.append((get_team_season_points(t) / max(1, len(chartered)), t, chartered, wins))
+    if len(rows) < 6:
+        return None
+    rows.sort(key=lambda r: r[0])
+    bottom = rows[:max(2, len(rows) // 3)]
+    median_rating = sorted(t.get("car_rating", 75) for _p, t, _c, _w in rows)[len(rows) // 2]
+    picks = [(t.get("car_rating", 75) - (40 if len(c) > 1 else 0) + w * 10, t) for _p, t, c, w in bottom
+             if w <= 1 and t.get("car_rating", 75) <= median_rating]
+    if not picks:
+        return None
+    return min(picks, key=lambda x: (x[0], x[1].get("name")))[1]
+
+
+def build_charter_seller_news(sorted_standings):
+    """15. A struggling team that could sell a charter this offseason (the
+    same team every week, until its results turn around)."""
+    team_data = charter_seller_rumor_team()
+    if not team_data:
+        return None
     team_name = team_data["name"]
-    headline = f"{team_name} could be a seller in this offseason's charter market if results do not improve."
-    wins = sum(season_stats.get(seat.get("driver"), {}).get("wins", 0) for seat in team_data.get("seats", []) if seat.get("driver"))
+    chartered = [x for x in get_full_time_seats(team_data) if is_chartered_seat(x)]
+    drivers_ = [x.get("driver") for x in chartered if x.get("driver")]
+    rows = {r.get("driver"): r.get("position") for r in sorted_standings}
+    best = min(drivers_, key=lambda d: rows.get(d) or 99, default=None)
+    top10 = sum((season_stats.get(d) or {}).get("top10", 0) for d in drivers_)
+    wins = sum(news_season_wins(d) for d in drivers_)
+    n = len(chartered)
+    age = get_team_age(team_data)
     article = [
-        f"The Cup Series' charter market is heating up, and it sounds like {team_name} is testing the market.",
-        f"The {team_data.get('manufacturer', 'team')} team has set their price, which is reportedly higher than recent charter sales by millions of dollars. "
-        + ("The team is still looking for its first win this season" if wins == 0 else "The team has just one win this season")
-        + ", and has been trending in the wrong direction, which makes a sale that much more likely.",
-        f"\u201cEvery year your results decline, that charter becomes less valuable,\u201d a NASCAR Network host mentioned this week, \u201cthere's a chance {team_name} decides to cash in now, rather than risk the price going down further.\u201d",
-        f"{team_name} has declined to comment on this story.",
+        f"{team_name} holds {news_plural(n, 'charter')}, and sources say the team is listening to offers for "
+        f"{'one of them' if n > 1 else 'it'}.",
+        (f"Results haven't helped: {team_name}'s cars have {news_plural(wins, 'win')} and {news_plural(top10, 'top-10')} this season"
+         + (f", and its best driver in points, {best}, is {_pos_text(rows.get(best))}." if best and rows.get(best) else ".")),
+        (f"The organization is {news_plural(age, 'season')} old." if age >= 15 else None),
+        f"\u201cEvery year your results decline, that charter becomes less valuable,\u201d a NASCAR Network host said this week. "
+        f"\u201cThere's a chance {team_name} decides to cash in now, rather than risk the price going down further.\u201d",
+        f"{team_name} declined to comment.",
     ]
+    if n == 1:
+        headline = f"{team_name} could sell its only charter this offseason."
+    else:
+        headline = f"{team_name} could be a seller in this offseason's charter market."
     return _news_story(headline, article)
 
 
@@ -20370,6 +20433,762 @@ def run_allstar_special_race(entry_list, track):
     return apply_exhibition_dnfs(results, track_type, track.get("laps") or 50)
 
 
+# --- More news stories (NMBeta 0.0.11.5) -------------------------------------
+
+def _news_track_of(race):
+    return (race or {}).get("track") or (race or {}).get("name") or ""
+
+
+def _news_finish(race, name):
+    return next((r for r in (race or {}).get("results") or [] if r.get("driver") == name), None)
+
+
+def _news_same_race(past, race):
+    """A past race that was this week's race (same race name, else same
+    track)."""
+    name = get_race_display_name(race) if race else None
+    if past.get("race_name") and name and past.get("race_name") == name:
+        return True
+    return not past.get("race_name") and past.get("track") == _news_track_of(race)
+
+
+def _news_past_runnings(race):
+    """[(year, past race)] of this week's race in earlier seasons, newest first."""
+    out = []
+    for year in sorted(race_winner_history, reverse=True):
+        if year >= current_year:
+            continue
+        for past in race_winner_history.get(year) or []:
+            if past and past.get("winner") and _news_same_race(past, race):
+                out.append((year, past))
+                break
+    return out
+
+
+def _news_track_win_counts(track):
+    """{driver: Cup wins at a track}: the real-life wins the game starts
+    with plus every league race there."""
+    counts = {}
+    try:
+        from .api_adapters import get_seed_track_wins
+        # {"leaders": ([names], wins), "others": ([names], wins), ...}
+        for value in (get_seed_track_wins(track) or {}).values():
+            if isinstance(value, (list, tuple)) and len(value) == 2 and isinstance(value[0], (list, tuple)):
+                for name in value[0]:
+                    counts[name] = max(counts.get(name, 0), int(value[1] or 0))
+            elif isinstance(value, int):
+                pass
+    except Exception:
+        pass
+    for _year, race in _all_cup_races():
+        if race.get("track") == track and race.get("winner"):
+            counts[race["winner"]] = counts.get(race["winner"], 0) + 1
+    return counts
+
+
+def build_breakthrough_watch_news():
+    """1. A winless driver running up front lately (or with a lower-series
+    win at this week's track)."""
+    races = _season_races()
+    upcoming = _upcoming_cup_race()
+    if len(races) < 5 or not upcoming:
+        return None
+    track = _news_track_of(upcoming)
+    best = None
+    for name in get_news_eligible_driver_names():
+        c = _career(name)
+        if c.get("wins", 0) or is_driver_injured(name) or is_driver_suspended(name):
+            continue
+        last = [_news_finish(r, name) for r in races[-5:]]
+        pos = [r["position"] for r in last if r and isinstance(r.get("position"), int)]
+        t5, t10 = sum(p <= 5 for p in pos), sum(p <= 10 for p in pos)
+        lower_win = next((w for y in sorted(lower_series_win_history, reverse=True)
+                          for w in lower_series_win_history.get(y) or []
+                          if w.get("driver") == name and w.get("track") == track), None)
+        if t5 >= 3 or (t5 >= 2 and t10 >= 4):
+            score = t5 * 2 + t10 + 5
+        elif lower_win and t10 >= 1:
+            score = t10 + 2
+        else:
+            continue
+        if best is None or score > best[0]:
+            best = (score, name, t5, t10, len(pos), lower_win)
+    if not best:
+        return None
+    _s, name, t5, t10, n, lower_win = best
+    c = _career(name)
+    paras = []
+    if t5 >= 2:
+        paras.append(f"{name} has been knocking on the door: {news_plural(t5, 'top-5')} and {news_plural(t10, 'top-10')} "
+                     f"in {get_pronoun(name, 'possessive')} last {n} races.")
+    if lower_win:
+        paras.append(f"{_ln(name)} has won at {track} before, in the {get_series_name(lower_win.get('series'))}"
+                     f"{' in ' + str(lower_win.get('year')) if lower_win.get('year') else ''}.")
+    paras.append(f"What's missing is a Cup win: {get_pronoun(name, 'subject')} is still looking for "
+                 f"{get_pronoun(name, 'possessive')} first in {news_plural(c.get('starts', 0), 'career start')}.")
+    paras.append(_news_cup_season_line(name))
+    paras.append(f"“We're right there. We just need everything to go our way for once,” {_ln(name)} said.")
+    return _news_story(f"Is this the week {name} finally breaks through at {track}?", paras)
+
+
+def build_defending_winner_news():
+    """2. Last year's winner of this week's race is back."""
+    race = _upcoming_cup_race()
+    if not race:
+        return None
+    past = _news_past_runnings(race)
+    if not past or past[0][0] != current_year - 1:
+        return None
+    winner = past[0][1]["winner"]
+    if winner not in get_news_eligible_driver_names() or is_driver_injured(winner) or is_driver_suspended(winner):
+        return None
+    streak = 0
+    for year, p in past:
+        if p.get("winner") == winner and year == current_year - 1 - streak:
+            streak += 1
+        else:
+            break
+    rn = get_race_display_name(race)
+    recent = [r for r in (_news_finish(x, winner) for x in _season_races()[-4:]) if r]
+    slump = len(recent) >= 3 and all((r.get("position") or 99) > 10 for r in recent)
+    his, he = get_pronoun(winner, "possessive"), get_pronoun(winner, "subject")
+    if streak >= 2:
+        headline = f"{winner} goes for {get_pronoun(winner, 'possessive')} {ordinal(streak + 1)} straight win in the {rn}."
+        first = f"Nobody has figured out how to beat {winner} in the {rn} lately: {he} has won it {streak} years in a row."
+    elif slump:
+        headline = f"{winner} returns to {_news_track_of(race)}, where {he} won a year ago, looking to turn {his} season around."
+        first = (f"A trip back to {_news_track_of(race)} might be just what {winner} needs. {he.capitalize()} hasn't had a top-10 "
+                 f"in {his} last {len(recent)} races.")
+    else:
+        headline = f"Defending {rn} winner {winner} is back to try to do it again."
+        first = f"{winner} won the {rn} last year, and the {get_race_display_name(race)} is next up on the schedule."
+    return _news_story(headline, [first, _news_cup_season_line(winner), _news_next_race_line()])
+
+
+def build_pole_streak_news():
+    """4. Pole streaks at this week's race: the same pole-sitter year after
+    year, the pole winning it every year, or a pole that never wins it."""
+    race = _upcoming_cup_race()
+    if not race:
+        return None
+    past = _news_past_runnings(race)
+    if len(past) < 2:
+        return None
+    rn = get_race_display_name(race)
+    eligible = get_news_eligible_driver_names()
+    pole = past[0][1].get("pole")
+    run = 0
+    for _y, p in past:
+        if p.get("pole") == pole:
+            run += 1
+        else:
+            break
+    if pole and run >= 2 and pole in eligible:
+        return _news_story(f"{pole} has won the pole for the {rn} {run} years running.",
+                           [f"When it comes to qualifying for the {rn}, {pole} has been the one to beat: "
+                            f"{get_pronoun(pole, 'subject')}'s started first in each of the last {run} runnings.",
+                            _news_cup_season_line(pole)])
+    conv = 0
+    for _y, p in past:
+        if p.get("pole") and p.get("pole") == p.get("winner"):
+            conv += 1
+        else:
+            break
+    if conv >= 3:
+        return _news_story(f"The pole-sitter has won the {rn} {conv} years in a row. Qualifying matters this week.",
+                           [f"Each of the last {conv} {rn} winners started from the pole: "
+                            + ", ".join(f"{p.get('winner')} ({y})" for y, p in past[:conv]) + "."])
+    last_conv = next((y for y, p in past if p.get("pole") and p.get("pole") == p.get("winner")), None)
+    if len(past) >= 5 and (last_conv is None or current_year - last_conv >= 5):
+        since = f"since {last_conv}" if last_conv else f"in the last {len(past)} runnings"
+        return _news_story(f"The pole jinx: nobody has won the {rn} from the pole {since}.",
+                           [f"Starting first hasn't meant much in the {rn}. Recent pole-sitters: "
+                            + ", ".join(f"{p.get('pole')} ({y}, finished {_pos_text((_news_finish(p, p.get('pole')) or {}).get('position'))})"
+                                        for y, p in past[:4] if p.get("pole")) + "."])
+    return None
+
+
+def build_ringer_deal_news():
+    """5. A road course ringer steps in -- or delivered in last week's road
+    course race."""
+    last = _last_cup_race()
+    if last and last.get("type") == "road_course" and _upcoming_cup_race() is not None:
+        for r in sorted(last.get("results") or [], key=lambda x: x.get("position") or 99):
+            d = get_driver_data(r.get("driver")) or {}
+            if d.get("road_ringer") and isinstance(r.get("position"), int) and r["position"] <= 10:
+                name = r["driver"]
+                return _news_story(
+                    f"Road course ringer {name} delivered a {_pos_text(r['position'])} for {r.get('team')} at {last.get('track')}.",
+                    [f"{r.get('team')} brought in {name} for the road courses, and it paid off: "
+                     f"{get_pronoun(name, 'subject')} drove the #{r.get('number')} to a {_pos_text(r['position'])}"
+                     + (f" after starting {_pos_text(r.get('start'))}." if r.get("start") else "."),
+                     news_lower_series_summary(name),
+                     f"“These cars are a handful on a road course. I'm just glad I could give this team a good day,” {_ln(name)} said."])
+    race = _upcoming_cup_race()
+    deals = (road_ringer_deals or {}).get(str(current_year)) if isinstance(road_ringer_deals, dict) else None
+    if not race or race.get("type") != "road_course" or not deals:
+        return None
+    live = []
+    for deal in deals:
+        t = get_team_by_name(deal.get("team"))
+        seat = next((s for s in (t or {}).get("seats", []) if str(s.get("number")) == str(deal.get("number"))
+                     and not is_inactive_seat(s)), None)
+        d = get_driver_data(deal.get("ringer"))
+        if seat and d and not is_driver_injured(d["name"]):
+            live.append((get_driver_track_rating(d, "road_course"), deal, d))
+    if not live:
+        return None
+    _r, deal, d = max(live, key=lambda x: (x[0], x[1]["ringer"]))
+    name, track = d["name"], _news_track_of(race)
+    first_road = not any(r.get("type") == "road_course" for r in _season_races())
+    country = country_of_driver(name)
+    paras = [f"{name} is a road racing specialist{(' from ' + country) if country and country not in ('USA', 'United States') else ''}, "
+             f"and {deal['team']} is hoping {get_pronoun(name, 'possessive')} experience turning right pays off in the #{deal['number']}.",
+             f"{deal.get('driver')} steps aside for the road courses." if deal.get("driver") else None,
+             news_lower_series_summary(name)]
+    if first_road:
+        headline = f"{name} steps into the #{deal['number']} at {track}, {deal['team']} hoping {get_pronoun(name, 'possessive')} road course pedigree pays off."
+    else:
+        headline = f"Ringer {name} is back in the #{deal['number']} for {deal['team']} at {track}."
+    return _news_story(headline, paras)
+
+
+def build_one_off_news():
+    """6. The one-off cars: a preview in their race's week, and a follow-up
+    when one ran well."""
+    idx = one_off_race_index()
+    if idx is None:
+        return None
+    rn = one_off_race_name()
+    if current_race == idx and daytona_one_off_open():
+        entries = daytona_one_off_entries()
+        if not entries:
+            return None
+        e = max(entries, key=lambda x: ((_career(x["driver"]).get("wins") or 0), (_career(x["driver"]).get("starts") or 0), x["driver"]))
+        name, c = e["driver"], _career(e["driver"])
+        wins, champs = c.get("wins") or 0, c.get("championships") or 0
+        times = lambda k: "One-time" if k == 1 else f"{k}-time"
+        if champs:
+            who = f"{times(champs)} Cup champion"
+        elif wins:
+            who = f"{times(wins)} Cup winner"
+        else:
+            who = "Veteran"
+        others = [x for x in entries if x is not e]
+        return _news_story(
+            f"{who} {name} returns for one more shot at the {rn}.",
+            [f"{name} doesn't have a full-time ride, but {e['team']} will put {get_pronoun(name, 'object')} in the #{e['number']} for the {rn}.",
+             f"In {news_plural(c.get('starts', 0), 'career start')}, {_ln(name)} has {news_plural(wins, 'win')}, "
+             f"{news_plural(c.get('top5', 0), 'top-5')} and {news_plural(c.get('top10', 0), 'top-10')}.",
+             ("Also running a one-off: " + ", ".join(f"{x['driver']} (#{x['number']}, {x['team']})" for x in others) + ".") if others else None,
+             f"“You never stop wanting to race this one,” {_ln(name)} said."])
+    plan = daytona_one_off_plan if isinstance(daytona_one_off_plan, dict) else {}
+    if current_race != idx + 1 or plan.get("year") != current_year or len(race_history) <= idx or not race_history[idx]:
+        return None
+    race = race_history[idx]
+    best = None
+    for e in plan.get("entries") or []:
+        r = _news_finish(race, e.get("driver"))
+        if r and isinstance(r.get("position"), int) and (best is None or r["position"] < best[1]["position"]):
+            best = (e, r)
+    if not best or best[1]["position"] > 10:
+        return None
+    e, r = best
+    name, pos = e["driver"], r["position"]
+    if pos == 1:
+        headline = f"One-off stunner: {name} wins the {rn} in {get_pronoun(name, 'possessive')} only start of the year."
+    else:
+        headline = f"{name}'s {_pos_text(pos)} in the {rn} has the garage asking: has {get_pronoun(name, 'subject')} earned a ride?"
+    return _news_story(headline, [
+        f"{name} drove the #{e['number']} for {e['team']} in a one-off and finished {_pos_text(pos)}.",
+        f"{_ln(name)} is still a free agent. Teams with an opening for next season will have noticed.",
+        f"“I just wanted to show I can still do this,” {_ln(name)} said."])
+
+
+def build_strategy_win_news():
+    """7. The winner barely led: strategy, not speed."""
+    race = _last_cup_race()
+    if not race or not race.get("winner"):
+        return None
+    w = _news_finish(race, race["winner"])
+    if not w:
+        return None
+    led, laps = w.get("laps_led") or 0, race.get("race_laps") or race.get("scheduled_laps") or 200
+    top = race.get("most_laps_led_driver")
+    if top == race["winner"] or led > max(5, int(laps * 0.06)):
+        return None
+    dom = _news_finish(race, top) if top else None
+    return _news_story(
+        f"Pit strategy, not speed, won it for {w.get('team')} at {race.get('track')}.",
+        [f"{race['winner']} led just {news_plural(led, 'lap')} of {laps} and still took the checkered flag.",
+         (f"{top} led the most laps ({race.get('most_laps_led')}) but finished {_pos_text(dom.get('position'))}." if dom else None),
+         f"“We knew we didn't have the fastest car, so we had to out-think them. The call at the end won us this one,” {_ln(race['winner'])} said."])
+
+
+def build_regular_season_title_news():
+    """9. A tight fight for the regular-season points lead near its end."""
+    if not news_chase_enabled():
+        return None
+    left = REGULAR_SEASON_RACES - current_race
+    rows = get_news_sorted_standings()
+    if not (1 <= left <= 5) or len(rows) < 2:
+        return None
+    a, b = rows[0], rows[1]
+    gap = (a.get("points") or 0) - (b.get("points") or 0)
+    if gap > 30:
+        return None
+    return _news_story(
+        f"{a['driver']} leads {b['driver']} by {news_plural(gap, 'point')} for the regular-season points lead with {news_plural(left, 'race')} to go.",
+        [f"The {news_postseason_label()} field is coming into focus, but the fight for the top spot isn't settled: "
+         f"{a['driver']} leads {b['driver']} by {news_plural(gap, 'point')}.",
+         _news_cup_season_line(a["driver"]), _news_cup_season_line(b["driver"])])
+
+
+def build_teammate_tension_news():
+    """10. One teammate wrecked the other last week."""
+    race = _last_cup_race()
+    if not race:
+        return None
+    eligible = get_news_eligible_driver_names()
+    for text in race.get("incidents") or []:
+        if "collecting" not in text:
+            continue
+        names = sorted((text.find(n), n) for n in eligible if n and n in text)
+        if len(names) < 2:
+            continue
+        causer = names[0][1]
+        team_name = get_driver_team_name(causer)
+        for _i, other in names[1:]:
+            if other != causer and get_driver_team_name(other) == team_name and team_name:
+                a, b = _news_finish(race, causer) or {}, _news_finish(race, other) or {}
+                return _news_story(
+                    f"Tension at {team_name}? {causer} collected teammate {other} at {race.get('track')}.",
+                    [f"It was a rough day at {team_name}. " + text,
+                     f"{causer} finished {_pos_text(a.get('position'))}{' (' + a['status'] + ')' if a.get('status') else ''}; "
+                     f"{other} finished {_pos_text(b.get('position'))}{' (' + b['status'] + ')' if b.get('status') else ''}.",
+                     f"“We'll talk about it. That's not how you want to race your teammate,” {_ln(other)} said."])
+    return None
+
+
+def build_small_team_news():
+    """11. A small team punching above its weight."""
+    active = [t for t in get_news_active_team_list(require_chartered=False) if not is_user_team_data(t)]
+    if len(active) < 6:
+        return None
+    ratings = sorted(t.get("car_rating", 75) for t in active)
+    cutoff = ratings[len(ratings) // 3]
+    small = [t for t in active if t.get("car_rating", 75) <= cutoff]
+    race = _last_cup_race()
+    if race:
+        for t in small:
+            mine = [r for r in race.get("results") or [] if r.get("team") == t.get("name") and isinstance(r.get("position"), int)]
+            if not mine:
+                continue
+            r = min(mine, key=lambda x: x["position"])
+            if r["position"] > 10:
+                continue
+            prior = [x["position"] for _y, past in _all_cup_races()[:-1] for x in past.get("results") or []
+                     if x.get("team") == t.get("name") and isinstance(x.get("position"), int)]
+            if prior and r["position"] < min(prior):
+                new_team = (t.get("founded_year") or 0) >= league_start_year
+                return _news_story(
+                    f"{t['name']} scores its best finish {'ever' if new_team else 'in years'}: {r['driver']} {_pos_text(r['position'])} at {race.get('track')}.",
+                    [f"Nobody had {t['name']} on their radar, but {r['driver']} brought the #{r.get('number')} home {_pos_text(r['position'])}.",
+                     f"The team's previous best{'' if new_team else ' in that stretch'} was {_pos_text(min(prior))}.",
+                     _news_cup_season_line(r["driver"])])
+    if current_race < 6:
+        return None
+    rows = get_news_sorted_standings()
+    small_names = {t.get("name") for t in small}
+    for row in rows[:16]:
+        team_name = get_driver_team_name(row["driver"])
+        if team_name in small_names:
+            return _news_story(
+                f"Punching above its weight: {team_name}'s {row['driver']} is {_pos_text(row.get('position'))} in points.",
+                [f"{team_name} doesn't have the budget or the speed of the big teams, but {row['driver']} keeps bringing the car home.",
+                 _news_cup_season_line(row["driver"])])
+    return None
+
+
+IRONMAN_MILESTONES = (100, 150, 200, 250, 300, 400, 500, 600, 700)
+
+
+def _consecutive_cup_starts(name):
+    n = 0
+    for _y, race in reversed(_all_cup_races()):
+        if _news_finish(race, name):
+            n += 1
+        else:
+            break
+    return n
+
+
+def build_ironman_news():
+    """13. A long run of straight starts."""
+    if not _upcoming_cup_race():
+        return None
+    hits = []
+    for name in get_news_eligible_driver_names():
+        if is_driver_injured(name) or is_driver_suspended(name):
+            continue
+        n = _consecutive_cup_starts(name) + 1
+        if n in IRONMAN_MILESTONES:
+            hits.append((n, name))
+    if not hits:
+        return None
+    n, name = max(hits)
+    return _news_story(f"Ironman: {name} will make {get_pronoun(name, 'possessive')} {n}th consecutive Cup start this week.",
+                       [f"{name} hasn't missed a Cup race in a long time: this week's will be {get_pronoun(name, 'possessive')} {n}th straight start.",
+                        _news_cup_season_line(name),
+                        f"“Showing up every week is the job. I've been lucky to stay healthy,” {_ln(name)} said."])
+
+
+def build_rookie_first_news():
+    """14. A rookie's first career top-5 or top-10."""
+    race = _last_cup_race()
+    if not race:
+        return None
+    for r in sorted(race.get("results") or [], key=lambda x: x.get("position") or 99):
+        if not r.get("rookie") or not isinstance(r.get("position"), int) or r["position"] > 10 or r["position"] == 1:
+            continue
+        c = _career(r["driver"])
+        if r["position"] <= 5 and c.get("top5") == 1:
+            kind = "top-5"
+        elif c.get("top10") == 1:
+            kind = "top-10"
+        else:
+            continue
+        name = r["driver"]
+        return _news_story(f"Rookie {name} scores {get_pronoun(name, 'possessive')} first career Cup {kind} at {race.get('track')}.",
+                           [f"{name} finished {_pos_text(r['position'])} at {race.get('track')} in the #{r.get('number')} for {r.get('team')}.",
+                            _news_cup_season_line(name),
+                            f"“That's a big one for this team. Now we know we can run up there,” {_ln(name)} said."])
+    return None
+
+
+def build_rnd_result_news():
+    """16. The player's R&D project just finished: a breakthrough or a miss."""
+    if not player_team_exists():
+        return None
+    import re as _re
+    for n in reversed(team.get("news") or []):
+        if n.get("year") != current_year or (n.get("race") or 0) < current_race - 2:
+            break
+        m = _re.match(r"(\w+) (.+?) project finished: (.+?) \(\+([\d.]+)", str(n.get("text") or ""))
+        if not m:
+            continue
+        size, area, verdict, gain = m.group(1).lower(), m.group(2), m.group(3), m.group(4)
+        team_name = team.get("team_name")
+        nxt = _upcoming_cup_race()
+        tail = f"Can they carry it into the {get_race_display_name(nxt)}?" if nxt else None
+        if verdict == "a breakthrough":
+            headline = f"{team_name} found speed in the shop: its {size} {area} project was a breakthrough."
+            body = f"The team's engineers beat their targets, adding {gain} to the cars' {area} rating."
+        elif verdict == "on target":
+            headline = f"{team_name}'s {area} program delivered as planned."
+            body = f"The {size} {area} project came in right where the team hoped, a gain of {gain}."
+        else:
+            headline = f"{team_name}'s {area} project came up short."
+            body = f"The {size} {area} project was {verdict}, adding just {gain}. Back to the drawing board."
+        return _news_story(headline, [body, tail])
+    return None
+
+
+def build_new_team_news():
+    """17. A team in its first season: its arrival, and how year one is going."""
+    new = [t for t in get_news_active_team_list(require_chartered=False)
+           if t.get("founded_year") == current_year and not is_user_team_data(t)]
+    if not new:
+        return None
+    t = sorted(new, key=lambda x: x.get("name"))[current_race % len(new)]
+    cars = [s for s in t.get("seats", []) if not is_inactive_seat(s) and s.get("driver")]
+    car_text = ", ".join(f"the #{s.get('number')} with {s.get('driver')}" for s in cars)
+    if current_race <= 1:
+        return _news_story(f"New team {t['name']} arrives in the Cup Series.",
+                           [f"{t['name']} makes its Cup debut this season with {news_plural(len(cars), 'car')}: {car_text}.",
+                            f"The team runs {t.get('manufacturer', '')} equipment.",
+                            "“We know there's a learning curve. We're here to build something,” the team owner said."])
+    if not (8 <= current_race <= 20):
+        return None
+    finishes = [r["position"] for race in _season_races() for r in race.get("results") or []
+                if r.get("team") == t.get("name") and isinstance(r.get("position"), int)]
+    if not finishes:
+        return None
+    return _news_story(f"How is {t['name']}'s first Cup season going?",
+                       [f"{current_race} races into its first season, {t['name']}'s best finish is {_pos_text(min(finishes))} "
+                        f"and its cars are averaging {round(sum(finishes) / len(finishes), 1)}.",
+                        *[_news_cup_season_line(s.get("driver")) for s in cars]])
+
+
+_NEWS_COLOR_NAMES = {
+    "black": (20, 20, 20), "white": (245, 245, 245), "gray": (128, 128, 128), "silver": (192, 192, 192),
+    "red": (200, 30, 30), "maroon": (110, 20, 30), "orange": (240, 130, 20), "yellow": (245, 215, 30),
+    "gold": (200, 160, 50), "green": (40, 160, 60), "lime": (140, 220, 70), "teal": (20, 140, 140),
+    "light blue": (100, 180, 235), "blue": (30, 80, 200), "navy": (20, 30, 90), "purple": (110, 50, 160),
+    "pink": (240, 110, 170), "brown": (120, 80, 40),
+}
+
+
+def news_color_name(hex_color):
+    try:
+        h = str(hex_color).lstrip("#")
+        rgb = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    except Exception:
+        return None
+    return min(_NEWS_COLOR_NAMES, key=lambda k: sum((a - b) ** 2 for a, b in zip(_NEWS_COLOR_NAMES[k], rgb)))
+
+
+def _news_scheme_name(colors):
+    bg, text = news_color_name((colors or {}).get("bg")), news_color_name((colors or {}).get("text"))
+    if not bg:
+        return None
+    return bg if not text or text == bg else f"{bg}-and-{text}"
+
+
+def _car_scheme_seasons(team_name, number, colors):
+    """How many seasons in a row (this one included) a car has run in these
+    colors (its number's background)."""
+    bg = (colors or {}).get("bg")
+    n = 1
+    for year in range(current_year - 1, league_start_year - 1, -1):
+        found = None
+        for race in race_winner_history.get(year) or []:
+            r = next((x for x in (race or {}).get("results") or []
+                      if x.get("team") == team_name and str(x.get("number")) == str(number)), None)
+            if r:
+                found = (r.get("number_colors") or {}).get("bg")
+                break
+        if found and found == bg:
+            n += 1
+        else:
+            break
+    return n
+
+
+def build_sponsor_scheme_news():
+    """18. A car's familiar colors (its sponsor): an anniversary early in the
+    season, or the backer weighing its future when results are poor."""
+    picks = []
+    for t in get_news_active_team_list(require_chartered=False):
+        if is_user_team_data(t):
+            continue
+        for s in t.get("seats", []):
+            if is_inactive_seat(s) or not s.get("driver"):
+                continue
+            colors = s.get("number_colors") or get_number_colors_for_driver(s.get("driver"))
+            if not colors or not colors.get("bg"):
+                continue
+            seasons = _car_scheme_seasons(t.get("name"), s.get("number"), colors)
+            picks.append((t, s, colors, seasons))
+    def last_year_colors(t, s):
+        for race in race_winner_history.get(current_year - 1) or []:
+            r = next((x for x in (race or {}).get("results") or []
+                      if x.get("team") == t.get("name") and str(x.get("number")) == str(s.get("number"))), None)
+            if r:
+                return r.get("number_colors")
+        return None
+    if current_race <= 5:
+        hits = [p for p in picks if p[3] in (5, 10, 15, 20, 25, 30)]
+        if hits:
+            t, s, colors, seasons = max(hits, key=lambda p: (p[3], p[0].get("name")))
+            scheme = _news_scheme_name(colors)
+            return _news_story(f"The {scheme} #{s.get('number')} enters its {ordinal(seasons)} straight season in the same colors.",
+                               [f"Some looks become part of the sport. The {scheme} scheme has been on {t['name']}'s #{s.get('number')} since {current_year - seasons + 1}.",
+                                f"{s.get('driver')} carries those colors this season.", _news_cup_season_line(s.get("driver"))])
+        # A new look: the car ran in other colors last season (new sponsor).
+        changed = []
+        for t, s, colors, seasons in picks:
+            old = last_year_colors(t, s)
+            if seasons == 1 and old and old.get("bg") and _news_scheme_name(old) != _news_scheme_name(colors):
+                changed.append((t, s, colors, old))
+        if changed:
+            t, s, colors, old = sorted(changed, key=lambda x: (x[0].get("name"), str(x[1].get("number"))))[current_year % len(changed)]
+            return _news_story(f"New look for {t['name']}'s #{s.get('number')}: out goes the {_news_scheme_name(old)}, in comes {_news_scheme_name(colors)}.",
+                               [f"The #{s.get('number')} has new colors this season, and with them, word is, a new primary sponsor.",
+                                f"{s.get('driver')} drives the car this year.", _news_cup_season_line(s.get("driver"))])
+        return None
+    if current_race < 10:
+        return None
+    struggling = []
+    for t, s, colors, seasons in picks:
+        st = season_stats.get(s.get("driver")) or {}
+        if seasons >= 2 and st.get("starts", 0) >= 8:
+            avg = st.get("finish_total", 0) / st["starts"]
+            if avg >= 24:
+                struggling.append((avg, t, s, colors, seasons))
+    if not struggling:
+        return None
+    avg, t, s, colors, seasons = max(struggling, key=lambda x: (x[0], x[1].get("name")))
+    scheme = _news_scheme_name(colors)
+    return _news_story(f"Sources: the longtime backer of the {scheme} #{s.get('number')} is weighing its future with {t['name']}.",
+                       [f"The {scheme} colors have been on the #{s.get('number')} for {news_plural(seasons, 'season')}, "
+                        f"but with {s.get('driver')} averaging a {round(avg, 1)} finish, the sponsor is said to be taking a hard look.",
+                        f"{t['name']} declined to comment.", _news_cup_season_line(s.get("driver"))])
+
+
+def build_farewell_tour_news():
+    """20. A retiring driver's last visit to a track where he's won."""
+    race = _upcoming_cup_race()
+    if not race:
+        return None
+    track = _news_track_of(race)
+    eligible = get_news_eligible_driver_names()
+    last_visit = not any(_news_track_of(r) == track for r in schedule[current_race + 1:])
+    best = None
+    for move in pending_announced_retirement_moves:
+        name = move.get("driver")
+        if move.get("retire_after_year") != current_year or name not in eligible or is_driver_injured(name):
+            continue
+        wins = _news_track_win_counts(track).get(name, 0)
+        if wins and (best is None or wins > best[1]):
+            best = (name, wins)
+    if not best:
+        return None
+    name, wins = best
+    he = get_pronoun(name, "subject")
+    return _news_story(
+        f"{name}'s farewell tour stops at {track}, where {he}'s won {news_plural(wins, 'time')}.",
+        [f"This is {name}'s final Cup season, and this week is "
+         + (f"{get_pronoun(name, 'possessive')} last Cup start at {track}." if last_visit
+            else f"one of {get_pronoun(name, 'possessive')} last visits to {track}."),
+         f"{_ln(name)} has {news_plural(wins, 'Cup win')} there.",
+         _news_cup_season_line(name),
+         f"“This place has been good to me. I want to go out with one more good run here,” {_ln(name)} said."])
+
+
+def build_crossover_news():
+    """23. An EV or International Series regular in Cup, or an EV regular
+    winning in the National or Truck Series."""
+    race = _last_cup_race()
+    if race:
+        for r in sorted(race.get("results") or [], key=lambda x: x.get("position") or 99):
+            src = get_lower_series_source(r.get("driver")) or {}
+            if src.get("road_ringer"):
+                continue
+            home = "ev" if is_ev_specialist(src) else extra_series_of(src)
+            if home:
+                name = r["driver"]
+                return _news_story(
+                    f"{get_series_name(home)} regular {name} made a Cup start at {race.get('track')} and finished {_pos_text(r.get('position'))}.",
+                    [f"{name} stepped into the #{r.get('number')} for {r.get('team')}.", news_lower_series_summary(name)])
+    for key in ("national", "truck"):
+        if not is_series_enabled(key):
+            continue
+        res = lower_series_last_result(key) or {}
+        if not _recent_lower_result(res):
+            continue
+        rows = res.get("full_results") or res.get("results") or []
+        win = next((x for x in rows if x.get("position") == 1), None)
+        if not win:
+            continue
+        src = get_lower_series_source(win.get("driver")) or {}
+        home = "ev" if is_ev_specialist(src) else extra_series_of(src)
+        if home:
+            name = win["driver"]
+            return _news_story(f"{get_series_name(home)} regular {name} wins in the {get_series_name(key)} at {res.get('track') or 'last week'}.",
+                               [f"{name} usually races in the {get_series_name(home)}, but made the most of a {get_series_name(key)} start.",
+                                news_lower_series_summary(name)])
+    return None
+
+
+def build_ban_return_news():
+    """24. A driver back from a suspension this week."""
+    eligible = get_news_eligible_driver_names()
+    for s in reversed(suspension_history):
+        if s.get("year") != current_year:
+            continue
+        name = s.get("driver")
+        if (s.get("race_index") or 0) + (s.get("races") or 0) + 1 != current_race or name not in eligible or is_driver_suspended(name):
+            continue
+        races = s.get("races") or 1
+        return _news_story(
+            f"{name} returns from {get_pronoun(name, 'possessive')} {races}-race suspension this week.",
+            [f"{name} was suspended after {s.get('race')}"
+             + (f" following contact with {s['victim']}." if s.get("victim") else ".")
+             + (f" The reason: {s.get('reason')}." if s.get("reason") else ""),
+             _news_cup_season_line(name),
+             f"“I've had time to think about it. I'm ready to get back to racing,” {_ln(name)} said."])
+    return None
+
+
+def build_by_the_numbers_news():
+    """25. The season so far in numbers (one of several angles)."""
+    races = _season_races()
+    if len(races) < 5:
+        return None
+    import re as _re
+    n = len(races)
+    winners = [r.get("winner") for r in races if r.get("winner")]
+    poles = {r.get("pole") for r in races if r.get("pole")}
+    lead_changes = [(r.get("lead_changes") or 0, r) for r in races]
+    cautions = []
+    for r in races:
+        m = _re.search(r"Cautions: (\d+)", r.get("article") or "")
+        if m:
+            cautions.append((int(m.group(1)), r))
+    starts = [(_news_finish(r, r.get("winner")) or {}).get("start") for r in races]
+    starts = [(s, r) for s, r in zip(starts, races) if isinstance(s, int)]
+    dnfs = sum(1 for r in races for x in r.get("results") or [] if str(x.get("status") or "").startswith("DNF"))
+    first_timers = [r.get("winner") for r in races if r.get("first_time_winner")]
+    angles = []
+    if winners:
+        angles.append((f"By the numbers: {news_plural(len(set(winners)), 'different winner')} in {news_plural(n, 'race')} this season.",
+                       f"{len(set(winners))} drivers have won at least once so far. "
+                       + (f"{len(first_timers)} of them were first-time winners." if first_timers else "")))
+    if lead_changes:
+        top, race = max(lead_changes, key=lambda x: x[0])
+        total = sum(x for x, _ in lead_changes)
+        angles.append((f"By the numbers: {total:,} lead changes through {news_plural(n, 'race')}.",
+                       f"The most in one race: {top}, at {race.get('track')}. That's {round(total / n, 1)} a race."))
+    if cautions:
+        total = sum(c for c, _ in cautions)
+        top, race = max(cautions, key=lambda x: x[0])
+        angles.append((f"By the numbers: {total} cautions in {news_plural(len(cautions), 'race')}, {round(total / len(cautions), 1)} a race.",
+                       f"{race.get('track')} had the most, with {top}."))
+    if starts:
+        deep, race = max(starts, key=lambda x: x[0])
+        avg = round(sum(s for s, _ in starts) / len(starts), 1)
+        angles.append((f"By the numbers: this season's winners have started {avg} on average.",
+                       f"The deepest any winner has come from: {_pos_text(deep)}, {race.get('winner')} at {race.get('track')}."))
+    if poles:
+        angles.append((f"By the numbers: {news_plural(len(poles), 'different pole-sitter')} in {news_plural(n, 'race')}.",
+                       f"{sum(1 for r in races if r.get('pole') and r.get('pole') == r.get('winner'))} of those races were won from the pole."))
+    angles.append((f"By the numbers: {dnfs} DNFs through {news_plural(n, 'race')} this season.",
+                   f"That's {round(dnfs / n, 1)} cars a race that didn't make it to the end."))
+    random.shuffle(angles)
+    headline, body = angles[0]
+    extra = [a[0].replace("By the numbers: ", "").rstrip(".") for a in angles[1:4]]
+    return _news_story(headline, [body, "Other numbers to know: " + "; ".join(extra) + "." if extra else None])
+
+
+def build_track_record_watch_news():
+    """26. An active driver who can tie or break a track's wins record."""
+    race = _upcoming_cup_race()
+    if not race:
+        return None
+    track = _news_track_of(race)
+    counts = _news_track_win_counts(track)
+    if not counts:
+        return None
+    record = max(counts.values())
+    holders = sorted(n for n, c in counts.items() if c == record)
+    eligible = get_news_eligible_driver_names()
+    for name in sorted(eligible, key=lambda n: -counts.get(n, 0)):
+        mine = counts.get(name, 0)
+        if mine < 2 or is_driver_injured(name) or is_driver_suspended(name):
+            continue
+        others = [h for h in holders if h != name]
+        if mine == record - 1:
+            return _news_story(f"{name} can tie the {track} record this week with {get_pronoun(name, 'possessive')} {ordinal(record)} win there.",
+                               [f"The record for Cup wins at {track} is {record}, held by {', '.join(holders)}. {name} has {mine}.",
+                                _news_cup_season_line(name)])
+        if mine == record and others:
+            return _news_story(f"{name} can break the {track} record this week.",
+                               [f"{name} shares the record for Cup wins at {track} with {', '.join(others)}, at {record}. One more and it's {get_pronoun(name, 'possessive')} alone.",
+                                _news_cup_season_line(name)])
+    return None
+
+
 def generate_weekly_nascar_news(count=None, offseason_year=None):
     # After silly season runs, current_race is reset to 0 but the year has
     # already advanced -- check the *previous* year for offseason events.
@@ -20470,6 +21289,25 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
         ("BUSINESS", lambda: build_team_expansion_news(sorted_standings)),
         ("BUSINESS", lambda: build_new_investor_news(sorted_standings)),
         ("BUSINESS", lambda: build_driver_owner_news(sorted_standings)),
+        ("MILESTONES", build_breakthrough_watch_news),
+        ("RACE PREVIEW", build_defending_winner_news),
+        ("STATS", build_pole_streak_news),
+        ("RACE PREVIEW", build_ringer_deal_news),
+        ("RACE PREVIEW", build_one_off_news),
+        ("RACE RESULTS", build_strategy_win_news),
+        ("STANDINGS", build_regular_season_title_news),
+        ("GARAGE REPORT", build_teammate_tension_news),
+        ("STANDINGS", build_small_team_news),
+        ("MILESTONES", build_ironman_news),
+        ("ROOKIES", build_rookie_first_news),
+        ("TECH & STRATEGY", build_rnd_result_news),
+        ("BUSINESS", build_new_team_news),
+        ("BUSINESS", build_sponsor_scheme_news),
+        ("CAREER", build_farewell_tour_news),
+        ("INTERNATIONAL", build_crossover_news),
+        ("OFFICIATING", build_ban_return_news),
+        ("STATS", build_by_the_numbers_news),
+        ("STATS", build_track_record_watch_news),
     ]
     # Rumors about AI roster moves only make sense when silly season runs,
     # and charter stories only when there's a charter system.
@@ -37111,6 +37949,9 @@ def extra_series_of(source):
     key), else None."""
     if not isinstance(source, dict):
         return None
+    if source.get("road_ringer"):
+        home = ringer_home_series()
+        return home if home and home in (extra_series_defs or {}) else None
     key = source.get("series_only")
     return key if key and key in (extra_series_defs or {}) else None
 
@@ -37610,6 +38451,8 @@ def get_extra_series_pool(key):
         d = get_driver_data(name)
         if d and d.get("series_only") == key:
             pool[name] = d
+    if ringer_home_series() == key:
+        pool.update(road_ringer_free_drivers())
     return pool
 
 
@@ -37632,7 +38475,9 @@ def _pick_extra_full_timers(key, pool):
             return (stats.get("championships", 0) or 0) * 20 + (stats.get("wins", 0) or 0) + (stats.get("starts", 0) or 0) / 100
         ranked = sorted(pool, key=lambda n: (n not in last, -fame(n), n))
         return ranked[:target]
-    ranked = sorted(pool, key=lambda n: (n not in last, -(pool[n] or {}).get("skill", 0), n))
+    # Road course ringers based here always race it (ringer_home_series()).
+    ranked = sorted(pool, key=lambda n: (not (pool[n] or {}).get("road_ringer"), n not in last,
+                                         -(pool[n] or {}).get("skill", 0), n))
     adults = [n for n in ranked if (pool[n] or {}).get("age", 99) >= EXTRA_SERIES_MIN_AGE]
     return adults[:target]
 
@@ -43730,17 +44575,33 @@ def build_lower_rising_star_news():
             continue
         for row in get_lower_series_standings_rows(key, year=current_year)[:5]:
             src = get_lower_series_source(row["driver"]) or {}
-            if src.get("age", 99) <= 25 and row.get("wins", 0) >= 3 and (best is None or row["wins"] > best[1]["wins"]):
+            need = 3 if key == "arca" else 4
+            if src.get("age", 99) <= 27 and row.get("wins", 0) >= need and (best is None or row["wins"] > best[1]["wins"]):
                 best = (key, row)
     if not best:
         return None
     key, row = best
     name = row["driver"]
-    suitors = random.sample([t.get("name") for t in get_news_active_team_list(require_chartered=True)], k=2) if len(get_news_active_team_list(require_chartered=True)) >= 2 else []
+    # Cup seats that could open: drivers in the last year of a deal who
+    # aren't running well, on a team running the prospect's make first.
+    points = {r.get("driver"): r.get("position") or 99 for r in get_news_sorted_standings()}
+    make = (get_lower_series_source(name) or {}).get("manufacturer")
+    openings = []
+    for t in get_news_active_team_list(require_chartered=False):
+        if is_user_team_data(t):
+            continue
+        for seat in t.get("seats", []):
+            d = get_driver_data(seat.get("driver")) if seat.get("driver") else None
+            if d and not is_inactive_seat(seat) and (d.get("contract_years") or 0) <= 1 and points.get(d["name"], 99) > 15:
+                openings.append((t.get("manufacturer") != make, -points.get(d["name"], 99), t.get("name"), seat, d))
+    openings.sort(key=lambda x: (x[0], x[1], x[2]))
+    suitors = [o[2] for o in openings[:2]]
     return _news_story(
         f"Is {name} ready for Cup? {get_pronoun(name, 'subject').capitalize()} has {row['wins']} {get_series_name(key)} wins this year.",
         [f"{name} is {_pos_text(row.get('position'))} in {get_series_name(key)} points with {row['wins']} wins.",
-         (f"{suitors[0]} and {suitors[1]} are said to be keeping an eye on {get_pronoun(name, 'object')}." if suitors else None),
+         (f"{suitors[0]}{' and ' + suitors[1] if len(suitors) > 1 else ''} {'are' if len(suitors) > 1 else 'is'} said to be keeping an eye on {get_pronoun(name, 'object')}"
+          + (f": {openings[0][4]['name']}, in the last year of {get_pronoun(openings[0][4]['name'], 'possessive')} deal in the #{openings[0][3].get('number')}, is {_pos_text(-openings[0][1])} in Cup points." if openings[0][1] > -99 else ".")
+          if suitors else "No Cup seat looks open for next season yet, but a run like this gets noticed."),
          f"At {(get_lower_series_source(name) or {}).get('age', '?')}, {_ln(name)} also has {news_plural(row.get('top5', 0), 'top-5')} in {news_plural(row.get('starts', 0), 'start')}.",
          f"“I'm just trying to win races where I am. If the call comes, I'll be ready,” {_ln(name)} said."])
 
@@ -43751,7 +44612,9 @@ def build_manufacturer_drought_news():
     if len(history) < 12:
         return None
     team_make = {t.get("name"): t.get("manufacturer") for t in teams}
-    makes = {m for m in team_make.values() if m}
+    # Only makes racing now (not one that's left, or only on a closed team).
+    makes = set(get_active_manufacturers()) & {t.get("manufacturer") for t in teams
+                                               if not t.get("closed") and get_race_eligible_seats(t)}
     since, first_seen = {}, {}
     for i, (_y, race) in enumerate(history):
         for r in race.get("results") or []:
@@ -43773,7 +44636,8 @@ def build_manufacturer_drought_news():
         return _news_story(
             f"{make} is still looking for its first Cup win, {n} races in.",
             [f"{make} hasn't won a Cup race yet in {n} tries.",
-             f"{news_plural(sum(1 for t in teams if t.get('manufacturer') == make), 'team')} {'runs' if sum(1 for t in teams if t.get('manufacturer') == make) == 1 else 'run'} {make} cars in the Cup Series.",
+             (lambda k: f"{news_plural(k, 'team')} {'runs' if k == 1 else 'run'} {make} cars in the Cup Series.")(
+                 sum(1 for t in teams if t.get('manufacturer') == make and not t.get('closed') and get_race_eligible_seats(t))),
              f"{make} officials say they're working with their teams on more speed."])
     last_year, last_race = history[since[make]]
     rows = get_news_sorted_standings()
