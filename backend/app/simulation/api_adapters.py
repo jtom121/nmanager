@@ -253,6 +253,10 @@ def api_view_teams():
                 "skill": driver_data.get("skill") if driver_data else None,
                 "age": driver_data.get("age") if driver_data else None,
             })
+        for e in engine.team_daytona_one_offs(team_data.get("name")):
+            driver_data = engine.get_driver_data(e["driver"]) or {}
+            rows.append({"number": e["number"], "driver": e["driver"], "status": engine.one_off_race_name().upper(),
+                         "skill": driver_data.get("skill"), "age": driver_data.get("age")})
         visible_team_rows.append({
             "name": team_data.get("name"),
             "manufacturer": team_data.get("manufacturer", "Unknown"),
@@ -5879,7 +5883,7 @@ def api_team_lookup(query: str):
         if not current_team.get("closed"):
             for e in engine.team_daytona_one_offs(current_team.get("name")):
                 current_lineup.append({
-                    "number": e["number"], "driver": e["driver"], "status": "Daytona 500 only",
+                    "number": e["number"], "driver": e["driver"], "status": engine.one_off_race_name().upper(),
                     "skill": (engine.get_driver_data(e["driver"]) or {}).get("skill"),
                 })
 
@@ -9313,6 +9317,7 @@ SERIES_SETTING_LABELS = {
     "nationality_mix": "nationalities", "home_states": "home states",
     "qualifying_format": "qualifying format", "heat_races": "heat races",
     "require_full_time": "require full-time", "road_course_ringers": "road course ringers",
+    "one_offs": "one-offs", "one_off_race": "one-off race",
     "heat_points": "heat race points", "heat_points_table": "heat race points table",
 }
 # Changing these mid-Chase/Playoffs would leave its field in a state that
@@ -9331,6 +9336,8 @@ def _series_settings_row(key):
     settings = {name: engine.get_series_setting(key, name) for name in SERIES_SETTING_LABELS}
     settings["points"] = list(engine.series_points_table(key))
     settings["heat_points_table"] = engine.heat_race_points_table(key)
+    if key == "cup":
+        settings["one_off_race_options"] = engine.one_off_race_options()
     settings["stage_points"] = list(engine.series_stage_points_table(key))
     custom_points = (list(engine.POINTS_SYSTEM) != list(engine.DEFAULT_POINTS_SYSTEM)) if key == "cup" \
         else bool(engine.get_series_setting(key, "points"))
@@ -9559,6 +9566,15 @@ def api_update_series_settings(key, data):
             changed.append("nations represented")
         if "road_course_ringers" in data and key != "cup":
             raise ValueError("Road course ringers are a Cup Series setting.")
+        if ("one_offs" in data or "one_off_race" in data) and key != "cup":
+            raise ValueError("One-offs are a Cup Series setting.")
+        if "one_off_race" in data:
+            race = str(data.pop("one_off_race") or "")
+            if race not in engine.one_off_race_options():
+                raise ValueError("Pick a race on the Cup schedule.")
+            if race != engine.get_series_setting(key, "one_off_race"):
+                set_(key, "one_off_race", race)
+                changed.append(f"one-off race {race}")
         if "heat_points_table" in data:
             table = data.pop("heat_points_table")
             if table is None:
@@ -9572,7 +9588,7 @@ def api_update_series_settings(key, data):
                 set_(key, "heat_points_table", table)
             changed.append("heat race points table")
         for name in ("stages", "stage_cautions", "double_points_finale", "playoff_points",
-                     "require_full_time", "road_course_ringers", "heat_points"):
+                     "require_full_time", "road_course_ringers", "heat_points", "one_offs"):
             if name in data:
                 value = bool(data.pop(name))
                 if value != bool(engine.get_series_setting(key, name)):
@@ -10537,7 +10553,8 @@ def api_editor_update_team(team_name: str, updates: dict):
 
 def api_daytona_one_off_drivers():
     """Drivers the Editor can put in a Daytona 500 one-off car."""
-    return {"open": engine.daytona_one_off_open(), "drivers": engine.daytona_one_off_driver_choices()}
+    return {"open": engine.daytona_one_off_open(), "race": engine.one_off_race_name(),
+            "drivers": engine.daytona_one_off_driver_choices()}
 
 
 def api_editor_get_silly_season_events():

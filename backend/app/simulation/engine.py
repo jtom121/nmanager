@@ -23094,7 +23094,7 @@ def build_race_entry_list(session):
 
     if track.get("type") == "road_course" and get_series_setting("cup", "road_course_ringers"):
         replacement_notes.extend(apply_road_course_ringers(session, entries))
-    if is_daytona_500_track(track):
+    if session.get("race_index", current_race) == one_off_race_index() and current_race == one_off_race_index():
         replacement_notes.extend(add_daytona_500_one_off_entries(entries, already_used_drivers))
 
     session["entry_list"] = entries
@@ -38840,6 +38840,10 @@ def series_setting_defaults(key):
         # Cup Series: a weak car's driver can hand the car to a road-course
         # specialist on road courses (NMBeta 0.0.9.8).
         "road_course_ringers": False,
+        # Cup Series: a team or two runs an extra car with an accomplished
+        # driver without a ride, in one race a season (NMBeta 0.0.10.0).
+        "one_offs": key == "cup",
+        "one_off_race": "Daytona 500",
         **BUILTIN_SERIES_SETTING_DEFAULTS.get(key, {}),
     }
 
@@ -45191,10 +45195,29 @@ daytona_one_off_plan = {}
 MAX_DAYTONA_ONE_OFFS_PER_TEAM = 2
 
 
+def one_off_race_name():
+    """The race one-offs run in (Commissioner: Cup "One-Off Race")."""
+    return get_series_setting("cup", "one_off_race") or "Daytona 500"
+
+
+def one_off_race_index():
+    """Schedule index of the race one-off cars run in this season, or None
+    (one-offs off, or that race isn't on the schedule)."""
+    if not get_series_setting("cup", "one_offs"):
+        return None
+    name = one_off_race_name()
+    return next((i for i, r in enumerate(schedule) if get_race_display_name(r) == name), None)
+
+
+def one_off_race_options():
+    return list(dict.fromkeys(get_race_display_name(r) for r in schedule))
+
+
 def daytona_one_off_open():
-    """True while this season's Daytona 500 is still to come (its week)."""
-    return (current_race == 0 and is_daytona_500(0)
-            and not (len(race_history) > 0 and race_history[0]))
+    """True in the one-off race's week, before it's run."""
+    idx = one_off_race_index()
+    return (idx is not None and current_race == idx
+            and not (len(race_history) > idx and race_history[idx]))
 
 
 def _cup_numbers_in_use():
@@ -45215,7 +45238,9 @@ def daytona_one_off_number(team_data, taken):
 
 
 def _plan_daytona_one_offs():
-    rng = random.Random(f"d500-one-off:{league_rng_key()}:{current_year}")
+    race = one_off_race_name()
+    rng = random.Random(f"d500-one-off:{league_rng_key()}:{current_year}"
+                        + ("" if race == "Daytona 500" else f":{race}"))
     plan, used, taken = [], set(), set()
     candidates = daytona_one_off_candidates(used)
     for chance in DAYTONA_ONE_OFF_CHANCES:
@@ -45247,8 +45272,9 @@ def daytona_one_off_entries():
     global daytona_one_off_plan
     if not daytona_one_off_open():
         return []
-    if not isinstance(daytona_one_off_plan, dict) or daytona_one_off_plan.get("year") != current_year:
-        daytona_one_off_plan = {"year": current_year, "entries": _plan_daytona_one_offs()}
+    if not isinstance(daytona_one_off_plan, dict) or daytona_one_off_plan.get("year") != current_year \
+            or daytona_one_off_plan.get("race", "Daytona 500") != one_off_race_name():
+        daytona_one_off_plan = {"year": current_year, "race": one_off_race_name(), "entries": _plan_daytona_one_offs()}
     return daytona_one_off_plan["entries"]
 
 
@@ -45270,11 +45296,11 @@ def set_team_daytona_one_offs(team_data, rows):
     (Editor). Returns an error message, or None."""
     global daytona_one_off_plan
     if not daytona_one_off_open():
-        return "Daytona 500 one-offs can only be changed before this season's Daytona 500."
+        return f"One-offs can only be changed in the {one_off_race_name()}'s week, before it's run."
     name = team_data.get("name")
     rows = [r for r in (rows or []) if str(r.get("driver") or "").strip() or str(r.get("number") or "").strip()]
     if len(rows) > MAX_DAYTONA_ONE_OFFS_PER_TEAM:
-        return f"A team can run at most {MAX_DAYTONA_ONE_OFFS_PER_TEAM} Daytona 500 one-offs."
+        return f"A team can run at most {MAX_DAYTONA_ONE_OFFS_PER_TEAM} one-offs."
     others = [e for e in daytona_one_off_entries() if e.get("team") != name]
     choices = set(daytona_one_off_driver_choices())
     in_use = _cup_numbers_in_use() | {str(e.get("number")) for e in others}
@@ -45283,20 +45309,20 @@ def set_team_daytona_one_offs(team_data, rows):
         driver = str(r.get("driver") or "").strip()
         raw = str(r.get("number") or "").strip()
         if not driver:
-            return "Pick a driver for each Daytona 500 one-off."
+            return "Pick a driver for each one-off."
         if driver not in choices:
             return f"{driver} can't run a one-off (he has a Cup ride, is hurt or suspended, or isn't on the Cup list)."
         if driver in seen_drivers:
             return f"{driver} is already in another one-off car."
         if not raw.isdigit():
-            return "Each Daytona 500 one-off needs a car number."
+            return "Each one-off needs a car number."
         number = raw if (len(raw) > 1 and raw.startswith("0")) else int(raw)
         if str(number) in in_use or str(number) in seen_numbers:
             return f"#{number} is already in use. Pick a different number."
         seen_numbers.add(str(number))
         seen_drivers.add(driver)
         clean.append({"team": name, "number": number, "driver": driver})
-    daytona_one_off_plan = {"year": current_year, "entries": others + clean}
+    daytona_one_off_plan = {"year": current_year, "race": one_off_race_name(), "entries": others + clean}
     return None
 
 
@@ -45338,7 +45364,7 @@ def add_daytona_500_one_off_entries(entries, used):
         })
         c = career_stats.get(name) or {}
         notes.append(f"{name} ({news_plural(c.get('wins', 0), 'career win')}) runs a one-off #{number} for "
-                     f"{team_data.get('name')} in the Daytona 500.")
+                     f"{team_data.get('name')} in the {one_off_race_name()}.")
     return notes
 
 

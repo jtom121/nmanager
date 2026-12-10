@@ -517,6 +517,22 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
           <ToggleSetting value={!!st.road_course_ringers} onChange={(v) => set({ road_course_ringers: v })} />
         </SettingRow>
       )}
+      {isCup && (
+        <SettingRow label="One-Offs"
+          note="A team or two may run an extra car for one race with an accomplished driver who has no Cup ride.">
+          <ToggleSetting value={!!st.one_offs} onChange={(v) => set({ one_offs: v })} />
+        </SettingRow>
+      )}
+      {isCup && st.one_offs && (
+        <SettingRow label="One-Off Race">
+          <select className="setting-select" value={st.one_off_race || 'Daytona 500'}
+            onChange={(e) => set({ one_off_race: e.target.value })}>
+            {[...new Set([st.one_off_race || 'Daytona 500', ...(st.one_off_race_options || [])])].map((r) => (
+              <option key={r} value={r}>{r}</option>
+            ))}
+          </select>
+        </SettingRow>
+      )}
     </>
   );
 

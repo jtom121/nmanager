@@ -495,8 +495,8 @@ function TeamOwnersEditor({ team, edits, setEdits }) {
   );
 }
 
-// This season's Daytona 500-only cars for a team (shown in Daytona week,
-// before the 500): number and driver for each, up to two.
+// This season's one-off cars for a team (shown in the one-off race's week,
+// before it's run): number and driver for each, up to two.
 function DaytonaOneOffsEditor({ team, edits, setEdits }) {
   const { data: pool } = useApiData(() => api.editorDaytonaOneOffDrivers(), []);
   const rows = edits.daytona_one_offs ?? (team.daytona_one_offs || []).map((e) => ({ number: String(e.number), driver: e.driver }));
@@ -505,8 +505,8 @@ function DaytonaOneOffsEditor({ team, edits, setEdits }) {
   const drivers = pool?.drivers || [];
   return (
     <div style={{ marginTop: '0.25rem', marginBottom: '0.5rem' }}>
-      <div className="section-heading" style={{ fontSize: '1.1rem' }}>DAYTONA 500 ONE-OFF</div>
-      {rows.length === 0 && <p className="muted" style={{ margin: '0 0 0.375rem' }}>No extra car for the Daytona 500.</p>}
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>{(pool?.race || 'Daytona 500').toUpperCase()} ONE-OFF</div>
+      {rows.length === 0 && <p className="muted" style={{ margin: '0 0 0.375rem' }}>No extra car for the {pool?.race || 'Daytona 500'}.</p>}
       {rows.map((r, i) => (
         <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.375rem' }}>
           <NumberBadge number={r.number || '?'} size="sm" />
