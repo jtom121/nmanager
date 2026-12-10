@@ -3282,6 +3282,7 @@ def api_run_silly_season():
     engine.reset_chase_state()
     engine.advance_to_next_year()
     engine.player_people_new_season()
+    engine.record_minor_signings(completed_year)
 
     return {
         "completed_year": completed_year,
@@ -5556,6 +5557,23 @@ def build_offseason_recap(year, events, recap):
                            "detail": f"{who} signs a contract extension to stay in the {number} car through {year + years}.",
                            **_recap_car_badge(team, number, (after, before))})
 
+    minor = []
+    for row in (engine.minor_signings_history or {}).get(str(year)) or []:
+        driver, team, number = row.get("driver"), row.get("team"), row.get("number")
+        last = _recap_last_name(driver)
+        if row.get("kind") == "one_off":
+            c = engine.career_stats.get(driver) or {}
+            wins = c.get("wins") or 0
+            detail = (f"{last} ({_recap_plural(wins, 'career win')}) runs a one-off in the {number} car "
+                      f"in the {row.get('race') or 'Daytona 500'}.")
+        elif row.get("kind") == "ringer":
+            detail = (f"The road-racing specialist drives the {number} car on road courses, "
+                      f"in place of {row.get('replacing')}.")
+        else:
+            detail = f"{last} will run a part-time schedule in the {number} car."
+        minor.append({"headline": f"{team} signs {driver}.", "detail": detail,
+                      **_recap_car_badge(team, number, (after, before))})
+
     lineups = (after, before)
     charter = [_recap_charter_card(ev.get("text"), lineups)
                for ev in texts_by_cat.get("charter", []) + texts_by_cat.get("ownership", [])]
@@ -5654,6 +5672,7 @@ def build_offseason_recap(year, events, recap):
         "retirements": retirements,
         "signings": signings,
         "extensions": extensions,
+        "minor_signings": minor,
         "development": development,
         "free_agents": free_agents,
         "other": other,
@@ -9973,6 +9992,8 @@ def api_editor_get_teams():
                 for entry in engine.DAYTONA_2027_SPECIAL_ENTRIES
                 if entry[0] == t.get("name") and str(entry[1]) == str(seat.get("number"))
             ] + [str(e["number"]) for e in one_offs if e.get("team") == t.get("name")],
+            # The number the team's one-off cars run (kept year to year).
+            "one_off_number": t.get("one_off_number"),
             # This season's Daytona 500-only cars (None outside Daytona week).
             "daytona_one_offs": ([{"number": e["number"], "driver": e["driver"]} for e in one_offs
                                   if e.get("team") == t.get("name")] if one_off_open else None),
@@ -10212,6 +10233,10 @@ def api_editor_add_car_to_team(team_name: str):
     seats = team_data.setdefault("seats", [])
     if sum(1 for s in seats if not engine.is_inactive_seat(s)) >= engine.MAX_TEAM_CARS:
         return None, f"'{team_name}' already has the maximum of {engine.MAX_TEAM_CARS} cars."
+    one_offs = len(engine.team_daytona_one_offs(team_name))
+    if one_offs and sum(1 for s in seats if not engine.is_inactive_seat(s)) + one_offs >= engine.MAX_TEAM_CARS:
+        return None, (f"'{team_name}' is at the {engine.MAX_TEAM_CARS}-car limit counting its "
+                      f"{engine.one_off_race_name()} one-off{'s' if one_offs != 1 else ''}. Remove one to add a car.")
 
     # The team's unused (inactive) car comes back first, under its number.
     inactive_seat = next((s for s in seats if engine.is_inactive_seat(s)), None)
@@ -10309,6 +10334,10 @@ def _editor_car_number_conflicts(team_data, seat_updates):
                 for entry in engine.DAYTONA_2027_SPECIAL_ENTRIES:
                     if entry[0] == other.get("name") and str(entry[1]) == str(seat.get("number")):
                         owners.setdefault(_editor_number_key(entry[2]), other.get("name"))
+    # This week's one-off cars (this team's too) hold their numbers.
+    for e in engine.current_one_off_plan():
+        owners.setdefault(_editor_number_key(e.get("number")),
+                          f"the {engine.one_off_race_name()} one-off for {e.get('team')}")
     conflicts = []
     final_numbers = {}
     for seat in team_data.get("seats", []):
@@ -10403,6 +10432,10 @@ def api_editor_update_team(team_name: str, updates: dict):
         if projected > limit and projected > engine.get_charter_count(team_data):
             return None, f"'{team_data.get('name')}' can have at most {limit} charter{'s' if limit != 1 else ''} (Commissioner setting)."
 
+    if "one_off_number" in updates and updates["one_off_number"] is not None:
+        one_off_error = engine.set_team_one_off_number(team_data, updates["one_off_number"])
+        if one_off_error:
+            return None, one_off_error
     if "daytona_one_offs" in updates and updates["daytona_one_offs"] is not None:
         one_off_error = engine.set_team_daytona_one_offs(team_data, updates["daytona_one_offs"])
         if one_off_error:

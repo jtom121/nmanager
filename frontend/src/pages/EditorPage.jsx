@@ -446,7 +446,12 @@ export function carNumberConflicts(team, edits, allTeams) {
   if (!Object.keys(changed).length) return {};
   const owners = {};
   (allTeams || []).forEach((t) => {
-    if (t.name === team.name || t.is_closed) return;
+    if (t.is_closed) return;
+    // This week's one-off cars hold their numbers too (this team's included).
+    (t.daytona_one_offs || []).forEach((e) => {
+      const k = numberKey(e.number); if (!(k in owners)) owners[k] = `the one-off for ${t.name}`;
+    });
+    if (t.name === team.name) return;
     activeSeats(t).forEach((s) => { const k = numberKey(s.number); if (!(k in owners)) owners[k] = t.name; });
     (t.reserved_numbers || []).forEach((n) => { const k = numberKey(n); if (!(k in owners)) owners[k] = t.name; });
   });
@@ -497,32 +502,111 @@ function TeamOwnersEditor({ team, edits, setEdits }) {
 
 // This season's one-off cars for a team (shown in the one-off race's week,
 // before it's run): number and driver for each, up to two.
-function DaytonaOneOffsEditor({ team, edits, setEdits }) {
-  const { data: pool } = useApiData(() => api.editorDaytonaOneOffDrivers(), []);
-  const rows = edits.daytona_one_offs ?? (team.daytona_one_offs || []).map((e) => ({ number: String(e.number), driver: e.driver }));
-  const setRows = (next) => setEdits((p) => ({ ...p, daytona_one_offs: next }));
+// Numbers other cars hold, as { number: who } -- what a team's one-off
+// number and one-off cars can't use (the backend makes the same checks).
+function oneOffTakenNumbers(team, allTeams) {
+  const taken = {};
+  (allTeams || []).forEach((t) => {
+    if (t.is_closed) return;
+    activeSeats(t).forEach((s) => { taken[numberKey(s.number)] = t.name === team.name ? 'another of this team’s cars' : t.name; });
+    if (t.name !== team.name) {
+      (t.reserved_numbers || []).forEach((n) => { taken[numberKey(n)] = taken[numberKey(n)] || t.name; });
+      (t.daytona_one_offs || []).forEach((e) => { taken[numberKey(e.number)] = `the one-off for ${t.name}`; });
+      if (t.one_off_number != null && t.one_off_number !== '') {
+        const k = numberKey(t.one_off_number);
+        taken[k] = taken[k] || `${t.name} (its one-off number)`;
+      }
+    }
+  });
+  return taken;
+}
+
+// Problems with a team's one-off edits: its one-off number, its one-off
+// cars' numbers (the first car runs the one-off number), and the car limit.
+export function oneOffProblems(team, edits, allTeams) {
+  const taken = oneOffTakenNumbers(team, allTeams);
+  const own = edits.one_off_number ?? (team.one_off_number != null ? String(team.one_off_number) : '');
+  const numberProblem = own && numberKey(own) in taken ? `#${numberKey(own)} is already used by ${taken[numberKey(own)]}.` : null;
+  const rows = edits.daytona_one_offs ?? [];
+  const seen = own ? { [numberKey(own)]: true } : {};
+  const byRow = rows.map((r, i) => {
+    if (i === 0 || !r.number) return null;
+    const k = numberKey(r.number);
+    if (k in taken) return `#${k} is already used by ${taken[k]}.`;
+    if (seen[k]) return `#${k} is on another of this team’s one-offs.`;
+    seen[k] = true;
+    return null;
+  });
+  const limit = team.max_cars ?? 4;
+  const cars = activeSeats(team).length;
+  const room = Math.max(0, limit - cars);
+  const overLimit = edits.daytona_one_offs && rows.length > 0 && cars + rows.length > limit
+    ? `${team.name} has ${cars} car${cars === 1 ? '' : 's'} and teams are capped at ${limit}, so it has room for ${room || 'no'} one-off${room === 1 ? '' : 's'}.`
+    : null;
+  return { numberProblem, byRow, overLimit, any: !!numberProblem || !!overLimit || byRow.some(Boolean) };
+}
+
+// A team's one-off car: the number it always runs (kept year to year
+// unless a full-time car takes it), and in the one-off race's week the
+// cars it's running, up to two (the first runs the one-off number).
+function OneOffEditor({ team, edits, setEdits, allTeams }) {
+  const week = Array.isArray(team.daytona_one_offs);
+  const { data: pool } = useApiData(() => (week ? api.editorDaytonaOneOffDrivers() : Promise.resolve(null)), [week]);
+  const own = edits.one_off_number ?? (team.one_off_number != null ? String(team.one_off_number) : '');
+  const rows = edits.daytona_one_offs ?? (team.daytona_one_offs || []).map((e, i) => ({ number: i === 0 ? '' : String(e.number), driver: e.driver }));
+  const setRows = (next) => setEdits((p) => ({ ...p, daytona_one_offs: next.map((r, i) => (i === 0 ? { ...r, number: '' } : r)) }));
   const update = (i, patch) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const drivers = pool?.drivers || [];
+  const problems = oneOffProblems(team, { ...edits, daytona_one_offs: rows }, allTeams);
+  const room = (team.max_cars ?? 4) - activeSeats(team).length;
+  const race = pool?.race || 'Daytona 500';
   return (
     <div style={{ marginTop: '0.25rem', marginBottom: '0.5rem' }}>
-      <div className="section-heading" style={{ fontSize: '1.1rem' }}>{(pool?.race || 'Daytona 500').toUpperCase()} ONE-OFF</div>
-      {rows.length === 0 && <p className="muted" style={{ margin: '0 0 0.375rem' }}>No extra car for the {pool?.race || 'Daytona 500'}.</p>}
-      {rows.map((r, i) => (
-        <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.375rem' }}>
-          <NumberBadge number={r.number || '?'} size="sm" />
-          <label>Car #: <input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={3} value={r.number}
-            style={{ width: '3.75rem' }} onChange={(e) => update(i, { number: e.target.value.replace(/[^0-9]/g, '') })} /></label>
-          <select value={r.driver} style={{ flex: '1 1 12rem', minWidth: 0 }} onChange={(e) => update(i, { driver: e.target.value })}>
-            <option value="">Select driver...</option>
-            {[...new Set([r.driver, ...drivers].filter(Boolean))].map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-          <button className="cta secondary" style={{ fontSize: '0.8rem', padding: '2px 8px' }}
-            onClick={() => setRows(rows.filter((_, j) => j !== i))}>REMOVE</button>
-        </div>
-      ))}
-      {rows.length < 2 && (
-        <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '3px 10px' }}
-          onClick={() => setRows([...rows, { number: '', driver: '' }])}>ADD ONE-OFF</button>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>ONE-OFF CAR</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.25rem' }}>
+        <NumberBadge number={own || '?'} size="sm" />
+        <label>Car #: <input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={3} value={own} placeholder="Auto"
+          style={{ width: '3.75rem' }} onChange={(e) => setEdits((p) => ({ ...p, one_off_number: e.target.value.replace(/[^0-9]/g, '') }))} /></label>
+      </div>
+      <p className="muted" style={{ margin: '0 0 0.375rem', fontSize: '0.85rem' }}>
+        The number this team runs when it enters a one-off. It stays the same each year unless a full-time car takes it.
+      </p>
+      {problems.numberProblem && (
+        <p style={{ color: 'var(--red)', margin: '0 0 0.375rem', fontSize: '0.9rem' }}>{problems.numberProblem} Pick a different number to save.</p>
+      )}
+      {week && (
+        <>
+          <div style={{ fontWeight: 600, margin: '0.375rem 0 0.25rem' }}>{race}</div>
+          {rows.length === 0 && <p className="muted" style={{ margin: '0 0 0.375rem' }}>No one-off in the {race}.</p>}
+          {rows.map((r, i) => (
+            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.375rem' }}>
+              <NumberBadge number={(i === 0 ? own : r.number) || '?'} size="sm" />
+              {i === 0 ? <span className="muted" style={{ fontSize: '0.9rem' }}>One-off #</span> : (
+                <label>Car #: <input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={3} value={r.number} placeholder="Auto"
+                  style={{ width: '3.75rem' }} onChange={(e) => update(i, { number: e.target.value.replace(/[^0-9]/g, '') })} /></label>
+              )}
+              <select value={r.driver} style={{ flex: '1 1 12rem', minWidth: 0 }} onChange={(e) => update(i, { driver: e.target.value })}>
+                <option value="">Select driver...</option>
+                {[...new Set([r.driver, ...drivers].filter(Boolean))].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+              <button className="cta secondary" style={{ fontSize: '0.8rem', padding: '2px 8px' }}
+                onClick={() => setRows(rows.filter((_, j) => j !== i))}>REMOVE</button>
+              {problems.byRow[i] && (
+                <p style={{ color: 'var(--red)', margin: 0, fontSize: '0.9rem', flexBasis: '100%' }}>
+                  {problems.byRow[i]} Pick a different number to save.
+                </p>
+              )}
+            </div>
+          ))}
+          {problems.overLimit && <p style={{ color: 'var(--red)', margin: '0 0 0.375rem', fontSize: '0.9rem' }}>{problems.overLimit}</p>}
+          {rows.length === 0 && room <= 0 && (
+            <p className="muted" style={{ margin: '0 0 0.375rem', fontSize: '0.9rem' }}>At the {team.max_cars ?? 4}-car limit: no room for a one-off.</p>
+          )}
+          {rows.length < Math.min(2, Math.max(0, room)) && (
+            <button className="cta secondary" style={{ fontSize: '0.85rem', padding: '3px 10px' }}
+              onClick={() => setRows([...rows, { number: '', driver: '' }])}>ADD ONE-OFF</button>
+          )}
+        </>
       )}
     </div>
   );
@@ -611,9 +695,7 @@ export function TeamEditFields({ team, edits, setEdits, charterSystemEnabled = t
           </div>
         );
       })}
-      {Array.isArray(team.daytona_one_offs) && !team.is_closed && (
-        <DaytonaOneOffsEditor team={team} edits={edits} setEdits={setEdits} />
-      )}
+      {!team.is_closed && <OneOffEditor team={team} edits={edits} setEdits={setEdits} allTeams={allTeams} />}
       {'development_car_number' in team && (
         <div style={{ marginTop: '0.25rem' }}>
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>DEVELOPMENT SERIES CAR</div>
@@ -642,7 +724,7 @@ function TeamRow({ team, charterSystemEnabled, onRefresh, allTeams }) {
     try {
       await api.editorUpdateTeam(team.name, edits);
       // The owners list reloads from the saved team (Owner checkboxes can change it too).
-      setEdits(({ owners, daytona_one_offs, ...rest }) => rest);
+      setEdits(({ owners, daytona_one_offs, one_off_number, ...rest }) => rest);
       setSuccess('Saved.'); onRefresh();
     }
     catch (e) { setError(e?.detail || e?.message || 'Error'); }
@@ -704,7 +786,8 @@ function TeamRow({ team, charterSystemEnabled, onRefresh, allTeams }) {
             <p className="muted" style={{ fontSize: '0.85rem', marginTop: 0 }}>Teams are capped at {team.max_cars ?? 4} cars (Commissioner setting).</p>
           )}
           <div className="cta-row" style={{ marginBottom: '0.5rem' }}>
-            <button className="cta secondary" onClick={save} disabled={busy || Object.keys(carNumberConflicts(team, edits, allTeams)).length > 0}>SAVE CHANGES</button>
+            <button className="cta secondary" onClick={save} disabled={busy || Object.keys(carNumberConflicts(team, edits, allTeams)).length > 0
+              || oneOffProblems(team, edits, allTeams).any}>SAVE CHANGES</button>
           </div>
           <div className="cta-row">
             {team.is_closed ? (

@@ -13456,8 +13456,10 @@ def get_effective_car_rating(team_data, seat):
     return max(50, min(99, team_rating))
 
 #IF TEAM's NUMBER IS TAKEN THEY WILL TAKE A NEW ONE
-def get_all_used_car_numbers(exclude_team=None, include_inactive=False):
-    used_numbers = set()
+def get_all_used_car_numbers(exclude_team=None, include_inactive=False, include_one_offs=True):
+    # (Module start-up runs this before the one-off helpers exist.)
+    plan_numbers = globals().get("one_off_plan_numbers")
+    used_numbers = set(plan_numbers()) if include_one_offs and plan_numbers else set()
     for other_team in teams:
         if exclude_team is not None and other_team is exclude_team:
             continue
@@ -45081,9 +45083,72 @@ def ensure_road_ringer_pool(rng=None):
     return pool
 
 
+# The season's ringer deals, {str(year): [{"team", "number", "driver",
+# "ringer"}]}: signed in the offseason (Minor Signings), each puts the
+# ringer in that car on every road course (NMBeta 0.0.11.3).
+road_ringer_deals = {}
+
+
+def _ringer_weak(data):
+    return (data.get("skill", 80) < ROAD_RINGER_WEAK_SKILL
+            and get_driver_track_rating(data, "road_course") < ROAD_RINGER_WEAK_ROAD)
+
+
+def plan_road_ringer_deals():
+    """This season's ringer deals (made once, in the offseason): cars with a
+    driver weak overall and on road courses sign a road-racing specialist."""
+    key = str(current_year)
+    if key in road_ringer_deals:
+        return road_ringer_deals[key]
+    deals = []
+    if get_series_setting("cup", "road_course_ringers") and any(r.get("type") == "road_course" for r in schedule):
+        rng = random.Random(f"ringer-deals:{league_rng_key()}:{current_year}")
+        cars = []
+        for team_data in teams:
+            if team_data.get("closed") or team_data.get("dormant") or is_user_team_data(team_data):
+                continue
+            for seat in team_data.get("seats", []):
+                if is_inactive_seat(seat) or not seat.get("driver"):
+                    continue
+                if not _ringer_weak(get_driver_data(seat["driver"]) or {}):
+                    continue
+                # Open cars do it most; a chartered team now and then.
+                chance = 0.55 if not is_chartered_seat(seat) else 0.3
+                if rng.random() < chance:
+                    cars.append((team_data, seat))
+        if cars:
+            pool = sorted(ensure_road_ringer_pool(rng), key=lambda d: (-get_driver_track_rating(d, "road_course"), d["name"]))
+            rng.shuffle(cars)
+            for (team_data, seat), ringer in zip(cars[:ROAD_RINGER_MAX_PER_RACE], pool):
+                deals.append({"team": team_data.get("name"), "number": seat.get("number"),
+                              "driver": seat.get("driver"), "ringer": ringer["name"]})
+    road_ringer_deals[key] = deals
+    return deals
+
+
 def apply_road_course_ringers(session, entries):
     """Swap ringers into this road course race's entry list (in place).
     Returns the notes for the race's pre-race events."""
+    deals = road_ringer_deals.get(str(current_year)) if isinstance(road_ringer_deals, dict) else None
+    if deals is not None:
+        # The ringers signed in the offseason, in their cars.
+        notes, used = [], {e["driver"] for e in entries}
+        for deal in deals:
+            entry = next((e for e in entries if e.get("team") == deal["team"]
+                          and str(e.get("number")) == str(deal["number"])), None)
+            ringer = deal.get("ringer")
+            if not entry or entry.get("replacement_for") or ringer in used or not get_driver_data(ringer):
+                continue
+            if is_driver_injured(ringer) or is_driver_suspended(ringer):
+                continue
+            original = entry["driver"]
+            used.add(ringer)
+            entry.update({"driver": ringer, "replacement_for": original, "road_ringer_for": original})
+            road_ringer_replaced.setdefault(str(current_year), [])
+            if original not in road_ringer_replaced[str(current_year)]:
+                road_ringer_replaced[str(current_year)].append(original)
+            notes.append(f"Road course ringer {ringer} drives the #{entry.get('number')} in place of {original}.")
+        return notes
     rng = random.Random(f"ringer-pick:{league_rng_key()}:{current_year}:{session.get('race_index')}")
     candidates = []
     for entry in entries:
@@ -45214,26 +45279,67 @@ def one_off_race_options():
 
 
 def daytona_one_off_open():
-    """True in the one-off race's week, before it's run."""
+    """True from the start of the season until the one-off race is run (the
+    cars are signed in the offseason)."""
     idx = one_off_race_index()
-    return (idx is not None and current_race == idx
+    return (idx is not None and current_race <= idx
             and not (len(race_history) > idx and race_history[idx]))
 
 
-def _cup_numbers_in_use():
-    return {str(s.get("number")) for t in teams if not t.get("closed")
-            for s in t.get("seats", []) if not is_inactive_seat(s)}
+def _parse_car_number(raw):
+    raw = str(raw if raw is not None else "").strip()
+    if not raw.isdigit():
+        return None
+    return raw if (len(raw) > 1 and raw.startswith("0")) else int(raw)
 
 
-def daytona_one_off_number(team_data, taken):
-    """A number for a team's one-off car that no other car is using."""
+def other_teams_one_off_numbers(team_data):
+    return {str(t.get("one_off_number")) for t in teams
+            if t is not team_data and not t.get("closed") and t.get("one_off_number") not in (None, "")}
+
+
+def daytona_one_off_number(team_data, taken, keep_own=True):
+    """A number for a team's one-off car that no other car is using: the
+    team's own one-off number (kept year to year) unless a full-time car
+    has taken it, else a new one (which becomes the team's)."""
+    used = get_all_used_car_numbers(exclude_team=None, include_inactive=True, include_one_offs=False) \
+        | {str(n) for n in taken}
+    own = team_data.get("one_off_number")
+    if keep_own and own not in (None, "") and str(own) not in used:
+        return own
+    used |= other_teams_one_off_numbers(team_data)
     preferred = EXTRA_CAR_NUMBERS.get(team_data.get("name"))
-    used = get_all_used_car_numbers(exclude_team=None, include_inactive=True) | {str(n) for n in taken}
     if preferred is not None and str(preferred) not in used:
         return preferred
     for number in list(range(9, 49)) + list(range(50, 200)):
         if str(number) not in used:
             return number
+    return None
+
+
+def set_team_one_off_number(team_data, raw):
+    """The Editor's one-off car number for a team (blank: picked when
+    needed). In the one-off race's week its first one-off car takes it too.
+    Returns an error message, or None."""
+    raw = str(raw if raw is not None else "").strip()
+    if not raw:
+        team_data.pop("one_off_number", None)
+        return None
+    number = _parse_car_number(raw)
+    if number is None:
+        return "The one-off car number must be a number."
+    used = get_all_used_car_numbers(exclude_team=None, include_one_offs=False)
+    if str(number) in used:
+        return f"#{number} is used by a full-time or part-time car. Pick a different one-off number."
+    if str(number) in other_teams_one_off_numbers(team_data):
+        return f"#{number} is another team's one-off number. Pick a different one."
+    mine = [e for e in current_one_off_plan() if e.get("team") == team_data.get("name")]
+    if any(str(e.get("number")) == str(number) for e in current_one_off_plan()
+           if e.get("team") != team_data.get("name")) or any(str(e.get("number")) == str(number) for e in mine[1:]):
+        return f"#{number} is already on another one-off this week."
+    team_data["one_off_number"] = number
+    if mine:
+        mine[0]["number"] = number
     return None
 
 
@@ -45249,17 +45355,21 @@ def _plan_daytona_one_offs():
         name = candidates.pop(rng.randrange(min(3, len(candidates))))
         data = get_driver_data(name) or {}
         # His old team if it has room, else a team running his make, else any with room.
-        rooms = [t for t in teams if not is_user_team_data(t) and len(t.get("seats", [])) < MAX_TEAM_CARS + 1
-                 and not t.get("dormant") and not t.get("closed")]
+        # A one-off is one of the team's cars: it can't take it past the car limit.
+        rooms = [t for t in teams if not is_user_team_data(t) and not t.get("dormant") and not t.get("closed")
+                 and team_active_car_count(t) + sum(1 for p in plan if p["team"] == t.get("name")) < MAX_TEAM_CARS]
         if not rooms:
             break
         last_team = (career_stats.get(name) or {}).get("last_team") or data.get("last_team")
         team_data = (next((t for t in rooms if t.get("name") == last_team), None)
                      or next((t for t in rooms if t.get("manufacturer") == data.get("manufacturer")), None)
                      or rng.choice(rooms))
-        number = daytona_one_off_number(team_data, taken)
+        first = not any(p["team"] == team_data.get("name") for p in plan)
+        number = daytona_one_off_number(team_data, taken, keep_own=first)
         if number is None:
             break
+        if first:
+            team_data["one_off_number"] = number  # the team's one-off number from now on
         taken.add(str(number))
         used.add(name)
         plan.append({"team": team_data.get("name"), "number": number, "driver": name})
@@ -45275,7 +45385,30 @@ def daytona_one_off_entries():
     if not isinstance(daytona_one_off_plan, dict) or daytona_one_off_plan.get("year") != current_year \
             or daytona_one_off_plan.get("race", "Daytona 500") != one_off_race_name():
         daytona_one_off_plan = {"year": current_year, "race": one_off_race_name(), "entries": _plan_daytona_one_offs()}
+    # (A plan from before teams kept a one-off number gives them theirs.)
+    for e in daytona_one_off_plan["entries"]:
+        t = get_team_by_name(e.get("team"))
+        if t is not None and t.get("one_off_number") in (None, ""):
+            t["one_off_number"] = e.get("number")
     return daytona_one_off_plan["entries"]
+
+
+def current_one_off_plan():
+    """This season's one-off plan as stored (never made here), or []."""
+    plan = daytona_one_off_plan
+    if not isinstance(plan, dict) or plan.get("year") != current_year \
+            or plan.get("race", "Daytona 500") != one_off_race_name() or not daytona_one_off_open():
+        return []
+    return plan.get("entries") or []
+
+
+def one_off_plan_numbers():
+    """Numbers this week's one-off cars run (taken, like any car's)."""
+    return {str(e.get("number")) for e in current_one_off_plan()}
+
+
+def team_active_car_count(team_data):
+    return sum(1 for s in team_data.get("seats", []) if not is_inactive_seat(s))
 
 
 def team_daytona_one_offs(team_name):
@@ -45303,7 +45436,12 @@ def set_team_daytona_one_offs(team_data, rows):
         return f"A team can run at most {MAX_DAYTONA_ONE_OFFS_PER_TEAM} one-offs."
     others = [e for e in daytona_one_off_entries() if e.get("team") != name]
     choices = set(daytona_one_off_driver_choices())
-    in_use = _cup_numbers_in_use() | {str(e.get("number")) for e in others}
+    cars = team_active_car_count(team_data)
+    if rows and cars + len(rows) > MAX_TEAM_CARS:
+        room = max(0, MAX_TEAM_CARS - cars)
+        return (f"{name} has {cars} car{'s' if cars != 1 else ''} and teams are capped at {MAX_TEAM_CARS} "
+                f"(Commissioner setting), so it has room for {'no' if not room else room} one-off{'s' if room != 1 else ''}.")
+    in_use = get_all_used_car_numbers(include_one_offs=False) | {str(e.get("number")) for e in others}
     clean, seen_numbers, seen_drivers = [], set(), {e.get("driver") for e in others}
     for r in rows:
         driver = str(r.get("driver") or "").strip()
@@ -45314,15 +45452,25 @@ def set_team_daytona_one_offs(team_data, rows):
             return f"{driver} can't run a one-off (he has a Cup ride, is hurt or suspended, or isn't on the Cup list)."
         if driver in seen_drivers:
             return f"{driver} is already in another one-off car."
-        if not raw.isdigit():
-            return "Each one-off needs a car number."
-        number = raw if (len(raw) > 1 and raw.startswith("0")) else int(raw)
+        if not raw:
+            # Blank: the team's one-off number for its first car, else a free one.
+            number = daytona_one_off_number(team_data, set(in_use) | seen_numbers, keep_own=not clean)
+            if number is None:
+                return "There's no free number for that one-off."
+        else:
+            number = _parse_car_number(raw)
+            if number is None:
+                return "Each one-off's car number must be a number."
         if str(number) in in_use or str(number) in seen_numbers:
             return f"#{number} is already in use. Pick a different number."
+        if str(number) in other_teams_one_off_numbers(team_data):
+            return f"#{number} is another team's one-off number. Pick a different one."
         seen_numbers.add(str(number))
         seen_drivers.add(driver)
         clean.append({"team": name, "number": number, "driver": driver})
     daytona_one_off_plan = {"year": current_year, "race": one_off_race_name(), "entries": others + clean}
+    if clean:
+        team_data["one_off_number"] = clean[0]["number"]
     return None
 
 
@@ -45343,6 +45491,9 @@ def add_daytona_500_one_off_entries(entries, used):
         team_data = next((t for t in teams if t.get("name") == plan.get("team") and not t.get("closed")), None)
         if not team_data or not name or name in used or name in {e["driver"] for e in entries}:
             continue
+        if team_active_car_count(team_data) + sum(
+                1 for e in entries if e.get("daytona_one_off") and e.get("team") == team_data.get("name")) >= MAX_TEAM_CARS:
+            continue  # the team's added a car since: no room left
         if name not in daytona_one_off_driver_choices():
             continue
         number = plan.get("number")
@@ -45366,6 +45517,41 @@ def add_daytona_500_one_off_entries(entries, used):
         notes.append(f"{name} ({news_plural(c.get('wins', 0), 'career win')}) runs a one-off #{number} for "
                      f"{team_data.get('name')} in the {one_off_race_name()}.")
     return notes
+
+
+# Minor Signings (Season Recap): part-time open cars' new drivers, one-off
+# drivers and road course ringers, {year: [{"kind", "team", "number",
+# "driver", ...}]} (year as a string) -- recorded when the offseason
+# after `year` ends.
+minor_signings_history = {}
+
+
+def record_minor_signings(completed_year):
+    """Make the new season's one-off and ringer signings and record them,
+    with the part-time open cars' new drivers, for the Season Recap."""
+    rows = []
+    prev = {}
+    for race in race_winner_history.get(completed_year) or []:
+        for r in (race or {}).get("results") or []:
+            prev.setdefault((r.get("team"), str(r.get("number"))), set()).add(r.get("driver"))
+    for team_data in teams:
+        if team_data.get("closed") or team_data.get("dormant"):
+            continue
+        for seat in team_data.get("seats", []):
+            if is_inactive_seat(seat) or not seat.get("driver") or not is_open_seat(seat) or seat.get("open_full_time"):
+                continue
+            if seat["driver"] in prev.get((team_data.get("name"), str(seat.get("number"))), set()):
+                continue
+            rows.append({"kind": "part_time", "team": team_data.get("name"), "number": seat.get("number"),
+                         "driver": seat["driver"]})
+    for e in daytona_one_off_entries():
+        rows.append({"kind": "one_off", "team": e["team"], "number": e["number"], "driver": e["driver"],
+                     "race": one_off_race_name()})
+    for d in plan_road_ringer_deals():
+        rows.append({"kind": "ringer", "team": d["team"], "number": d["number"], "driver": d["ringer"],
+                     "replacing": d["driver"]})
+    minor_signings_history[str(completed_year)] = rows
+    return rows
 
 
 def top_prospects_list():

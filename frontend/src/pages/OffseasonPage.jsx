@@ -100,6 +100,7 @@ export function SeasonRecapBoard({ recap, sillySeasonEnabled = true, knownNames,
           {sillySeasonEnabled && (
             <RecapSection title="SILLY SEASON" cards={recap.signings} names={names} empty="No full-time rides changed hands." />
           )}
+          <RecapSection title="MINOR SIGNINGS" cards={recap.minor_signings} names={names} />
           <RecapSection title="CONTRACT EXTENSIONS" cards={recap.extensions} names={names} />
           <RecapSection title="MOVING UP" cards={recap.development} names={names} />
           <RecapSection

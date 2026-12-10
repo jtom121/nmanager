@@ -254,10 +254,41 @@ function Modal({ title, onClose, wide, children }) {
 }
 
 // A table of points (or starting points) to edit: one box per position.
-function NumberListEditor({ values, labels, defaults, resizable, max = 500, onSave, onCancel, busy }) {
+// "Import from" for a points editor: the other series whose table differs
+// from the default ({ name, values } each); picking one copies its numbers.
+function ImportFromSeries({ sources, onPick }) {
+  if (!sources?.length) return null;
+  return (
+    <label className="import-from" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+      <span className="muted">Import from:</span>
+      <select className="setting-select" value="" style={{ maxWidth: '22rem' }}
+        onChange={(e) => { const src = sources[Number(e.target.value)]; if (src) onPick(src.values); }}>
+        <option value="">Choose a series…</option>
+        {sources.map((src, i) => (
+          <option key={src.name} value={i}>{src.name} ({src.values.slice(0, 5).join(', ')}{src.values.length > 5 ? ', …' : ''})</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+// Other series whose `field` differs from the default (flag: the row's
+// "custom" flag for it), as ImportFromSeries sources.
+function importSources(data, row, field, flag) {
+  return (data?.series || [])
+    .filter((r) => r.key !== row.key && (typeof flag === 'function' ? flag(r) : r[flag]) && Array.isArray(r.settings?.[field]) && r.settings[field].length)
+    .map((r) => ({ name: r.name, values: r.settings[field] }));
+}
+
+const DEFAULT_HEAT_POINTS = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+
+function NumberListEditor({ values, labels, defaults, resizable, max = 500, onSave, onCancel, busy, imports }) {
   const [list, setList] = useState(values.map(String));
+  // A fixed-length table (Chase/playoff starting points) keeps its length.
+  const fit = (vals) => (resizable ? vals : Array.from({ length: list.length }, (_, i) => vals[Math.min(i, vals.length - 1)]));
   return (
     <div>
+      <ImportFromSeries sources={imports} onPick={(vals) => setList(fit(vals).map(String))} />
       <div className="points-grid">
         {list.map((v, i) => (
           <label key={i}>
@@ -508,7 +539,13 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
       )}
       {st.qualifying_format === 'heats' && st.heat_points && (
         <SettingRow label="Heat Points by Finish" note="1st place first, comma separated. Finishes past the end of the list score 0.">
-          <HeatPointsInput value={st.heat_points_table || []} onCommit={(v) => set({ heat_points_table: v })} />
+          <div style={{ width: '100%' }}>
+            <ImportFromSeries
+              sources={importSources(data, row, 'heat_points_table',
+                (r) => JSON.stringify(r.settings?.heat_points_table || DEFAULT_HEAT_POINTS) !== JSON.stringify(DEFAULT_HEAT_POINTS))}
+              onPick={(vals) => set({ heat_points_table: vals })} />
+            <HeatPointsInput value={st.heat_points_table || []} onCommit={(v) => set({ heat_points_table: v })} />
+          </div>
         </SettingRow>
       )}
       {isCup && (
@@ -851,6 +888,7 @@ function SeriesTab() {
             {stage ? 'Bonus points for the top finishers of each stage.' : 'Points for each finishing position (positions past the end score 0).'}
           </p>
           <NumberListEditor values={st[popup.field]} resizable busy={busy}
+            imports={importSources(current, row, popup.field, stage ? 'custom_stage_points' : 'custom_points')}
             defaults={stage ? current.default_stage_points : current.default_points}
             onSave={(list) => savePopup({ [popup.field]: list })} onCancel={closePopup} />
           <ErrorBox error={popupError} />
@@ -862,6 +900,7 @@ function SeriesTab() {
         <Modal title={`${row.name} — Chase Starting Points`} onClose={closePopup}>
           <p className="muted" style={{ marginTop: 0 }}>The points each Chase seed is reset to when the regular season ends.</p>
           <NumberListEditor values={st.chase_start_points} max={99999} busy={busy} labels={(i) => `Seed ${i + 1}`}
+            imports={importSources(current, row, 'chase_start_points', 'custom_chase_start_points')}
             onSave={(list) => savePopup({ chase_start_points: list })} onCancel={closePopup} />
           <ErrorBox error={popupError} />
         </Modal>
@@ -877,6 +916,7 @@ function SeriesTab() {
             in the championship round).
           </p>
           <NumberListEditor values={st.playoff_start_points} max={99999} busy={busy} labels={label}
+            imports={importSources(current, row, 'playoff_start_points', 'custom_playoff_start_points')}
             onSave={(list) => savePopup({ playoff_start_points: list })} onCancel={closePopup} />
           <ErrorBox error={popupError} />
         </Modal>

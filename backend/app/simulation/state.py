@@ -105,6 +105,8 @@ STATE_VARS = [
     "street_course_teams",
     "road_ringer_replaced",
     "daytona_one_off_plan",
+    "road_ringer_deals",
+    "minor_signings_history",
     "charter_system_enabled",
     "silly_season_enabled",
     "stages_enabled",

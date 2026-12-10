@@ -4,7 +4,7 @@ import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from './Common';
 import NumberBadge from './NumberBadge';
 import StarRating from './StarRating';
-import { TeamEditFields, carNumberConflicts } from '../pages/EditorPage';
+import { TeamEditFields, carNumberConflicts, oneOffProblems } from '../pages/EditorPage';
 
 /**
  * Inline edit form shown inside TeamCardModal when the person clicks EDIT.
@@ -38,7 +38,8 @@ function TeamEditPanel({ teamName, onSaved, onCancel }) {
       {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
       <TeamEditFields team={editorTeam} edits={edits} setEdits={setEdits} allTeams={teams} />
       <div className="cta-row" style={{ marginTop: '0.625rem' }}>
-        <button className="cta secondary" onClick={save} disabled={busy || Object.keys(carNumberConflicts(editorTeam, edits, teams)).length > 0}>SAVE CHANGES</button>
+        <button className="cta secondary" onClick={save} disabled={busy || Object.keys(carNumberConflicts(editorTeam, edits, teams)).length > 0
+          || oneOffProblems(editorTeam, edits, teams).any}>SAVE CHANGES</button>
         <button className="cta secondary" onClick={onCancel} disabled={busy}>CANCEL</button>
       </div>
     </div>
