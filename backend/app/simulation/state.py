@@ -47,6 +47,7 @@ global, since it isn't one.
 """
 
 import copy
+import secrets
 import copy as _copy_module
 import random
 from . import engine
@@ -121,6 +122,7 @@ STATE_VARS = [
     "truck_part_time_assignments",
     "lower_series_sidelined_drivers",
     "league_start_year",
+    "league_seed",
     "season_released_drivers",
     "lower_series_win_history",
     "drivers",
@@ -503,6 +505,8 @@ def new_state_dict(settings: dict = None):
     # league's first season -- like a lower-series driver's known
     # real-world car number -- can tell which season that was.
     state["league_start_year"] = state["current_year"]
+    # Each league's own random picks (see engine.league_seed).
+    state["league_seed"] = secrets.token_hex(8)
 
     # These are read directly off the engine module by a lot of far-away
     # code (REGULAR_SEASON_RACES, CHASE_RACES, parity_mode), so a previous

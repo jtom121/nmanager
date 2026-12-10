@@ -1010,7 +1010,7 @@ def _qualifying_run_order(session):
             "points": owner_points.get(str(r.get("number")), 0),
         })
     import random as _random
-    tiebreak = _random.Random(f"qual-order:{engine.current_year}:{session.get('race_index')}")
+    tiebreak = _random.Random(f"{engine.league_salt()}qual-order:{engine.current_year}:{session.get('race_index')}")
     for row in rows:
         row["_tie"] = tiebreak.random()
     rows.sort(key=lambda row: (row["points"], row["_tie"]))

@@ -4832,6 +4832,21 @@ def get_lower_series_track_skill(skill_source, track_type):
 # the numbers they've run before (get_related_car_numbers(), same as Cup
 # uses), biased toward lower numbers.
 league_start_year = 2027
+# A random value made when a league starts, mixed into the game's seeded
+# random picks (generated names, markets, weather...) so two leagues that
+# start the same year don't get the same people. Empty in saves from before
+# it existed, which keep their old picks.
+league_seed = ""
+
+
+def league_salt():
+    """Prefix for seeds that don't involve the league's start year: this
+    league's seed (empty in older saves, so they keep their old picks)."""
+    return f"{league_seed}:" if league_seed else ""
+
+
+def league_rng_key():
+    return f"{league_start_year}:{league_seed}" if league_seed else str(league_start_year)
 
 # {driver name: year} for drivers released mid-season after an off-track
 # suspension (release_driver_after_off_track_suspension()). They're free
@@ -5533,7 +5548,7 @@ def assign_missing_lower_series_numbers(include_regulars=True):
             if entry.get("number") not in (None, ""):
                 continue
             saved_state = random.getstate()
-            random.seed(f"part-timer-number:{current_year}:{series}:{name}")
+            random.seed(f"{league_salt()}part-timer-number:{current_year}:{series}:{name}")
             try:
                 number = assign_lower_series_number(name, source, series, current_year)
                 get_lower_series_season_colors(name, source, series, current_year, number)
@@ -5815,7 +5830,7 @@ def season_full_time_slots(series, year=None):
     if year == league_start_year:
         return base
     low, high = LOWER_SERIES_FULL_TIME_RANGE[series]
-    return random.Random(f"full-time-slots:{league_start_year}:{series}:{year}").randint(low, high)
+    return random.Random(f"full-time-slots:{league_rng_key()}:{series}:{year}").randint(low, high)
 # An unaffiliated part-timer (no team car to share) enters about this share
 # of races.
 NATIONAL_UNAFFILIATED_PART_TIME_CHANCE = 50
@@ -5908,7 +5923,7 @@ def dev_car_part_timer_start_budget(series, name):
     """Most starts a National/Truck development-car part-timer makes this
     season."""
     races = sum(1 for i in range(len(schedule)) if is_lower_series_week(series, i)) or 33
-    rng = random.Random(f"dev-car-part-timer:{current_year}:{series}:{name}")
+    rng = random.Random(f"{league_salt()}dev-car-part-timer:{current_year}:{series}:{name}")
     return max(1, round(races * rng.uniform(*PART_TIMER_DEV_CAR_SHARE)))
 
 
@@ -6034,7 +6049,7 @@ ARCA_PART_TIMER_MAX_STARTS = (3, 9)
 
 
 def arca_part_timer_start_budget(name):
-    rng = random.Random(f"arca-part-time-budget:{current_year}:{name}")
+    rng = random.Random(f"{league_salt()}arca-part-time-budget:{current_year}:{name}")
     return rng.randint(*ARCA_PART_TIMER_MAX_STARTS)
 
 
@@ -6211,7 +6226,7 @@ def part_time_appetite(series, name):
     this season, 0.12-1.0: fixed for the season (seeded by series, year and
     name, so it doesn't touch the game's random stream) and skewed low, so
     only a few part-timers run most races."""
-    u = random.Random(f"part-time:{series}:{current_year}:{name}").random()
+    u = random.Random(f"{league_salt()}part-time:{series}:{current_year}:{name}").random()
     return 0.12 + 0.88 * u ** 1.6
 
 
@@ -6299,7 +6314,7 @@ def generate_ev_series_driver(rng=None):
     driver["home"] = pick_generated_home(random.Random(f"home:{name}"))
     # Road racing draws from everywhere: EV specialists come from outside
     # the U.S. far more often than other series' drivers.
-    nat_rng = random.Random(f"ev-nationality:{league_start_year}:{current_year}:{name}")
+    nat_rng = random.Random(f"ev-nationality:{league_rng_key()}:{current_year}:{name}")
     country = series_foreign_country("ev", nat_rng, EV_FOREIGN_DRIVER_PERCENT, EV_FOREIGN_COUNTRY_WEIGHTS)
     if country:
         apply_nationality(driver, country, nat_rng, known=known)
@@ -6383,7 +6398,7 @@ def ensure_ev_series_ready():
     the EV-only roster is topped up, this season's crossovers are picked and
     everyone's EV number is set. Idempotent."""
     fit_ev_series_results_history()
-    rng = random.Random(f"ev-series:{league_start_year}:{current_year}:{len(prospects)}")
+    rng = random.Random(f"ev-series:{league_rng_key()}:{current_year}:{len(prospects)}")
     short = season_full_time_slots("ev") - len(get_ev_series_specialists())
     for _ in range(max(0, short)):
         generate_ev_series_driver(rng)
@@ -6484,7 +6499,7 @@ def get_own_car_number(series, name):
         entry = year_numbers[name]
         return str(entry["number"]), entry.get("colors")
     taken = {str(e["number"]) for e in year_numbers.values()}
-    rng = random.Random(f"{series}-number:{current_year}:{name}")
+    rng = random.Random(f"{league_salt()}{series}-number:{current_year}:{name}")
     previous = None
     for year in sorted((y for y in numbers if int(y) < current_year), key=int, reverse=True):
         if name in numbers[year]:
@@ -6598,14 +6613,14 @@ def ensure_junior_series_ready():
     the rest run part-time) and everyone has their number. Idempotent."""
     fit_junior_series_results_history()
     if current_year not in junior_series_full_time:
-        rng = random.Random(f"junior-series:{league_start_year}:{current_year}")
+        rng = random.Random(f"junior-series:{league_rng_key()}:{current_year}")
         eligible = sorted(get_junior_series_eligible())
         full_time = [n for n in eligible if rng.randint(1, 100) <= JUNIOR_FULL_TIME_CHANCE]
         short = season_full_time_slots("junior") - len(full_time)
         short_part_time = JUNIOR_PART_TIME_TARGET - (len(eligible) - len(full_time))
         saved_state = random.getstate()
         try:
-            random.seed(f"junior-series-drivers:{league_start_year}:{current_year}")
+            random.seed(f"junior-series-drivers:{league_rng_key()}:{current_year}")
             for i in range(max(0, short) + max(0, short_part_time)):
                 prospect = generate_prospects(target_series="arca")
                 prospect["age"] = rng.randint(JUNIOR_SERIES_MIN_AGE, JUNIOR_SERIES_MAX_AGE)
@@ -6623,7 +6638,7 @@ def ensure_junior_series_ready():
 def junior_part_timer_can_start(name):
     year_rows = lower_series_standings_dict("junior").get(current_year) or {}
     starts = int((year_rows.get(name) or {}).get("starts", 0) or 0)
-    budget = random.Random(f"junior-part-time-budget:{current_year}:{name}").randint(*JUNIOR_PART_TIMER_STARTS)
+    budget = random.Random(f"{league_salt()}junior-part-time-budget:{current_year}:{name}").randint(*JUNIOR_PART_TIMER_STARTS)
     return starts < budget
 
 
@@ -6687,7 +6702,7 @@ def get_ev_part_time_pool():
 def ev_part_timer_can_start(name):
     year_rows = lower_series_standings_dict("ev").get(current_year) or {}
     starts = int((year_rows.get(name) or {}).get("starts", 0) or 0)
-    budget = random.Random(f"ev-part-time-budget:{current_year}:{name}").randint(*EV_PART_TIMER_MAX_STARTS)
+    budget = random.Random(f"{league_salt()}ev-part-time-budget:{current_year}:{name}").randint(*EV_PART_TIMER_MAX_STARTS)
     return starts < budget
 
 
@@ -21510,7 +21525,7 @@ def ensure_arca_series_ready():
         return 0
     added = 0
     saved_state = random.getstate()
-    seed_base = f"arca-series-start:{league_start_year}:{current_year}:{len(drivers)}:{len(prospects)}"
+    seed_base = f"arca-series-start:{league_rng_key()}:{current_year}:{len(drivers)}:{len(prospects)}"
     try:
         # Each driver gets its own seed, so nothing else that touches the
         # RNG between them can change who is generated.
@@ -21742,7 +21757,7 @@ def generate_prospects(target_series=None): #FUNCTION TO GENERATE NEW PROSPECTS 
     prospect["home"] = series_generated_home(gen_series, random.Random(f"home:{prospect['name']}"))
     # A few prospects come from outside the U.S. (more once the
     # International Series run): their name and home from that country.
-    nat_rng = random.Random(f"nationality:{league_start_year}:{current_year}:{current_race}:{len(prospects)}:{prospect['name']}")
+    nat_rng = random.Random(f"nationality:{league_rng_key()}:{current_year}:{current_race}:{len(prospects)}:{prospect['name']}")
     country = series_foreign_country(gen_series, nat_rng, foreign_prospect_percent(), FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
     if country:
         apply_nationality(prospect, country, nat_rng)
@@ -24332,7 +24347,7 @@ def run_qualifying(session):
     # comes from the Duels, or on road courses, which qualify in the wet).
     session["qualifying_rained_out"] = False
     if not is_daytona_500_track(track) and track_type != "road_course" and not session.get("skip_rainout") \
-            and random.Random(f"qual-rain:{league_start_year}:{current_year}:{session.get('race_index')}").randint(1, 100) <= QUALIFYING_RAINOUT_CHANCE:
+            and random.Random(f"qual-rain:{league_rng_key()}:{current_year}:{session.get('race_index')}").randint(1, 100) <= QUALIFYING_RAINOUT_CHANCE:
         session["qualifying_rained_out"] = True
         points = owner_points_by_car()
         ranked = sorted(all_qualifying_results,
@@ -24360,7 +24375,7 @@ def run_qualifying(session):
                 [{"driver": q["driver"], "number": q.get("number"), "team": q.get("team"),
                   "strength": q["qualifying_speed"]} for q in ranked],
                 int(get_series_setting("cup", "heat_races") or 4),
-                random.Random(f"heats:{league_start_year}:{current_year}:{session.get('race_index')}"), track_type)
+                random.Random(f"heats:{league_rng_key()}:{current_year}:{session.get('race_index')}"), track_type)
             session["heat_results"] = heats
             by_name = {q["driver"]: q for q in ranked}
             ranked = [by_name[n] for n in order]
@@ -26678,7 +26693,7 @@ def _drop_stage_troubled_cars(session, rows, end):
         return rows
     keep = [r for r, n in zip(rows, names) if n not in troubled]
     moved = [r for r, n in zip(rows, names) if n in troubled]
-    rng = random.Random(f"stage-trouble:{session.get('track', {}).get('name')}:{current_year}:{current_race}:{end}")
+    rng = random.Random(f"{league_salt()}stage-trouble:{session.get('track', {}).get('name')}:{current_year}:{current_race}:{end}")
     for r in moved:
         old = names.index(r.get("driver") if isinstance(r, dict) else r)
         at = max(old, 10 + rng.randint(0, 6))
@@ -27497,7 +27512,7 @@ def build_white_flag_text(session, timeline, results, restart_laps, leader_on):
     if not leader or not second:
         return None
     track = session.get("track") or {}
-    rng = random.Random(f"white-flag:{track.get('name')}:{session.get('year', current_year)}:{race_laps}:{leader}:{second}")
+    rng = random.Random(f"{league_salt()}white-flag:{track.get('name')}:{session.get('year', current_year)}:{race_laps}:{leader}:{second}")
     his = get_pronoun(leader, "possessive")
     recent_restart = bool(session.get("overtime")) or any(
         race_laps - WHITE_FLAG_RECENT_RESTART_LAPS <= lap <= race_laps for lap in restart_laps)
@@ -27617,7 +27632,7 @@ def decide_red_flags(session):
     rain delay's red flag is added by maybe_rain_delay())."""
     race_laps = int(session.get("race_laps") or 0)
     track = session.get("track") or {}
-    rng = random.Random(f"red-flag:{track.get('name')}:{current_year}:{current_race}:{race_laps}")
+    rng = random.Random(f"{league_salt()}red-flag:{track.get('name')}:{current_year}:{current_race}:{race_laps}")
     by_name = {r.get("driver"): r for r in session.get("race_results") or []}
     incidents = session.get("incidents") or []
     injured = [inc.get("driver") for inc in incidents if inc.get("type") == "Injury" and inc.get("driver")]
@@ -37321,7 +37336,7 @@ def extra_series_season_weeks(key, count=None):
     if plan.get("year") == year and len(weeks) == count:
         fitted = _fit_weeks_to_candidates(weeks, candidates, count)
     elif weeks and isinstance(plan.get("year"), int) and plan["year"] < year:
-        rng = random.Random(f"extra-weeks:{league_start_year}:{year}:{key}")
+        rng = random.Random(f"extra-weeks:{league_rng_key()}:{year}:{key}")
         weeks = sorted(set(weeks))
         # A weekend added or dropped since last season: drop the week with
         # the closest neighbours (a new one goes in the widest gap below).
@@ -37361,7 +37376,7 @@ def extra_series_rule_weeks(key, year=None):
         return shorts[::2]
     if rule == "iroc":
         candidates = [i for i, r in enumerate(schedule) if r.get("type") in ("intermediate", "superspeedway")]
-        rng = random.Random(f"iroc-weeks:{league_start_year}:{year}")
+        rng = random.Random(f"iroc-weeks:{league_rng_key()}:{year}")
         if len(candidates) <= 4:
             return candidates
         # One from each quarter of the season, at four different tracks.
@@ -37600,7 +37615,7 @@ def extra_series_full_time_target(key, year=None):
     year = current_year if year is None else year
     low, high = (extra_series_defs.get(key) or {}).get("full_time_range") or EXTRA_SERIES_FULL_TIME_RANGE
     low, high = int(low), int(high)
-    return random.Random(f"extra-full-time:{league_start_year}:{key}:{year}").randint(min(low, high), max(low, high))
+    return random.Random(f"extra-full-time:{league_rng_key()}:{key}:{year}").randint(min(low, high), max(low, high))
 
 
 def _pick_extra_full_timers(key, pool):
@@ -37776,7 +37791,7 @@ def ensure_extra_series_ready(key):
         ensure_senior_real_retirees()
         st["full_time"][current_year] = _pick_extra_full_timers(key, get_extra_series_pool(key))
     if current_year not in st["full_time"]:
-        rng = random.Random(f"extra-series:{key}:{league_start_year}:{current_year}")
+        rng = random.Random(f"extra-series:{key}:{league_rng_key()}:{current_year}")
         target = extra_series_full_time_target(key)
         local = (extra_series_defs.get(key) or {}).get("local_part_timers") or EXTRA_SERIES_LOCAL_PART_TIMERS
         wanted = target + rng.randint(*local)
@@ -37794,7 +37809,7 @@ def ensure_extra_series_ready(key):
 def _extra_part_timer_can_start(key, name):
     year_rows = lower_series_standings_dict(key).get(current_year) or {}
     starts = int((year_rows.get(name) or {}).get("starts", 0) or 0)
-    budget = random.Random(f"{key}-part-time-budget:{current_year}:{name}").randint(*EXTRA_SERIES_PART_TIMER_STARTS)
+    budget = random.Random(f"{league_salt()}{key}-part-time-budget:{current_year}:{name}").randint(*EXTRA_SERIES_PART_TIMER_STARTS)
     return starts < budget
 
 
@@ -37922,7 +37937,7 @@ def process_extra_series_drivers_offseason():
     out on their own schedule (veterans retire from their mid-30s on;
     part-timers drift away), and each International Series' best young
     driver may leave for the U.S. series."""
-    rng = random.Random(f"extra-offseason:{league_start_year}:{current_year}")
+    rng = random.Random(f"extra-offseason:{league_rng_key()}:{current_year}")
     for p in list(prospects):
         key = p.get("series_only")
         if not key:
@@ -37982,7 +37997,7 @@ def apply_extra_series_schedule_changes(year):
         if not (is_series_enabled(key) or series_enabled_next_season(key)):
             continue
         d = extra_series_defs[key]
-        rng = random.Random(f"extra-schedule:{league_start_year}:{key}:{year}")
+        rng = random.Random(f"extra-schedule:{league_rng_key()}:{key}:{year}")
         weekends = extra_series_weekends(key)
         if len(weekends) < 2:
             continue
@@ -38587,7 +38602,7 @@ def iroc_field_numbers(names, tkey="iroc"):
         if entry and str(entry.get("number")) not in taken:
             number, colors = str(entry["number"]), entry.get("colors")
         else:
-            rng = random.Random(f"iroc-number:{current_year}:{name}")
+            rng = random.Random(f"{league_salt()}iroc-number:{current_year}:{name}")
             number = pick_own_car_number(name, taken, rng) or str(rng.randint(100, 199))
             colors = get_lower_series_fallback_colors(number, f"{tkey}:{name}")
             numbers[name] = {"number": number, "colors": colors}
@@ -38625,7 +38640,7 @@ def ensure_iroc_field(key="iroc"):
     if isinstance(d.get("feeders"), list) and d["feeders"]:
         st["full_time"][current_year] = pick_tournament_field(key, d["feeders"])
         return
-    rng = random.Random(f"iroc-field:{league_start_year}:{current_year}")
+    rng = random.Random(f"iroc-field:{league_rng_key()}:{current_year}")
     prev = current_year - 1
     active = {d.get("name"): d for d in drivers}
     active.update({p.get("name"): p for p in prospects if not p.get("series_only")})
@@ -39480,7 +39495,7 @@ def player_team_exists():
 def _people_rng(*parts):
     """A seeded rng for anything that's only *shown* (asking prices, the
     market's names), so viewing a page never changes the game."""
-    return random.Random(":".join(str(p) for p in (league_start_year,) + parts))
+    return random.Random(":".join(str(p) for p in (league_rng_key(),) + parts))
 
 
 def player_team_data():
@@ -40306,7 +40321,7 @@ DEV_PROGRAM_MAX = 4
 
 
 def _initial_potential(p):
-    rng = random.Random(f"potential:{league_start_year}:{p.get('name')}")
+    rng = random.Random(f"potential:{league_rng_key()}:{p.get('name')}")
     skill = p.get("skill", 60)
     years_left = max(0, 24 - p.get("age", 22))
     headroom = years_left * rng.uniform(0.6, 3.0) + rng.uniform(-1, 4)
@@ -40337,7 +40352,7 @@ def scouted_potential_range(p):
     width = 8 if age <= 19 else 6 if age <= 21 else 4 if age <= 23 else 2
     if p.get("name") in player_dev_prospect_names():
         width = max(2, width // 2)
-    rng = random.Random(f"scout:{league_start_year}:{p.get('name')}:{age}")
+    rng = random.Random(f"scout:{league_rng_key()}:{p.get('name')}:{age}")
     center = true + rng.uniform(-width / 2, width / 2)
     low = int(max(p.get("skill", 0), round(center - width / 2)))
     high = int(max(low, min(99, round(center + width / 2))))
@@ -42287,7 +42302,7 @@ def pick_olympic_field():
             by_country.setdefault(country, []).append((source.get("skill", 0) or 0, name))
     # Racing nations with fewer than two drivers in the game send stars
     # from other kinds of racing (generated, then kept for later Games).
-    rng = random.Random(f"olympic-field:{league_start_year}:{current_year}")
+    rng = random.Random(f"olympic-field:{league_rng_key()}:{current_year}")
     nations = sorted(EV_FOREIGN_COUNTRY_WEIGHTS, key=lambda c: (-EV_FOREIGN_COUNTRY_WEIGHTS[c], c))
     for country in nations:
         if country == "Europe" or sum(len(v) >= 2 for v in by_country.values()) >= OLYMPIC_FIELD_MAX // 2:
@@ -42304,7 +42319,7 @@ def pick_olympic_field():
 
 def olympic_host(year):
     countries = sorted(c for c in set(FOREIGN_COUNTRIES) | {"USA"} if c != "Europe")
-    return random.Random(f"olympic-host:{league_start_year}:{year}").choice(countries)
+    return random.Random(f"olympic-host:{league_rng_key()}:{year}").choice(countries)
 
 
 def olympic_place_name(country):
@@ -42324,7 +42339,7 @@ def prepare_olympic_tracks(key):
         name = f"{place} {label}"
         d.setdefault("tracks", {})[name] = {"name": name, "type": kind, "track_length": length}
         rounds.append(name)
-    random.Random(f"olympic-order:{league_start_year}:{current_year}").shuffle(rounds)
+    random.Random(f"olympic-order:{league_rng_key()}:{current_year}").shuffle(rounds)
     d["rounds"] = rounds
     d["races_per_weekend"] = 1
 
@@ -42333,7 +42348,7 @@ def pick_tournament_field(key, feeders):
     """A tournament's invitations from its chosen sources: the Cup
     champion and best of the Cup top 10, each chosen series' champion (then
     its runners-up), and stars from the chosen other kinds of racing."""
-    rng = random.Random(f"tournament-field:{key}:{league_start_year}:{current_year}")
+    rng = random.Random(f"tournament-field:{key}:{league_rng_key()}:{current_year}")
     size = extra_series_full_time_target(key)
     prev = current_year - 1
     candidates = _tournament_candidates()
@@ -43822,7 +43837,7 @@ def build_charter_value_news():
         return None
     moves = charter_transfer_history.get(current_year - 1) or charter_transfer_history.get(current_year) or []
     total = sum(1 for t in teams for s in t.get("seats", []) if s.get("chartered") or s.get("charter"))
-    rng = random.Random(f"charter-value:{league_start_year}:{current_year}")
+    rng = random.Random(f"charter-value:{league_rng_key()}:{current_year}")
     base = 40 + rng.randint(-8, 15)
     value = base + (current_year - league_start_year) * rng.choice([1, 2, 2, 3])
     direction = "up" if value >= 45 else "down"
@@ -43885,7 +43900,7 @@ def owner_stake_demand(name):
         return 0
     c = career_stats.get(name) or {}
     wins, titles = c.get("wins", 0), c.get("championships", 0)
-    rng = random.Random(f"stake:{league_start_year}:{current_year}:{name}")
+    rng = random.Random(f"stake:{league_rng_key()}:{current_year}:{name}")
     chance = 0.35 + (0.2 if titles else 0) + (0.1 if wins >= 25 else 0)
     if rng.random() >= chance:
         return 0
@@ -44476,7 +44491,7 @@ def race_weekend_forecast(week=None):
     week = current_race if week is None else week
     if not (0 <= week < len(schedule)):
         return None
-    return track_forecast(schedule[week], race_week_date(week), f"race-forecast:{league_start_year}:{current_year}:{week}")
+    return track_forecast(schedule[week], race_week_date(week), f"race-forecast:{league_rng_key()}:{current_year}:{week}")
 
 
 def track_forecast(race, date, seed):
@@ -44523,10 +44538,10 @@ def lower_series_lineup(series, create=True):
     year_points = lower_series_standings_dict(series).get(current_year) or {}
     points_order = [e["driver"] for e in sorted(
         field, key=lambda e: (-((year_points.get(e["driver"]) or {}).get("points", -1)), -e["skill"], e["driver"]))]
-    rng = random.Random(f"lower-qual:{league_start_year}:{current_year}:{series}:{slot}")
+    rng = random.Random(f"lower-qual:{league_rng_key()}:{current_year}:{series}:{slot}")
     fmt = series_qualifying_format(series)
     rained_out = fmt != "none" and track_type != "road_course" and random.Random(
-        f"lower-qual-rain:{league_start_year}:{current_year}:{series}:{slot}").randint(1, 100) <= QUALIFYING_RAINOUT_CHANCE
+        f"lower-qual-rain:{league_rng_key()}:{current_year}:{series}:{slot}").randint(1, 100) <= QUALIFYING_RAINOUT_CHANCE
     heats = []
     if rained_out or fmt == "none":
         order = points_order
@@ -44850,7 +44865,7 @@ def allstar_weekend_forecast():
     points race it comes before."""
     before = ALLSTAR_BEFORE_RACE_INDEX - 1
     date = race_week_date(before) - datetime.timedelta(days=7)
-    return track_forecast(get_allstar_track(), date, f"allstar-forecast:{league_start_year}:{current_year}")
+    return track_forecast(get_allstar_track(), date, f"allstar-forecast:{league_rng_key()}:{current_year}")
 
 
 # =============================================================================
@@ -45032,7 +45047,7 @@ def road_ringer_pool():
 
 
 def ensure_road_ringer_pool(rng=None):
-    rng = rng or random.Random(f"ringers:{league_start_year}:{current_year}:{current_race}")
+    rng = rng or random.Random(f"ringers:{league_rng_key()}:{current_year}:{current_race}")
     pool = road_ringer_pool()
     known = get_all_known_driver_names()
     while len(pool) < ROAD_RINGER_POOL_SIZE:
@@ -45065,7 +45080,7 @@ def ensure_road_ringer_pool(rng=None):
 def apply_road_course_ringers(session, entries):
     """Swap ringers into this road course race's entry list (in place).
     Returns the notes for the race's pre-race events."""
-    rng = random.Random(f"ringer-pick:{league_start_year}:{current_year}:{session.get('race_index')}")
+    rng = random.Random(f"ringer-pick:{league_rng_key()}:{current_year}:{session.get('race_index')}")
     candidates = []
     for entry in entries:
         if entry.get("replacement_for") or is_user_team_data(entry.get("team_data")):
@@ -45110,7 +45125,7 @@ FULL_CHARTER_OPEN_CAR_FULL_TIME = 35   # % of those that run every race
 
 
 def maybe_add_open_cars_for_full_charter_teams():
-    rng = random.Random(f"open-car-add:{league_start_year}:{current_year}")
+    rng = random.Random(f"open-car-add:{league_rng_key()}:{current_year}")
     pool = [t for t in teams if not is_user_team_data(t) and not t.get("dormant")]
     rng.shuffle(pool)
     added = 0
@@ -45200,7 +45215,7 @@ def daytona_one_off_number(team_data, taken):
 
 
 def _plan_daytona_one_offs():
-    rng = random.Random(f"d500-one-off:{league_start_year}:{current_year}")
+    rng = random.Random(f"d500-one-off:{league_rng_key()}:{current_year}")
     plan, used, taken = [], set(), set()
     candidates = daytona_one_off_candidates(used)
     for chance in DAYTONA_ONE_OFF_CHANCES:
