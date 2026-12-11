@@ -223,6 +223,12 @@ def new_league(req: Optional[NewLeagueRequest] = None):
         CURRENT_SLOT_NAME = None
         CURRENT_STATE = state.new_state_dict(settings)
         state.load_state(CURRENT_STATE)
+        # Series on from the start (ARCA East/West...) need their drivers now.
+        extra_on = [k for k in engine.EXTRA_SERIES_KEYS if engine.is_series_enabled(k)]
+        for key in extra_on:
+            engine.prepare_enabled_series(key)
+        if extra_on:
+            CURRENT_STATE = dump_state_keeping_race_weekend()
         if save_name:
             db.save_game_state(save_name, CURRENT_STATE, CURRENT_STATE["current_year"], CURRENT_STATE["current_race"])
             CURRENT_SLOT_NAME = save_name

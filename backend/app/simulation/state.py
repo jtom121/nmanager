@@ -1101,6 +1101,23 @@ def deserialize_from_json(state: dict, copy: bool = True) -> dict:
                     converted[k] = v
             out["team_manufacturer_history"][team_name] = converted
 
+    # extra_series_state[key][field] is {year: ...} (engine.ensure_extra_series
+    # fixes it on load too; restored here so the round trip is lossless).
+    if isinstance(out.get("extra_series_state"), dict):
+        for series_state in out["extra_series_state"].values():
+            if not isinstance(series_state, dict):
+                continue
+            for field in ("standings", "chase", "numbers", "full_time", "plans"):
+                yearly = series_state.get(field)
+                if isinstance(yearly, dict):
+                    converted = {}
+                    for k, v in yearly.items():
+                        try:
+                            converted[int(k)] = v
+                        except (TypeError, ValueError):
+                            converted[k] = v
+                    series_state[field] = converted
+
     # hall_of_fame_inductees[i]["biography"]["teams"] is a list of
     # (team_name, year_range) tuples in engine.py's hardcoded HOF data, but
     # JSON flattens tuples to lists just like everywhere else. Nothing

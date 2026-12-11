@@ -303,7 +303,9 @@ SERIES_DEFAULT_NAMES = dict(BASE_SERIES_DEFAULT_NAMES)
 series_names = {}
 # Which lower series run this season. The Cup Series always does. The EV
 # Series is off until the player turns it on.
-series_enabled = {"national": True, "truck": True, "arca": True, "ev": False, "junior": False}
+series_enabled = {"national": True, "truck": True, "arca": True, "ev": False, "junior": False,
+                  # ARCA East and West are on in a new league (NMBeta 0.0.11.7).
+                  "arcaeast": True, "arcawest": True}
 # Changes made mid-season, applied when the next season begins.
 series_enabled_next = {}
 
@@ -5651,6 +5653,130 @@ def get_arca_overflow_part_timers():
     return {n: adults[n] for n in arca_overflow_names(adults)}
 
 
+
+# ARCA's regional series take the ARCA drivers without a full-time ride
+# (NMBeta 0.0.11.8): each offseason most of them move to the regional
+# series for their part of the country instead of piling up as ARCA
+# part-timers. The best young regional drivers can move back up.
+REGIONAL_SERIES_KEYS = ("arcaeast", "arcawest", "arcamidwest")
+ARCA_TO_REGIONAL_CHANCE = 70
+REGIONAL_ROSTER_ROOM = 10          # pool size allowed past full-timers + part-timers
+REGIONAL_PROMOTION_CHANCE = 50
+REGIONAL_PROMOTION_MAX_AGE = 26
+
+
+def _regional_series_open():
+    return [k for k in REGIONAL_SERIES_KEYS
+            if k in (extra_series_defs or {}) and (is_series_enabled(k) or series_enabled_next_season(k))]
+
+
+def _regional_capacity(key):
+    d = extra_series_defs.get(key) or {}
+    ft = (d.get("full_time_range") or EXTRA_SERIES_FULL_TIME_RANGE)[-1]
+    local = (d.get("local_part_timers") or EXTRA_SERIES_LOCAL_PART_TIMERS)[-1]
+    return int(ft) + int(local) + REGIONAL_ROSTER_ROOM
+
+
+def _regional_home_keys(name, src, keys):
+    state_name = str((src or {}).get("home") or get_driver_home(name) or "").split(", ")[0]
+    return [k for k in keys if state_name in (get_series_setting(k, "home_states") or [])]
+
+
+REGIONAL_TEEN_AGES = (15, 17)
+
+
+def regional_series_for_teen(name, src):
+    """The ARCA regional series (on this season) a 15-17-year-old races
+    part-time instead of ARCA: their home region's, else East or West."""
+    keys = [k for k in REGIONAL_SERIES_KEYS if k in (extra_series_defs or {}) and is_series_enabled(k)]
+    if not keys:
+        return None
+    home = _regional_home_keys(name, src, keys)
+    if home:
+        return home[0]
+    return keys[sum(map(ord, name or "")) % len(keys)]
+
+
+def regional_teen_part_timers(key):
+    """{name: source} of the teenagers (not the player's) racing this
+    regional series part-time."""
+    lo, hi = REGIONAL_TEEN_AGES
+    mine = set(player_dev_prospect_names())
+    cup = get_full_time_cup_seat_holder_names()
+    out = {}
+    for p in prospects:
+        name = p.get("name")
+        if not name or not (lo <= p.get("age", 99) <= hi) or extra_series_of(p) or is_ev_specialist(p):
+            continue
+        if name in mine or p.get("is_player") or name in cup:
+            continue
+        if regional_series_for_teen(name, p) == key:
+            out[name] = p
+    return out
+
+
+def move_arca_surplus_to_regionals():
+    """ARCA drivers (19+) without a full-time ride move to the regional
+    series for their home region (else the one with the most room)."""
+    keys = _regional_series_open()
+    if not keys:
+        return []
+    overflow = get_arca_overflow_part_timers()
+    protected = set(opening_lower_series_tags()) | set(get_active_driver_names())
+    mine = set(player_dev_prospect_names())
+    sizes = {k: len(get_extra_series_pool(k)) for k in keys}
+    moved = []
+    for name in sorted(overflow, key=lambda n: ((overflow[n] or {}).get("skill", 0), n)):
+        src = overflow[name] or {}
+        if (name in protected or name in mine or src.get("is_player") or src.get("age", 0) < 18
+                or extra_series_of(src) or is_ev_specialist(src) or src.get("road_ringer")):
+            continue
+        if random.randint(1, 100) > ARCA_TO_REGIONAL_CHANCE:
+            continue
+        home_keys = _regional_home_keys(name, src, keys)
+        options = [k for k in (home_keys or keys) if sizes[k] < _regional_capacity(k)]
+        if not options:
+            continue
+        key = min(options, key=lambda k: (sizes[k] / _regional_capacity(k), k))
+        src["series_only"] = key
+        sizes[key] += 1
+        moved.append((name, key))
+    if moved:
+        by_series = {}
+        for name, key in moved:
+            by_series.setdefault(key, []).append(name)
+        for key, names in by_series.items():
+            record_offseason_event("regional_move", f"{_join_list(names)} move from the ARCA Series to the "
+                                                    f"{get_series_name(key)}.", series=key)
+    return moved
+
+
+def promote_regional_drivers():
+    """The best young driver of a regional series, if he's good enough for
+    an ARCA full-time ride, moves up (now and then)."""
+    entries = _lower_series_candidate_entries("arca")
+    adults = sorted((s or {}).get("skill", 0) for s in entries.values() if (s or {}).get("age", 99) >= 18)
+    slots = season_full_time_slots("arca")
+    bar = adults[-slots] if len(adults) >= slots else ARCA_SERIES_SKILL_CUTOFF - 8
+    out = []
+    for key in _regional_series_open():
+        pool = get_extra_series_pool(key)
+        best = max(((n, src) for n, src in pool.items()
+                    if (src or {}).get("age", 99) <= REGIONAL_PROMOTION_MAX_AGE and not (src or {}).get("road_ringer")
+                    and (src or {}).get("skill", 0) >= bar + 1),
+                   key=lambda x: ((x[1] or {}).get("skill", 0), x[0]), default=None)
+        if not best or random.randint(1, 100) > REGIONAL_PROMOTION_CHANCE:
+            continue
+        name, src = best
+        src.pop("series_only", None)
+        src.pop("series_full_time", None)
+        src["former_series"] = key
+        out.append(name)
+        record_offseason_event("regional_move", f"{name} moves up from the {get_series_name(key)} to the ARCA Series.",
+                               driver=name, series=key)
+    return out
+
+
 def retire_surplus_arca_prospects():
     """Offseason: some ARCA-level prospects (19+) without a full-time ARCA
     ride step away from racing, so the pool of young drivers the Junior
@@ -6016,6 +6142,9 @@ def get_arca_part_time_pool():
     full_time_cup = get_full_time_cup_seat_holder_names()
     for p in prospects:
         if 15 <= p.get("age", 99) < 18:
+            if regional_series_for_teen(p.get("name"), p) and not p.get("is_player") \
+                    and p.get("name") not in player_dev_prospect_names():
+                continue  # races its ARCA regional series instead
             pool[p["name"]] = (p, ARCA_UNDER_18_START_CHANCE)
     for series in ("national", "truck"):
         sources = dict(get_lower_series_regular_entries(series))
@@ -6552,7 +6681,11 @@ def get_own_car_number(series, name):
             cup_number = None
         if not has_car_number(cup_number):
             cup_number = get_driver_number(name)
-    if previous and str(previous["number"]) not in taken and rng.random() < keep_chance:
+    real = (get_lower_series_source(name) or {}).get("preferred_number") if not previous else None
+    if real not in (None, "") and str(real) not in taken:
+        # A real driver's own number.
+        number, colors = str(real), None
+    elif previous and str(previous["number"]) not in taken and rng.random() < keep_chance:
         number, colors = str(previous["number"]), previous.get("colors")
     elif has_car_number(cup_number) and str(cup_number) not in taken:
         # A retired Cup driver runs his old Cup number.
@@ -9450,6 +9583,7 @@ def save_completed_season_history():
 		update_seat_prestige_from_completed_season()
 		apply_offseason_schedule_changes(current_year)
 		apply_extra_series_schedule_changes(current_year)
+		apply_regional_schedule_changes(current_year)
 		season_recap_history[current_year] = build_season_recap(current_year)
 
 def reset_race_history():
@@ -29182,6 +29316,12 @@ def attach_running_orders(session, events, leader_on):
     for a while; the stage results are the order at each stage end; cars
     out of the race drop to the back; and the checkered flag is the finish."""
     rows = [r for r in session.get("race_results") or [] if r.get("driver")]
+    classified = list(rows)  # the official order (points)
+    # Where they crossed the line, not the order after post-race
+    # inspection: a car disqualified later ran where it finished on track.
+    on_track = {d: i for i, d in enumerate(session.get("finish_order_on_track") or [])}
+    if on_track:
+        rows.sort(key=lambda r: on_track.get(r["driver"], len(on_track)))
     race_laps = int(session.get("race_laps") or 0)
     n = len(rows)
     if not n or not race_laps:
@@ -29270,7 +29410,7 @@ def attach_running_orders(session, events, leader_on):
     user_cars = [r["driver"] for r in rows if r.get("team") in user_teams]
     # Live points: the top of the standings, or in the season's last race
     # the title contenders.
-    watch = get_live_standings_context(session, rows)
+    watch = get_live_standings_context(session, classified)
     if watch and not watch.get("drivers"):
         watch = None
 
@@ -35720,6 +35860,8 @@ def offseason():
         record_prospect_skill(prospect)
     graduate_prospects_to_free_agents_age_25()
     retire_unsigned_prospects_age_30()
+    promote_regional_drivers()
+    move_arca_surplus_to_regionals()
     retire_surplus_arca_prospects()
     retire_sidelined_lower_series_prospects()
     process_extra_series_drivers_offseason()
@@ -37745,6 +37887,67 @@ _BUILTIN_STANDALONE_SERIES_SPEC = {
         "settings": {"max_field_size": 22, "nationality_mix": {"USA": 100},
                      "qualifying_format": "heats", "heat_races": 4},
     },
+    # NMBeta 0.0.11.7: ARCA's regional series (East and West on by
+    # default, Midwest off). "pool": tracks that can join the schedule;
+    # "departing": tracks that, once they drop off, never come back.
+    "arcaeast": {
+        "name": "ARCA East Series", "race_miles": 150, "short_track_laps": 150, "full_time_range": [8, 10],
+        "local_part_timers": [12, 14], "evolves": True,
+        "tracks": [("Hickory", 0.363, "short_track", True), ("Bradenton", 0.375, "short_track", True),
+                   ("Nashville Fairgrounds", 0.596, "short_track", True), ("Toledo", 0.5, "short_track"),
+                   ("Iowa", 0.875, "short_track", True), ("Flat Rock", 0.25, "short_track"),
+                   ("IRP", 0.686, "short_track", True), ("Gateway", 1.25, "short_track", True)],
+        "pool": [("Bowman Gray", 0.25, "short_track", True), ("Bristol", 0.533, "short_track", True),
+                 ("Caraway", 0.455, "short_track", True), ("Charlotte", 1.5, "intermediate", True),
+                 ("Dover", 1.0, "intermediate", True), ("Five Flags", 0.5, "short_track", True),
+                 ("Lime Rock", 1.5, "road_course", True), ("Martinsville", 0.526, "short_track", True),
+                 ("Mid-Ohio", 2.4, "road_course", True), ("Milwaukee", 1.015, "intermediate", True),
+                 ("New Smyrna", 0.5, "short_track", True), ("North Wilkesboro", 0.625, "short_track", True),
+                 ("Riverhead", 0.25, "short_track", True), ("South Boston", 0.375, "short_track", True),
+                 ("Knoxville", 0.5, "dirt_track", True)],
+        # They're ARCA Midwest tracks: once gone from the East, gone for good.
+        "departing": ["Iowa", "IRP", "Flat Rock", "Gateway", "Toledo"],
+        "rounds": ["Hickory", "Bradenton", "Nashville Fairgrounds", "Toledo", "Iowa", "Flat Rock", "IRP", "Gateway"],
+        "settings": {"max_field_size": 26, "nationality_mix": {"USA": 95, "Canada": 5},
+                     "home_states": _SOUTHEAST_STATES + ["Pennsylvania", "New York", "New Jersey", "Maryland",
+                                                         "Connecticut", "Massachusetts", "New Hampshire", "Maine",
+                                                         "Vermont", "Rhode Island", "Delaware", "Ohio"]},
+    },
+    "arcawest": {
+        "name": "ARCA West Series", "race_miles": 150, "short_track_laps": 150, "full_time_range": [10, 11],
+        "local_part_timers": [12, 13], "evolves": True,
+        "tracks": [("Phoenix", 1.0, "short_track", True), ("Kern", 0.5, "short_track", True),
+                   ("Shasta", 0.375, "short_track"), ("Colorado", 0.375, "short_track", True),
+                   ("Stateline", 0.34, "short_track", True), ("Sonoma", 1.99, "road_course", True),
+                   ("Tri-City", 0.5, "short_track"), ("All American", 0.333, "short_track"),
+                   ("Meridian", 0.25, "short_track"), ("Madera", 0.333, "short_track"),
+                   ("LV Bullring", 0.375, "short_track", True)],
+        "pool": [("California", 0.5, "short_track", True), ("Evergreen", 0.625, "short_track", True),
+                 ("LA Coliseum", 0.25, "short_track", True), ("Portland", 1.97, "road_course", True)],
+        "departing": [],
+        "rounds": ["Phoenix", "Kern", "Shasta", "Colorado", "Stateline", "Sonoma", "Tri-City", "All American",
+                   "Meridian", "Madera", "LV Bullring", "Phoenix", "Kern"],
+        "settings": {"max_field_size": 26, "nationality_mix": {"USA": 95, "Canada": 3, "Mexico": 2},
+                     "home_states": _WESTERN_STATES},
+    },
+    "arcamidwest": {
+        "name": "ARCA Midwest Series", "race_miles": 150, "short_track_laps": 150, "full_time_range": [12, 14],
+        "local_part_timers": [10, 14], "evolves": True,
+        "tracks": [("Toledo", 0.5, "short_track"), ("Berlin", 0.438, "short_track"),
+                   ("Elko", 0.375, "short_track", True), ("IRP", 0.686, "short_track", True),
+                   ("Illinois", 1.0, "dirt_track"), ("Madison", 0.5, "short_track", True),
+                   ("DuQuoin", 1.0, "dirt_track", True), ("Salem", 0.555, "short_track", True)],
+        "pool": [("Eldora", 0.5, "dirt_track", True), ("Gateway", 1.25, "short_track", True),
+                 ("Iowa", 0.875, "short_track", True), ("Kansas", 1.5, "intermediate", True),
+                 ("Mansfield", 0.44, "dirt_track", True), ("Mid-Ohio", 2.4, "road_course", True),
+                 ("Milwaukee", 1.015, "intermediate", True), ("Road America", 4.048, "road_course", True),
+                 ("Slinger", 0.25, "short_track")],
+        "departing": [],
+        "rounds": ["Toledo", "Berlin", "Elko", "IRP", "Illinois", "Madison", "DuQuoin", "Salem"],
+        "settings": {"max_field_size": 26, "nationality_mix": {"USA": 95, "Canada": 5},
+                     "home_states": ["Ohio", "Michigan", "Indiana", "Illinois", "Wisconsin", "Minnesota", "Iowa",
+                                     "Missouri", "Kansas", "Nebraska", "Kentucky", "Pennsylvania"]},
+    },
 }
 # Their Commissioner settings until the player changes them.
 BUILTIN_SERIES_SETTING_DEFAULTS = {k: dict(v["settings"]) for k, v in _BUILTIN_STANDALONE_SERIES_SPEC.items()}
@@ -37772,11 +37975,14 @@ def builtin_extra_series_def(key):
     if key in _BUILTIN_STANDALONE_SERIES_SPEC:
         spec = _BUILTIN_STANDALONE_SERIES_SPEC[key]
         tracks = {}
-        for entry in spec["tracks"]:
+        for entry in list(spec["tracks"]) + list(spec.get("pool") or []):
             tracks[entry[0]] = {"name": entry[0], "type": entry[2], "track_length": entry[1]}
             if len(entry) > 3 and entry[3]:
                 tracks[entry[0]]["shared"] = True
-        return {
+        extra = {}
+        if spec.get("evolves"):
+            extra = {"evolves": True, "departing": list(spec.get("departing") or []), "retired_tracks": []}
+        return {**extra,
             "key": key, "name": spec["name"], "category": "developmental", "country": "USA", "countries": ["USA"],
             "builtin": True, "own_tracks": True, "races_per_weekend": 1, "tracks": tracks,
             "rounds": list(spec["rounds"]), "weeks": [], "race_miles": spec["race_miles"],
@@ -37819,7 +38025,8 @@ _extra_active_slot = {}
 # Cup, National, Truck, ARCA, EV, W, Senior, Junior, IROC, the player's own
 # U.S. series, then the International Series (Canada, Mexico, Euro, Brasil)
 # and the player's own International ones.
-SERIES_DISPLAY_RANK = {"cup": 0, "national": 1, "truck": 2, "arca": 3, "cars": 4, "carswest": 5,
+SERIES_DISPLAY_RANK = {"cup": 0, "national": 1, "truck": 2, "arca": 3, "arcaeast": 3.1, "arcawest": 3.2,
+                       "arcamidwest": 3.3, "cars": 4, "carswest": 5,
                        "modified": 6, "dirt": 7, "ev": 8, "wseries": 9, "senior": 10, "junior": 11,
                        "canada": 20, "mexico": 21, "euro": 22, "brasil": 23, "iroc": 50, "olympics": 51}
 
@@ -38476,7 +38683,9 @@ def _pick_extra_full_timers(key, pool):
         ranked = sorted(pool, key=lambda n: (n not in last, -fame(n), n))
         return ranked[:target]
     # Road course ringers based here always race it (ringer_home_series()).
+    # (and the real full-timers of the ARCA regional series).
     ranked = sorted(pool, key=lambda n: (not (pool[n] or {}).get("road_ringer"), n not in last,
+                                         not (pool[n] or {}).get("series_full_time"),
                                          -(pool[n] or {}).get("skill", 0), n))
     adults = [n for n in ranked if (pool[n] or {}).get("age", 99) >= EXTRA_SERIES_MIN_AGE]
     return adults[:target]
@@ -38509,6 +38718,92 @@ def extra_series_country_pick(key, rng):
     if country == "Europe":
         return pick_weighted(rng, EUROPEAN_COUNTRY_WEIGHTS)
     return country
+
+
+
+# Real drivers of the ARCA regional series (their 2026 seasons): (name,
+# number, age in 2027, gender, home, skill, full-time). Added to the series
+# the first season it runs (any not already in the league); later
+# openings are filled with generated drivers. Ages and hometowns are
+# approximate.
+REAL_REGIONAL_DRIVERS = {
+    "arcaeast": [
+        ("Quinn Davis", "85", 18, "male", "North Carolina", 62, True),
+        ("Jackson McLerran", "95", 19, "male", "Texas", 61, True),
+        ("Austin Vaughn", "19", 21, "male", "Tennessee", 60, True),
+        ("Nate Moeller", "06", 30, "male", "Ohio", 58, True),
+        ("Hunter Wright", "96", 20, "male", "North Carolina", 57, True),
+        ("Derek Kneeland", "28", 22, "male", "New York", 56, True),
+        ("Brian Weber", "13", 44, "male", "Pennsylvania", 52, True),
+        ("Rita Goulet", "11", 52, "female", "Florida", 47, True),
+        ("Matt Kemp", "91", 33, "male", "Virginia", 50, False),
+        ("Dustin Hillenburg", "12", 38, "male", "Indiana", 49, False),
+        ("Brian Barbarow", "34", 50, "male", "Florida", 48, False),
+        ("Andrew Patterson", "40", 33, "male", "Ohio", 50, False),
+        ("Toby Blanton", "00", 50, "male", "Virginia", 46, False),
+        ("Kevin Campbell", "81", 45, "male", "Virginia", 47, False),
+        ("Jeff Maconi", "86", 55, "male", "Pennsylvania", 44, False),
+        ("Landon Brown", "69", 22, "male", "North Carolina", 50, False),
+        ("George Siciliano", "0", 30, "male", "Florida", 49, False),
+        ("Zachary Tinkle", "53", 24, "male", "Indiana", 50, False),
+        ("Dale Shearer", "98", 55, "male", "Ohio", 46, False),
+        ("Andy Jankowiak", "71", 34, "male", "New York", 55, False),
+        ("Bobby Dale Earnhardt", "89", 20, "male", "North Carolina", 52, False),
+        ("Esteban Rodríguez", "38", 20, "male", "Mexico City, Mexico", 54, False),
+    ],
+    "arcawest": [
+        ("Trevor Huddleston", "50", 28, "male", "California", 64, True),
+        ("Mason Massey", "19", 29, "male", "Georgia", 62, True),
+        ("Robbie Kennealy", "1", 24, "male", "California", 61, True),
+        ("Cole Denton", "71", 22, "male", "California", 60, True),
+        ("Hailie Deegan", "16", 26, "female", "California", 60, True),
+        ("Eric Johnson Jr.", "5", 21, "male", "California", 60, True),
+        ("Mia Lovell", "15", 19, "female", "California", 59, True),
+        ("Gavin Ray", "7", 18, "male", "California", 58, True),
+        ("Andrew Chapman", "55", 25, "male", "California", 59, True),
+        ("David Smith", "05", 45, "male", "California", 55, True),
+        ("Julian DaCosta", "25", 19, "male", "California", 56, False),
+        ("Bobby Hillis Jr.", "27", 55, "male", "Arizona", 48, False),
+        ("Tyler Tomassi", "51", 25, "male", "California", 50, False),
+        ("Al Lebert", "72", 60, "male", "California", 44, False),
+        ("Alonso Salinas", "77", 20, "male", "California", 54, False),
+        ("Kenna Mitchell", "13", 23, "female", "California", 52, False),
+        ("Kyle Keller", "4", 30, "male", "California", 50, False),
+        ("Taylor Mayhew", "17", 24, "male", "California", 51, False),
+        ("Eric Rhead", "66", 55, "male", "Washington", 46, False),
+        ("Joey Iest", "88", 32, "male", "Idaho", 54, False),
+        ("Jaiden Reyna", "42", 19, "male", "California", 52, False),
+        ("Todd Souza", "13", 55, "male", "California", 50, False),
+        ("Eric Nascimento", "4", 45, "male", "California", 48, False),
+    ],
+}
+
+
+def add_real_regional_drivers(key):
+    """The series' real drivers, once (the first season it runs)."""
+    d = extra_series_defs.get(key) or {}
+    roster = REAL_REGIONAL_DRIVERS.get(key)
+    if not roster or d.get("real_drivers_added"):
+        return
+    d["real_drivers_added"] = True
+    known = set(get_all_known_driver_names())
+    rng = random.Random(f"real-regional:{key}")
+    makes = get_active_manufacturers() if "get_active_manufacturers" in globals() else ["Chevrolet", "Ford", "Toyota"]
+    for name, number, age, gender, home, skill, full_time in roster:
+        if name in known:
+            continue  # already racing in this league
+        driver = {
+            "name": name, "age": age, "skill": skill,
+            "consistency": rng.randint(55, 85), "aggression": rng.randint(55, 90),
+            **extra_series_track_ratings(key, skill, rng),
+            "track_mix_fit": 1, "manufacturer": rng.choice(makes), "team": "None", "contract_years": 1,
+            "gender": gender, "series_only": key, "preferred_number": number,
+            "home": home if ", " in home else f"{home}, USA",
+        }
+        if full_time:
+            driver["series_full_time"] = True
+        prospects.append(driver)
+        known.add(name)
 
 
 def generate_extra_series_driver(key, rng):
@@ -38638,6 +38933,7 @@ def ensure_extra_series_ready(key):
         ensure_senior_real_retirees()
         st["full_time"][current_year] = _pick_extra_full_timers(key, get_extra_series_pool(key))
     if current_year not in st["full_time"]:
+        add_real_regional_drivers(key)
         rng = random.Random(f"extra-series:{key}:{league_rng_key()}:{current_year}")
         target = extra_series_full_time_target(key)
         local = (extra_series_defs.get(key) or {}).get("local_part_timers") or EXTRA_SERIES_LOCAL_PART_TIMERS
@@ -38735,6 +39031,13 @@ def build_extra_series_field(key):
         chance = SENIOR_PART_TIME_CHANCE if roster == "senior" else EXTRA_SERIES_PART_TIMER_ENTRY_CHANCE
         if _extra_part_timer_can_start(key, name) and random.randint(1, 100) <= chance:
             part_timers[name] = source
+    if key in REGIONAL_SERIES_KEYS:
+        # The region's teenagers (instead of ARCA part-time).
+        for name, source in sorted(regional_teen_part_timers(key).items()):
+            if name in regulars or name in part_timers or not _driver_free_to_race(name):
+                continue
+            if _extra_part_timer_can_start(key, name) and random.randint(1, 100) <= EXTRA_SERIES_PART_TIMER_ENTRY_CHANCE:
+                part_timers[name] = source
     if roster == "women":
         # Women from the other series race part-time (Cup drivers: guests).
         guests = {}
@@ -38890,6 +39193,68 @@ def apply_extra_series_schedule_changes(year):
         if notes:
             d["rounds"] = [t for group in weekends for t in group]
             notes_all.extend(f"{label}: {n}" for n in notes)
+    if notes_all:
+        changes = schedule_change_history.setdefault(year, [])
+        changes[:] = [c for c in changes if not str(c).startswith("No major schedule changes")]
+        changes.extend(notes_all)
+    return notes_all
+
+
+def apply_regional_schedule_changes(year):
+    """The ARCA regional series' schedules change now and then for next
+    season: two dates swap, a track gives way to one from the series' pool
+    of potential tracks, or the season gains or loses a date. A "departing"
+    track (the ARCA East's Midwest tracks) that drops off is gone for good."""
+    notes_all = []
+    mult = get_commissioner_rule_multiplier("schedule_change_multiplier", 1.0)
+    for key, d in (extra_series_defs or {}).items():
+        if not d.get("evolves") or not (is_series_enabled(key) or series_enabled_next_season(key)):
+            continue
+        rounds = list(d.get("rounds") or [])
+        if len(rounds) < 2:
+            continue
+        rng = random.Random(f"regional-schedule:{league_rng_key()}:{key}:{year}")
+        spec_count = len(_BUILTIN_STANDALONE_SERIES_SPEC.get(key, {}).get("rounds") or rounds)
+        departing = set(d.get("departing") or [])
+        retired = d.setdefault("retired_tracks", [])
+        notes = []
+
+        def pool():
+            return [t for t in (d.get("tracks") or {}) if t not in rounds and t not in retired]
+
+        def pick_drop():
+            weights = [4 if t in departing else 1 for t in rounds]
+            return rng.choices(range(len(rounds)), weights=weights)[0]
+
+        def drop(i):
+            gone = rounds.pop(i)
+            if gone in departing and gone not in rounds and gone not in retired:
+                retired.append(gone)
+            return gone
+        if rng.randint(1, 100) <= EXTRA_SERIES_SCHEDULE_SWAP_CHANCE * mult:
+            a, b = sorted(rng.sample(range(len(rounds)), 2))
+            if rounds[a] != rounds[b]:
+                rounds[a], rounds[b] = rounds[b], rounds[a]
+                notes.append(f"{rounds[b]} and {rounds[a]} swap dates.")
+        # Departing tracks are on their way out: likelier to change hands.
+        replace_chance = EXTRA_SERIES_SCHEDULE_REPLACE_CHANCE + (15 if departing & set(rounds) else 0)
+        if pool() and rng.randint(1, 100) <= replace_chance * mult:
+            i = pick_drop()
+            new = rng.choice(pool())
+            old = drop(i)
+            rounds.insert(i, new)
+            notes.append(f"{new} replaces {old} on the schedule.")
+        if rng.randint(1, 100) <= EXTRA_SERIES_SCHEDULE_SIZE_CHANCE * mult:
+            if rng.random() < 0.5 and len(rounds) < spec_count + 3 and pool():
+                new = rng.choice(pool())
+                rounds.insert(rng.randint(1, len(rounds)), new)
+                notes.append(f"{new} joins the schedule.")
+            elif len(rounds) > max(5, spec_count - 3):
+                old = drop(pick_drop())
+                notes.append(f"{old} drops off the schedule.")
+        if notes:
+            d["rounds"] = rounds
+            notes_all.extend(f"{get_series_name(key)}: {n}" for n in notes)
     if notes_all:
         changes = schedule_change_history.setdefault(year, [])
         changes[:] = [c for c in changes if not str(c).startswith("No major schedule changes")]
