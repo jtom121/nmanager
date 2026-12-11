@@ -5598,7 +5598,11 @@ def build_offseason_recap(year, events, recap):
                 lead = (f"{engine._ln(who.group(1))} is ranked {ordinal_text(rank)} on the NASCAR top prospects list."
                         if rank else "A top prospect.")
                 detail = (lead + " " + detail).strip()
-            development.append({"headline": head, "detail": detail, "number": None, "number_colors": None})
+            who = ev.get("driver") or (lambda m2: m2.group(1) if m2 else None)(
+                _re.match(r"(.+?)(?:'s development rights| becomes| leaves| signs| joins| moves| shifts| is)\b", head))
+            badge = _recap_last_number(who, year) if who and engine.get_lower_series_source(who) or (who and engine.get_driver_data(who)) \
+                else {"number": None, "number_colors": None}
+            development.append({"headline": head, "detail": detail, **badge})
 
     # International Series drivers leaving for the U.S. series.
     for ev in texts_by_cat.get("international_move", []):
@@ -5658,7 +5662,8 @@ def build_offseason_recap(year, events, recap):
     other = []
     for cat, evs in texts_by_cat.items():
         if cat in ("charter", "ownership", "manufacturer", "lower_series_promotion", "free_agent", "extension",
-                   "retirement", "prospect_retirement", "signing", "move", "international_move"):
+                   "retirement", "prospect_retirement", "signing", "move", "international_move",
+                   "regional_move"):
             continue
         for ev in evs:
             head, detail = _recap_split(ev.get("text"))
@@ -9337,6 +9342,7 @@ SERIES_SETTING_LABELS = {
     "qualifying_format": "qualifying format", "heat_races": "heat races",
     "require_full_time": "require full-time", "road_course_ringers": "road course ringers",
     "one_offs": "one-offs", "one_off_race": "one-off race",
+    "dq_points_single": "DQ points penalty (single car)", "dq_points_team": "DQ points penalty (team)",
     "heat_points": "heat race points", "heat_points_table": "heat race points table",
 }
 # Changing these mid-Chase/Playoffs would leave its field in a state that
@@ -9594,6 +9600,17 @@ def api_update_series_settings(key, data):
             if race != engine.get_series_setting(key, "one_off_race"):
                 set_(key, "one_off_race", race)
                 changed.append(f"one-off race {race}")
+        for name in ("dq_points_single", "dq_points_team"):
+            if name in data:
+                pair = data.pop(name)
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    raise ValueError("Give a low and a high number of points.")
+                lo, hi = _int_in(pair[0], 0, 1000, "Penalty points"), _int_in(pair[1], 0, 1000, "Penalty points")
+                if lo > hi:
+                    lo, hi = hi, lo
+                if [lo, hi] != list(engine.get_series_setting(key, name) or []):
+                    set_(key, name, [lo, hi])
+                    changed.append(f"{SERIES_SETTING_LABELS[name]} {lo}-{hi}")
         if "heat_points_table" in data:
             table = data.pop("heat_points_table")
             if table is None:
@@ -12628,7 +12645,7 @@ def _series_card_weekly(key, week):
             "miles": round(float(laps or 0) * float(track.get("track_length") or 0), 1),
             "race_number": (slots.index(week) + 1) if week in slots else None, "races_total": len(slots),
             "qualifying_done": _qualifying_kept(key, None) is not None, "race_done": status["already_run"],
-            "qualifying_format": engine.series_qualifying_format(key),
+            "qualifying_format": engine.series_qualifying_format(key, track),
             "winner": win, "season_final": status["season_final"],
             "champion": _series_champion_badge(key) if status["season_final"] and status["already_run"] else None,
         }
@@ -12660,7 +12677,7 @@ def _series_cards_extra(key, week):
             "miles": round(float(laps or 0) * float(info.get("track_length") or 0), 1),
             "race_number": slot + 1, "races_total": len(plan),
             "qualifying_done": _qualifying_kept(key, slot) is not None, "race_done": done,
-            "qualifying_format": engine.series_qualifying_format(key),
+            "qualifying_format": engine.series_qualifying_format(key, {"type": info.get("type") or info.get("track_type")}),
             "winner": win, "season_final": slot == len(plan) - 1,
             "champion": _series_champion_badge(key) if done and slot == len(plan) - 1 else None,
         })
@@ -12783,7 +12800,7 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
         "race_name": engine.get_race_display_name(race), "track": race.get("name"), "laps": race.get("laps"),
         "miles": engine.get_race_distance_miles(race), "race_number": week + 1, "races_total": len(engine.schedule),
         "qualifying_done": bool((session or {}).get("qualifying_done")) or bool(saved),
-        "qualifying_format": "time_trials" if engine.is_daytona_500(week) else engine.series_qualifying_format("cup"),
+        "qualifying_format": "time_trials" if engine.is_daytona_500(week) else engine.series_qualifying_format("cup", race),
         "race_done": bool(saved), "winner": cup_win, "season_final": week == len(engine.schedule) - 1,
         "race_index": week,
         "champion": _series_champion_badge("cup") if saved and week == len(engine.schedule) - 1 else None,

@@ -167,7 +167,7 @@ function ToggleSetting({ value, onChange, disabled }) {
 
 // A number with up/down arrows. Typing saves on Enter or leaving the box;
 // the arrows save once you stop clicking.
-function Stepper({ value, onCommit, min = 0, max = 999, disabled, label }) {
+function Stepper({ value, onCommit, min = 0, max = 999, disabled, label, step = 1 }) {
   const [draft, setDraft] = useState(String(value ?? 0));
   const timer = React.useRef(null);
   useEffect(() => { setDraft(String(value ?? 0)); }, [value]);
@@ -191,10 +191,10 @@ function Stepper({ value, onCommit, min = 0, max = 999, disabled, label }) {
         onChange={(e) => setDraft(e.target.value)} onBlur={(e) => commit(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
       <span className="stepper-arrows">
-        <button type="button" disabled={disabled} aria-label={`Raise ${label}`} onClick={() => bump(1)}>
+        <button type="button" disabled={disabled} aria-label={`Raise ${label}`} onClick={() => bump(step)}>
           <svg viewBox="0 0 12 7" aria-hidden="true"><path d="M1 6l5-5 5 5" /></svg>
         </button>
-        <button type="button" disabled={disabled} aria-label={`Lower ${label}`} onClick={() => bump(-1)}>
+        <button type="button" disabled={disabled} aria-label={`Lower ${label}`} onClick={() => bump(-step)}>
           <svg viewBox="0 0 12 7" aria-hidden="true"><path d="M1 1l5 5 5-5" /></svg>
         </button>
       </span>
@@ -262,7 +262,7 @@ function ImportFromSeries({ sources, onPick }) {
     <label className="import-from" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
       <span className="muted">Import from:</span>
       <select className="setting-select" value="" style={{ maxWidth: '22rem' }}
-        onChange={(e) => { const src = sources[Number(e.target.value)]; if (src) onPick(src.values); }}>
+        onChange={(e) => { const src = sources[Number(e.target.value)]; if (src) onPick(src.values, src); }}>
         <option value="">Choose a series…</option>
         {sources.map((src, i) => (
           <option key={src.name} value={i}>{src.name} ({src.values.slice(0, 5).join(', ')}{src.values.length > 5 ? ', …' : ''})</option>
@@ -277,18 +277,27 @@ function ImportFromSeries({ sources, onPick }) {
 function importSources(data, row, field, flag) {
   return (data?.series || [])
     .filter((r) => r.key !== row.key && (typeof flag === 'function' ? flag(r) : r[flag]) && Array.isArray(r.settings?.[field]) && r.settings[field].length)
-    .map((r) => ({ name: r.name, values: r.settings[field] }));
+    .map((r) => ({ name: r.name, values: r.settings[field], settings: r.settings }));
 }
+
+// A series' DQ penalty ranges, and whether they differ from the defaults.
+const DQ_DEFAULTS = { dq_points_single: [20, 75], dq_points_team: [75, 150] };
+const dqOf = (r) => Object.fromEntries(Object.entries(DQ_DEFAULTS).map(([k, d]) => [k, r.settings?.[k] || d]));
+const customDq = (r) => Object.entries(DQ_DEFAULTS).some(([k, d]) => JSON.stringify(r.settings?.[k] || d) !== JSON.stringify(d));
 
 const DEFAULT_HEAT_POINTS = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 
-function NumberListEditor({ values, labels, defaults, resizable, max = 500, onSave, onCancel, busy, imports }) {
+function NumberListEditor({ values, labels, defaults, resizable, max = 500, onSave, onCancel, busy, imports, importExtra }) {
   const [list, setList] = useState(values.map(String));
+  // Other settings brought along with an import (the points system's DQ
+  // penalties), saved with the list.
+  const [extra, setExtra] = useState(null);
   // A fixed-length table (Chase/playoff starting points) keeps its length.
   const fit = (vals) => (resizable ? vals : Array.from({ length: list.length }, (_, i) => vals[Math.min(i, vals.length - 1)]));
   return (
     <div>
-      <ImportFromSeries sources={imports} onPick={(vals) => setList(fit(vals).map(String))} />
+      <ImportFromSeries sources={imports} onPick={(vals, src) => { setList(fit(vals).map(String)); if (importExtra) setExtra(importExtra(src)); }} />
+      {extra && <p className="muted" style={{ margin: '0 0 0.5rem', fontSize: '0.85rem' }}>Its DQ penalties come too: single car {extra.dq_points_single.join('–')}, team {extra.dq_points_team.join('–')}.</p>}
       <div className="points-grid">
         {list.map((v, i) => (
           <label key={i}>
@@ -305,7 +314,7 @@ function NumberListEditor({ values, labels, defaults, resizable, max = 500, onSa
         </div>
       )}
       <div className="cta-row" style={{ marginTop: '0.75rem' }}>
-        <button className="cta" disabled={busy} onClick={() => onSave(list.map((x) => parseInt(x, 10) || 0))}>SAVE</button>
+        <button className="cta" disabled={busy} onClick={() => onSave(list.map((x) => parseInt(x, 10) || 0), extra)}>SAVE</button>
         {defaults && <button className="cta secondary" disabled={busy} onClick={() => setList(defaults.map(String))}>FILL IN DEFAULT</button>}
         <button className="cta secondary" onClick={onCancel}>CANCEL</button>
       </div>
@@ -594,6 +603,19 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
           <Stepper label={label.toLowerCase()} value={st[k]} min={0} max={50} onCommit={(v) => set({ [k]: v })} />
         </SettingRow>
       ))}
+      {[['dq_points_single', 'DQ Penalty (Single Car)', [20, 75], 'Points docked when a disqualified car also loses points.'],
+        ['dq_points_team', 'DQ Penalty (Team)', [75, 150], 'Points docked from each driver when a whole team is disqualified.']].map(([k, label, def, note]) => {
+        const [lo, hi] = st[k] || def;
+        return (
+          <SettingRow key={k} label={label} note={note}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.375rem', flexWrap: 'wrap' }}>
+              <Stepper label={`${label.toLowerCase()} low`} value={lo} min={0} max={1000} step={5} onCommit={(v) => set({ [k]: [v, Math.max(v, hi)] })} />
+              <span className="muted">to</span>
+              <Stepper label={`${label.toLowerCase()} high`} value={hi} min={0} max={1000} step={5} onCommit={(v) => set({ [k]: [Math.min(lo, v), v] })} />
+            </span>
+          </SettingRow>
+        );
+      })}
     </>
   );
 
@@ -888,9 +910,10 @@ function SeriesTab() {
             {stage ? 'Bonus points for the top finishers of each stage.' : 'Points for each finishing position (positions past the end score 0).'}
           </p>
           <NumberListEditor values={st[popup.field]} resizable busy={busy}
-            imports={importSources(current, row, popup.field, stage ? 'custom_stage_points' : 'custom_points')}
+            imports={importSources(current, row, popup.field, stage ? 'custom_stage_points' : (r) => r.custom_points || customDq(r))}
+            importExtra={stage ? null : dqOf}
             defaults={stage ? current.default_stage_points : current.default_points}
-            onSave={(list) => savePopup({ [popup.field]: list })} onCancel={closePopup} />
+            onSave={(list, extra) => savePopup({ [popup.field]: list, ...(extra || {}) })} onCancel={closePopup} />
           <ErrorBox error={popupError} />
         </Modal>
       );

@@ -7688,7 +7688,21 @@ def _lower_series_champion_celebration(session):
     return f"{champion} lifts the {series_trophy_name(series)} for the {count} time in Victory Lane!", champion
 
 
-def decide_lower_series_disqualifications(scored, rows_by_name, is_finale):
+def dq_points_penalty(series, team_wide):
+    """Points docked for a DQ in a series: a roll (in 5s) in its
+    Commissioner range."""
+    lo, hi = get_series_setting(series, "dq_points_team" if team_wide else "dq_points_single") \
+        or ([75, 150] if team_wide else [20, 75])
+    lo, hi = int(lo), int(hi)
+    if hi <= lo:
+        return max(0, lo)
+    values = list(range(lo, hi + 1, 5)) or [lo]
+    if values[-1] != hi:
+        values.append(hi)
+    return random.choice(values)
+
+
+def decide_lower_series_disqualifications(scored, rows_by_name, is_finale, series=None):
     """Post-race inspection for another series' race, at the Cup Series'
     rates (never in the finale): now and then a single car (usually a top-3
     finisher) or, rarely, a team's whole lineup fails. Returns the
@@ -7714,9 +7728,9 @@ def decide_lower_series_disqualifications(scored, rows_by_name, is_finale):
     if not picked:
         return []
     if dq_type == "Team":
-        penalty = random.randrange(75, 151, 5)
+        penalty = dq_points_penalty(series or "arca", True)
     else:
-        penalty = random.randrange(20, 76, 5) if random.random() < POST_RACE_DQ_POINTS_PENALTY_CHANCE else 0
+        penalty = dq_points_penalty(series or "arca", False) if random.random() < POST_RACE_DQ_POINTS_PENALTY_CHANCE else 0
     entries = {e["driver"]: e for e, _s in scored}
     records = []
     for name in sorted(picked, key=order.index):
@@ -8150,7 +8164,7 @@ def _run_lower_series_race(series):
     if event_session:
         try:
             disqualifications = decide_lower_series_disqualifications(
-                scored, {r["driver"]: r for r in event_session.get("race_results") or []}, is_finale)
+                scored, {r["driver"]: r for r in event_session.get("race_results") or []}, is_finale, series)
         except Exception:
             disqualifications = []
     dq_names = {d["driver"] for d in disqualifications}
@@ -20748,8 +20762,7 @@ def build_ringer_deal_news():
     last = _last_cup_race()
     if last and last.get("type") == "road_course" and _upcoming_cup_race() is not None:
         for r in sorted(last.get("results") or [], key=lambda x: x.get("position") or 99):
-            d = get_driver_data(r.get("driver")) or {}
-            if d.get("road_ringer") and isinstance(r.get("position"), int) and r["position"] <= 10:
+            if r.get("driver") in season_ringer_names() and isinstance(r.get("position"), int) and r["position"] <= 10:
                 name = r["driver"]
                 return _news_story(
                     f"Road course ringer {name} delivered a {_pos_text(r['position'])} for {r.get('team')} at {last.get('track')}.",
@@ -20767,7 +20780,7 @@ def build_ringer_deal_news():
         t = get_team_by_name(deal.get("team"))
         seat = next((s for s in (t or {}).get("seats", []) if str(s.get("number")) == str(deal.get("number"))
                      and not is_inactive_seat(s)), None)
-        d = get_driver_data(deal.get("ringer"))
+        d = get_driver_or_prospect_record(deal.get("ringer"))[0]
         if seat and d and not is_driver_injured(d["name"]):
             live.append((get_driver_track_rating(d, "road_course"), deal, d))
     if not live:
@@ -25335,7 +25348,7 @@ def run_qualifying(session):
     # grid). Heat races or no qualifying at all set the order here; the
     # qualifying order then goes through the same field selection (charters
     # in, the slowest -- here, worst-finishing -- open cars out).
-    fmt = series_qualifying_format("cup")
+    fmt = series_qualifying_format("cup", track)
     session["qualifying_format"] = "time_trials"
     session["heat_results"] = []
     if fmt != "time_trials" and not is_daytona_500_track(track) and (fmt == "none" or not session["qualifying_rained_out"]):
@@ -27187,10 +27200,10 @@ def apply_post_race_inspection(session):
     # team's car rating down a little.
     team_wide = dq_entries[0][1] == "Team"
     if team_wide:
-        points_penalty = random.randrange(75, 151, 5)
+        points_penalty = dq_points_penalty("cup", True)
         rating_penalty = random.choice([1, 2, 2, 3])
     else:
-        points_penalty = random.randrange(20, 76, 5) if random.random() < POST_RACE_DQ_POINTS_PENALTY_CHANCE else 0
+        points_penalty = dq_points_penalty("cup", False) if random.random() < POST_RACE_DQ_POINTS_PENALTY_CHANCE else 0
         rating_penalty = 0
     penalized = []
     if points_penalty:
@@ -29859,6 +29872,17 @@ def _post_race_fight(session, winner):
         inc = None
         when = None
     na, nb = (by_name.get(a) or {}).get("number"), (by_name.get(b) or {}).get("number")
+    gender = lambda n: ((get_driver_or_prospect_record(n)[0] or {}).get("gender") or "male")
+    if gender(a) != gender(b):
+        # A man and a woman: words only, never a fight.
+        options = [
+            f"Tempers flared in a post race argument between {a} and {b}.",
+            f"{a} and {b} had a heated post-race argument on pit road.",
+            f"{a} vowed payback on {b} after a heated post-race argument on pit road.",
+        ]
+        if inc is not None:
+            options.append(f"{a} confronted {b} on pit road after an incident {when} in the race, and the two exchanged words.")
+        return random.choice(options), [a, b]
     options = [
         f"Tempers flared in a post race argument between the #{na} and #{nb} pit crews of {a} and {b}.",
         f"A large fight broke out on pit road between the #{na} and #{nb} pit crews of {a} and {b}.",
@@ -40052,6 +40076,10 @@ def series_setting_defaults(key):
         # Cup Series: a weak car's driver can hand the car to a road-course
         # specialist on road courses (NMBeta 0.0.9.8).
         "road_course_ringers": False,
+        # Points docked for failing post-race inspection: [low, high] for a
+        # single car (when it costs points) and for a team-wide DQ.
+        "dq_points_single": [20, 75],
+        "dq_points_team": [75, 150],
         # Cup Series: a team or two runs an extra car with an accomplished
         # driver without a ride, in one race a season (NMBeta 0.0.10.0).
         "one_offs": key == "cup",
@@ -45774,7 +45802,7 @@ def lower_series_lineup(series, create=True):
     points_order = [e["driver"] for e in sorted(
         field, key=lambda e: (-((year_points.get(e["driver"]) or {}).get("points", -1)), -e["skill"], e["driver"]))]
     rng = random.Random(f"lower-qual:{league_rng_key()}:{current_year}:{series}:{slot}")
-    fmt = series_qualifying_format(series)
+    fmt = series_qualifying_format(series, track)
     rained_out = fmt != "none" and track_type != "road_course" and random.Random(
         f"lower-qual-rain:{league_rng_key()}:{current_year}:{series}:{slot}").randint(1, 100) <= QUALIFYING_RAINOUT_CHANCE
     heats = []
@@ -45840,9 +45868,14 @@ def heat_race_points(key, heats, driver):
 QUALIFYING_FORMAT_LABELS = {"time_trials": "Time Trials", "heats": "Heat Races", "none": "None"}
 
 
-def series_qualifying_format(key):
+def series_qualifying_format(key, track=None):
+    """A series' qualifying format; a dirt race always runs heat races
+    (unless the series has qualifying off)."""
     fmt = get_series_setting(key, "qualifying_format")
-    return fmt if fmt in QUALIFYING_FORMATS else "time_trials"
+    fmt = fmt if fmt in QUALIFYING_FORMATS else "time_trials"
+    if fmt != "none" and isinstance(track, dict) and track.get("type") == "dirt_track":
+        return "heats"
+    return fmt
 
 
 def run_heat_races(ranked, count, rng, track_type="intermediate"):
@@ -46281,9 +46314,55 @@ def road_ringer_pool():
             and not is_driver_injured(d["name"]) and not is_driver_suspended(d["name"])]
 
 
+ROAD_RINGER_EXISTING_MIN_SKILL = 60
+ROAD_RINGER_EXISTING_MIN_ROAD = 85
+
+
+def existing_road_ringer_candidates():
+    """Drivers already in the league who can ring in on a road course: a
+    road course rating of ROAD_RINGER_EXISTING_MIN_ROAD+ and no Cup seat --
+    free agents, lower-series drivers, and the International, EV and
+    regional series' road racers (they keep racing their own series)."""
+    seated = {s.get("driver") for t in teams for s in t.get("seats", []) if s.get("driver")}
+    mine = set(player_dev_prospect_names())
+    user_team_names = {t.get("name") for t in teams if is_user_team_data(t)}
+    out, seen = [], set()
+    for src in list(drivers) + list(prospects):
+        name = (src or {}).get("name")
+        if not name or name in seen or name in seated or src.get("road_ringer"):
+            continue
+        seen.add(name)
+        if src.get("is_player") or name in mine or src.get("retired"):
+            continue
+        if normalize_prospect_team_name(src) in user_team_names if src in prospects else False:
+            continue
+        if not (20 <= src.get("age", 0) <= 50) or src.get("skill", 0) < ROAD_RINGER_EXISTING_MIN_SKILL:
+            continue
+        if get_driver_track_rating(src, "road_course") < ROAD_RINGER_EXISTING_MIN_ROAD:
+            continue
+        if is_driver_injured(name) or is_driver_suspended(name):
+            continue
+        out.append(src)
+    return out
+
+
+def season_ringer_names():
+    """Everyone ringing in this season (signed deals) plus the generated
+    specialists."""
+    deals = (road_ringer_deals or {}).get(str(current_year)) if isinstance(road_ringer_deals, dict) else None
+    names = {d.get("ringer") for d in deals or []}
+    names |= {d["name"] for d in drivers if d.get("road_ringer") and d.get("name")}
+    return names
+
+
 def ensure_road_ringer_pool(rng=None):
+    """The ringers to choose from: drivers already in the league first
+    (existing_road_ringer_candidates()); new specialists are generated only
+    to fill the pool to ROAD_RINGER_POOL_SIZE."""
     rng = rng or random.Random(f"ringers:{league_rng_key()}:{current_year}:{current_race}")
-    pool = road_ringer_pool()
+    pool = existing_road_ringer_candidates() + road_ringer_pool()
+    if len(pool) >= ROAD_RINGER_POOL_SIZE:
+        return pool
     known = get_all_known_driver_names()
     while len(pool) < ROAD_RINGER_POOL_SIZE:
         road = rng.randint(ROAD_RINGER_ELITE_ROAD, 96)
@@ -46366,13 +46445,14 @@ def apply_road_course_ringers(session, entries):
             entry = next((e for e in entries if e.get("team") == deal["team"]
                           and str(e.get("number")) == str(deal["number"])), None)
             ringer = deal.get("ringer")
-            if not entry or entry.get("replacement_for") or ringer in used or not get_driver_data(ringer):
+            if not entry or entry.get("replacement_for") or ringer in used or not get_driver_or_prospect_record(ringer)[0]:
                 continue
             if is_driver_injured(ringer) or is_driver_suspended(ringer):
                 continue
             original = entry["driver"]
             used.add(ringer)
             entry.update({"driver": ringer, "replacement_for": original, "road_ringer_for": original})
+            ensure_driver_records(ringer)
             road_ringer_replaced.setdefault(str(current_year), [])
             if original not in road_ringer_replaced[str(current_year)]:
                 road_ringer_replaced[str(current_year)].append(original)
@@ -46404,6 +46484,7 @@ def apply_road_course_ringers(session, entries):
         original = entry["driver"]
         used.add(ringer["name"])
         entry.update({"driver": ringer["name"], "replacement_for": original, "road_ringer_for": original})
+        ensure_driver_records(ringer["name"])
         road_ringer_replaced.setdefault(str(current_year), [])
         if original not in road_ringer_replaced[str(current_year)]:
             road_ringer_replaced[str(current_year)].append(original)
@@ -46809,5 +46890,6 @@ def ringer_earns_no_cup_points(result):
     scoring points in the National or Truck Series (as in real NASCAR,
     a driver earns points in one national series)."""
     name = (result or {}).get("driver")
-    data = get_driver_data(name) if name else None
-    return bool(data and data.get("road_ringer") and earns_national_or_truck_points(name))
+    if not name or not (result.get("road_ringer_for") or name in season_ringer_names()):
+        return False
+    return earns_national_or_truck_points(name)
