@@ -1589,6 +1589,7 @@ def api_speedweeks_status(pending_session: dict):
         "race_index": session["race_index"],
         "track": _track_info(session),
         "clash_done": bool(session.get("clash_done")),
+        "clash_enabled": engine.exhibition_enabled("clash") or bool(session.get("clash_results")),
         "qualifying_done": bool(session.get("qualifying_done")),
         "duel1_done": bool(session.get("duel1_done")),
         "duel2_done": bool(session.get("duel2_done")),
@@ -2398,7 +2399,7 @@ def api_schedule():
 
     for i, race in enumerate(engine.schedule):
         # Inject The Clash immediately before the Daytona 500 (always race 0).
-        if i == 0:
+        if i == 0 and (engine.exhibition_enabled("clash") or (clash_year_matches and clash_cache.get("results"))):
             completed = clash_year_matches and bool(clash_cache.get("results"))
             winner_entry = clash_cache["results"][0] if completed else None
             rows.append({
@@ -2420,7 +2421,7 @@ def api_schedule():
 
         # Inject the All-Star row before its week's race (the World 600 by
         # default; the Editor's Schedule tab can move it).
-        if i == engine.ALLSTAR_BEFORE_RACE_INDEX - 1:
+        if i == engine.ALLSTAR_BEFORE_RACE_INDEX - 1 and (engine.exhibition_enabled("allstar") or (allstar_year_matches and allstar_cache.get("allstar_results"))):
             completed = allstar_year_matches and bool(allstar_cache.get("allstar_results"))
             available = api_allstar_is_available()
             allstar_track = engine.get_allstar_track() or {}
@@ -2439,6 +2440,23 @@ def api_schedule():
                 "winner_number_colors": engine.get_number_colors_for_driver(winner_entry["driver"]) if completed and winner_entry else None,
                 "is_next": available and not completed,
                 "is_allstar": True,
+            })
+
+        # Exhibition events (Prelude, 6 Hours, Rally) that weekend.
+        for key in engine.SPECIAL_EVENT_KEYS:
+            res = engine.special_event_result(key)
+            if engine.special_event_week(key) - 1 != i or not (engine.exhibition_enabled(key) or res):
+                continue
+            w = (res or {}).get("winner")
+            wrow = next((r for r in (res or {}).get("results") or [] if r.get("driver") == w), {}) if w else {}
+            rows.append({
+                "race_number": None, "name": engine.SPECIAL_EVENT_NAMES[key], "type": "exhibition",
+                "track": (res or {}).get("track") or _special_event_place(key),
+                "track_length": None, "laps": (res or {}).get("laps"),
+                "completed": bool(res),
+                "winner": f"#{wrow.get('number')} {w}" if w else None,
+                "winner_name": w, "winner_number": wrow.get("number"), "winner_number_colors": wrow.get("number_colors"),
+                "is_next": False, "is_allstar": False, "is_clash": False, "is_special": key, "year": engine.current_year,
             })
 
         saved = engine.race_history[i] if i < len(engine.race_history) else None
@@ -3049,6 +3067,8 @@ def api_allstar_is_available():
     """The All-Star weekend is available to enter when we're at its week
     (the race it comes before: ALLSTAR_BEFORE_RACE_INDEX - 1), AND we
     haven't completed it yet."""
+    if not engine.exhibition_enabled("allstar"):
+        return False
     if engine.current_race != engine.ALLSTAR_BEFORE_RACE_INDEX - 1:
         return False
     completed = (
@@ -3376,7 +3396,7 @@ def _run_one_race_or_allstar_quietly():
     """Like _run_one_race_quietly, but also auto-simulates the All-Star
     weekend if we're at the All-Star week and it hasn't run yet. Used only
     by skip-ahead paths, never by the interactive race weekend flow."""
-    if engine.current_race == engine.ALLSTAR_BEFORE_RACE_INDEX - 1:
+    if engine.current_race == engine.ALLSTAR_BEFORE_RACE_INDEX - 1 and engine.exhibition_enabled("allstar"):
         _run_allstar_quietly()
         # allstar_result_cache is now set; api_allstar_is_available() returns False.
         # current_race is still ALLSTAR_BEFORE_RACE_INDEX - 1, so _run_one_race_quietly
@@ -9373,6 +9393,7 @@ SERIES_SETTING_LABELS = {
     "dq_points_single": "DQ points penalty (single car)", "dq_points_team": "DQ points penalty (team)",
     "heat_points": "heat race points", "heat_points_table": "heat race points table",
     "promotions": "promotions", "promotion_dest": "promotion destination",
+    "six_hours_class": "6 Hours of NASCAR class", "six_hours_count": "6 Hours of NASCAR drivers",
 }
 # Changing these mid-Chase/Playoffs would leave its field in a state that
 # doesn't match the format.
@@ -9496,6 +9517,13 @@ def api_driver_countries():
             country = _driver_country(source)
             if name and country:
                 out[name] = country
+    # Real drivers from before the league with no record of their own (NASCAR
+    # History, Hall of Fame, all-time lists): their known country, and every
+    # other one of them is American -- the frontend falls back to "_default"
+    # for a name it doesn't find.
+    for name, home in (engine.REAL_DRIVER_HOME_COUNTRIES or {}).items():
+        out.setdefault(name, str(home).split(", ")[-1].strip())
+    out["_default"] = "USA"
     return out
 
 
@@ -9623,6 +9651,18 @@ def api_update_series_settings(key, data):
             raise ValueError("Road course ringers are a Cup Series setting.")
         if ("one_offs" in data or "one_off_race" in data) and key != "cup":
             raise ValueError("One-offs are a Cup Series setting.")
+        if "six_hours_class" in data:
+            cls = str(data.pop("six_hours_class") or "none")
+            if cls != "none" and cls not in engine.SIX_HOURS_CLASS_CHOICES:
+                raise ValueError("Pick a 6 Hours of NASCAR class.")
+            if cls != engine.get_series_setting(key, "six_hours_class"):
+                set_(key, "six_hours_class", cls)
+                changed.append("6 Hours of NASCAR class")
+        if "six_hours_count" in data:
+            cnt = _int_in(data.pop("six_hours_count"), 1, 20, "6 Hours of NASCAR drivers")
+            if cnt != engine.get_series_setting(key, "six_hours_count"):
+                set_(key, "six_hours_count", cnt)
+                changed.append(f"{cnt} drivers to the 6 Hours of NASCAR")
         if "promotion_dest" in data:
             dest = str(data.pop("promotion_dest") or "")
             if dest not in ("arca", "truck", "national"):
@@ -12877,6 +12917,7 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
         "history": api_weekend_track_history(history_series),
         "history_options": [{"key": k, "name": engine.get_series_name(k)} for k in dict.fromkeys(history_options)],
         "cards": cards,
+        "special_events": [api_special_event_card(k) for k in engine.special_events_this_week()],
         "season_last_week": week == len(engine.schedule) - 1,
     }
 
@@ -13404,3 +13445,151 @@ def _pos_text_api(p):
     except (TypeError, ValueError):
         return str(p)
     return f"{p}{'th' if 10 <= p % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(p % 10, 'th')}"
+
+
+
+# ---------------------------------------------------------------------------
+# Exhibition events (NMBeta 0.0.12.7): Prelude to the Dream, 6 Hours of
+# NASCAR, NASCAR Rally; Commissioner switches for every exhibition.
+# ---------------------------------------------------------------------------
+
+def _special_event_place(key):
+    if key == "prelude":
+        return "Eldora"
+    if key == "six_hours":
+        return engine.six_hours_track().get("name")
+    return f"{engine.rally_state()} Rally Course"
+
+
+def _special_event_subs(key):
+    if key == "prelude":
+        return ["Charity race at Eldora: 4 heats, then a 30-lap main event", "28 drivers in four teams"]
+    if key == "six_hours":
+        classes = engine.six_hours_classes()
+        return [f"Multi-class timed race at the {_special_event_place(key)}: 500-600 miles",
+                f"{len(classes)} classes: " + ", ".join(c["label"] for c in classes)]
+    return [f"Time trial on the {_special_event_place(key)}", "One car at a time against the clock"]
+
+
+def api_special_event_card(key):
+    res = engine.special_event_result(key)
+    card = {"key": key, "year": engine.current_year, "name": engine.SPECIAL_EVENT_NAMES[key], "place": (res or {}).get("track") or _special_event_place(key),
+            "subs": _special_event_subs(key), "done": bool(res), "winner": None}
+    if res and res.get("winner"):
+        w = next((r for r in res.get("results") or [] if r.get("driver") == res["winner"]), {})
+        card["winner"] = {"driver": res["winner"], "number": w.get("number"), "number_colors": w.get("number_colors")}
+    return card
+
+
+def api_special_event_field(key):
+    """Who's in it (before it runs)."""
+    if key == "prelude":
+        names, _s = engine.prelude_field()
+    elif key == "rally":
+        names, _s = engine.rally_field()
+    else:
+        names = []
+        taken = set()
+        for cls in engine.six_hours_classes():
+            for skey, count in cls["series"]:
+                picks = engine._cup_points_order()[:count] if skey == "cup" else engine._series_top(skey, count, taken)
+                for n in picks:
+                    if n not in taken:
+                        taken.add(n)
+                        names.append((n, cls["label"], "Cup Series" if skey == "cup" else engine.get_series_name(skey)))
+        return {"key": key, "entries": [engine._special_row(n, {"class": c, "series": sr}) for n, c, sr in names]}
+    return {"key": key, "entries": [engine._special_row(n) for n in names]}
+
+
+def api_run_special_event(key):
+    if key not in engine.SPECIAL_EVENT_KEYS:
+        return None, "Unknown event."
+    if not engine.special_event_result(key):
+        if key not in engine.special_events_due():
+            return None, "That event isn't this weekend."
+        engine.run_special_event(key)
+    return engine.special_event_result(key), None
+
+
+def api_special_event_results(key, year):
+    res = engine.special_event_result(key, int(year))
+    if not res:
+        return None, "No results for that year."
+    return res, None
+
+
+def api_special_event_history(key):
+    rows = []
+    for y, r in sorted((engine.special_event_results or {}).get(key, {}).items(), key=lambda kv: int(kv[0])):
+        w = next((x for x in r.get("results") or [] if x.get("driver") == r.get("winner")), {})
+        row = {"year": int(y), "track": r.get("track"), "winner": r.get("winner"), "number": w.get("number"),
+               "number_colors": w.get("number_colors"), "field_size": len(r.get("results") or [])}
+        if key == "prelude":
+            team = next((t for t in r.get("teams") or [] if t.get("position") == 1), {})
+            row.update(team=team.get("team"), charity=team.get("charity"), team_color=team.get("color"),
+                       team_drivers=team.get("drivers", []))
+        elif key == "six_hours":
+            row.update(laps=r.get("laps"), classes=[
+                dict(c, number=(next((x for x in r.get("results") or [] if x.get("driver") == c["winner"]), {})).get("number"),
+                     number_colors=(next((x for x in r.get("results") or [] if x.get("driver") == c["winner"]), {})).get("number_colors"))
+                for c in r.get("classes") or []])
+        elif key == "rally":
+            row.update(state=r.get("state"), time=r.get("winning_time"))
+        rows.append(row)
+    return rows
+
+
+def api_exhibition_settings():
+    keys = ["clash", "allstar"] + list(engine.SPECIAL_EVENT_KEYS)
+    low, high = engine.allstar_week_bounds()
+    allstar_done = (engine.allstar_result_cache or {}).get("year") == engine.current_year
+    rows = []
+    for k in keys:
+        name = {"clash": "The Clash", "allstar": "All-Star Race"}.get(k) or engine.SPECIAL_EVENT_NAMES[k]
+        week = None if k == "clash" else (engine.ALLSTAR_BEFORE_RACE_INDEX if k == "allstar" else engine.special_event_week(k))
+        done = allstar_done if k == "allstar" else (bool(engine.special_event_result(k)) if k in engine.SPECIAL_EVENT_KEYS else False)
+        locked = k != "clash" and (done or (week is not None and engine.current_race > week - 1))
+        rows.append({"key": k, "name": name, "enabled": engine.exhibition_enabled(k), "week": week,
+                     "week_locked": bool(locked), "has_history": bool((engine.special_event_results or {}).get(k))
+                     if k in engine.SPECIAL_EVENT_KEYS else True})
+    return {"events": rows, "min_week": low, "max_week": max(low, len(engine.schedule)), "allstar_max_week": high,
+            "classes": [{"key": c["key"], "label": engine.six_hours_class_label(c), "rating": c["rating"]} for c in engine.SIX_HOURS_CLASSES]}
+
+
+def api_set_exhibition_settings(data):
+    data = data or {}
+    changed = []
+    for k, v in (data.get("enabled") or {}).items():
+        if k in engine.EXHIBITION_DEFAULTS and bool(v) != engine.exhibition_enabled(k):
+            engine.exhibition_settings[k] = bool(v)
+            changed.append(f"{k} {'on' if v else 'off'}")
+    for k, v in (data.get("weeks") or {}).items():
+        try:
+            week = int(v)
+        except (TypeError, ValueError):
+            return None, "Weeks are race numbers."
+        if k == "allstar":
+            low, high = engine.allstar_week_bounds()
+            if not (low <= week <= high):
+                return None, f"The All-Star Race can run before races {low} to {high}."
+            if week != engine.ALLSTAR_BEFORE_RACE_INDEX:
+                ran = (engine.allstar_result_cache or {}).get("year") == engine.current_year
+                if ran or engine.current_race > engine.ALLSTAR_BEFORE_RACE_INDEX - 1 or engine.current_race > week - 1:
+                    return None, "This season's All-Star Race has already run (or its week has passed); it can move again next season."
+                engine.ALLSTAR_BEFORE_RACE_INDEX = week
+                changed.append(f"All-Star week {week}")
+        elif k in engine.SPECIAL_EVENT_KEYS:
+            if not (2 <= week <= len(engine.schedule)):
+                return None, f"Pick a week from 2 to {len(engine.schedule)}."
+            if week != engine.special_event_week(k):
+                if engine.special_event_result(k) or engine.current_race > week - 1 or \
+                        engine.current_race > engine.special_event_week(k) - 1:
+                    return None, f"This season's {engine.SPECIAL_EVENT_NAMES[k]} has already run (or its week has passed); it can move again next season."
+                engine.exhibition_weeks[k] = week
+                changed.append(f"{engine.SPECIAL_EVENT_NAMES[k]} week {week}")
+    if changed:
+        try:
+            engine.log_commissioner_action("exhibitions", "Exhibitions: " + ", ".join(changed))
+        except Exception:
+            pass
+    return api_exhibition_settings(), None

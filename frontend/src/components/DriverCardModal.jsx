@@ -542,7 +542,7 @@ export function DriverFlag({ name }) {
     return () => { countryListeners.delete(listener); };
   }, [on]);
   if (!on || !countryMap || !name) return null;
-  const country = countryMap[name];
+  const country = countryMap[name] || countryMap._default;
   const flag = countryFlag(country);
   if (!flag) return null;
   return <span className="driver-flag" role="img" aria-label={country} title={country}>{flag}</span>;

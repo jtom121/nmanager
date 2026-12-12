@@ -11,6 +11,7 @@ import { ordinal } from '../../format';
 import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSort';
 import RaceResultSummary, { RaceEventsModal } from '../../components/RaceResultSummary';
 import { LowerRaceResultBox } from './RaceWinnerLookup';
+import { SpecialEventResultsModal } from '../../components/SpecialEvents';
 
 const MISC_TABS = [
   // Win-related records
@@ -47,6 +48,9 @@ const MISC_TABS = [
   'All-Star Winners',
   'Clash Winners',
   'Duel Winners',
+  'NASCAR Rally',
+  'Prelude to the Dream',
+  '6 Hours of NASCAR',
   'Olympic Medals',
   // Last
   'Razzies',
@@ -1595,13 +1599,88 @@ const MISC_COMPONENTS = {
   'Schedule Changes': ScheduleChanges,
   'All-Star Winners': AllStarWinners,
   'Clash Winners': ClashWinners,
+  'NASCAR Rally': () => <SpecialEventWinners eventKey="rally" />,
+  'Prelude to the Dream': () => <SpecialEventWinners eventKey="prelude" />,
+  '6 Hours of NASCAR': () => <SpecialEventWinners eventKey="six_hours" />,
   'Duel Winners': DuelWinners,
 };
 
 // The incident lists Show All Series covers (the rest are Cup Series lists).
 const ALL_SERIES_TABS = ['Photo Finishes', 'Flips', 'Injuries', 'Suspensions', 'Disqualifications', 'Post-Race Fights'];
 
+// The optional exhibitions' tabs show once they're on (or have been run).
+const SPECIAL_TABS = { 'NASCAR Rally': 'rally', 'Prelude to the Dream': 'prelude', '6 Hours of NASCAR': 'six_hours' };
+
+function SpecialEventWinners({ eventKey }) {
+  const { data, error, loading, refetch } = useApiData(() => api.historySpecialEvent(eventKey), [eventKey]);
+  const [dir, setDir] = useYearSort();
+  const { openDriver, Modals } = useNameCardModals();
+  const [resultsYear, setResultsYear] = useState(null);
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>Not run yet.</EmptyState>;
+  const W = ({ r }) => r.winner ? (
+    <><NumberBadge number={r.number} colors={r.number_colors} driverName={r.winner} size="sm" />{' '}<DriverNameLink name={r.winner} onOpen={openDriver} /></>
+  ) : '—';
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table className="freeze-year">
+          <thead>
+            <tr>
+              <th>Year</th>
+              {eventKey === 'six_hours' ? <><th>Track</th><th>Class Winners</th></> : <th>Winner</th>}
+              {eventKey === 'prelude' && <><th>Winning Team</th><th>Team Drivers</th></>}
+              {eventKey === 'rally' && <><th>Location</th><th>Time</th></>}
+            </tr>
+          </thead>
+          <tbody>
+            {sortByYear(data, dir).map((r) => (
+              <tr key={r.year}>
+                <td><YearResultsButton year={r.year} onOpen={setResultsYear} /></td>
+                {eventKey === 'six_hours' ? (
+                  <>
+                    <td>{r.track}<div className="muted" style={{ fontSize: '0.85em' }}>{r.laps} laps</div></td>
+                    <td>
+                      {(r.classes || []).map((c) => (
+                        <div key={c.key} style={{ whiteSpace: 'nowrap' }}>
+                          <span className="muted">{c.class}:</span>{' '}
+                          <NumberBadge number={c.number} colors={c.number_colors} driverName={c.winner} size="sm" />{' '}
+                          <DriverNameLink name={c.winner} onOpen={openDriver} />
+                        </div>
+                      ))}
+                    </td>
+                  </>
+                ) : <td><W r={r} /></td>}
+                {eventKey === 'prelude' && (
+                  <>
+                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: r.team_color, borderRadius: 2, marginRight: '0.4em' }} />{r.team} ({r.charity})</td>
+                    <td>{(r.team_drivers || []).map((d, i) => <span key={d}>{i ? ', ' : ''}<DriverNameLink name={d} onOpen={openDriver} /></span>)}</td>
+                  </>
+                )}
+                {eventKey === 'rally' && <><td>{r.state}</td><td>{r.time}</td></>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {resultsYear && <SpecialEventResultsModal eventKey={eventKey} year={resultsYear} onClose={() => setResultsYear(null)} openDriver={openDriver} />}
+      <Modals />
+    </div>
+  );
+}
+
 export default function MiscStats() {
+  const [shownSpecial, setShownSpecial] = useState({});
+  React.useEffect(() => {
+    api.exhibitionSettings().then((d) => {
+      const on = {};
+      (d.events || []).forEach((e) => { on[e.key] = e.enabled || e.has_history; });
+      setShownSpecial(on);
+    }).catch(() => {});
+  }, []);
+  const tabs = MISC_TABS.filter((t) => !SPECIAL_TABS[t] || shownSpecial[SPECIAL_TABS[t]]);
   const [tab, setTab] = useState(MISC_TABS[0]);
   const [allSeries, setAllSeries] = useState(false);
   const Component = MISC_COMPONENTS[tab];
@@ -1621,7 +1700,7 @@ export default function MiscStats() {
       <label style={{ display: 'block', marginBottom: '0.875rem' }}>
         <span className="muted" style={{ display: 'block', fontSize: '0.85rem', marginBottom: '0.25rem' }}>Category</span>
         <select value={tab} onChange={(e) => setTab(e.target.value)} style={{ width: '100%' }}>
-          {MISC_TABS.map((t) => (
+          {tabs.map((t) => (
             <option key={t} value={t}>{t}</option>
           ))}
         </select>

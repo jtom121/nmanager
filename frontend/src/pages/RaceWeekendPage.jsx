@@ -28,6 +28,7 @@ export function shouldAutoWatch(autoWatch, result) {
 }
 import AllStarPage from './AllStarPage';
 import { SpeedweeksCupCard } from './SpeedweeksPage';
+import { SpecialEventCard } from '../components/SpecialEvents';
 
 /**
  * A National/Truck/ARCA entry list for the weekend: the exact field that
@@ -932,6 +933,10 @@ export default function RaceWeekendPage() {
         <ErrorBox error={actionError} />
         <WeekendInfoBoard data={data} historySeries={historySeries} setHistorySeries={setHistorySeries} openDriver={openDriver} />
         <div className="rw-cards">
+          {(data.special_events || []).map((ev) => (
+            <SpecialEventCard key={`${ev.key}-${data.week}`} card={ev} openDriver={openDriver} pageBusy={busy}
+              onChanged={() => { refreshMenuState(); setTick((t) => t + 1); }} />
+          ))}
           {data.cards.map((card) => (card.series === 'cup' && data.is_speedweeks ? (
             <SpeedweeksCupCard key={`sw-${data.week}`} card={card} open={!!openIds.cup}
               setOpen={(v) => setOpenIds((o) => ({ ...o, cup: v }))}

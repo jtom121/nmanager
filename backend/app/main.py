@@ -2890,6 +2890,67 @@ class SeriesSettingsRequest(BaseModel):
     data: Optional[dict] = None
 
 
+@app.get("/api/special-event/{key}/field")
+def special_event_field(key: str):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_special_event_field(key)
+
+
+@app.post("/api/special-event/{key}/run")
+def special_event_run(key: str):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_run_special_event(key)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+    return result
+
+
+@app.get("/api/special-event/{key}/results/{year}")
+def special_event_results(key: str, year: int):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_special_event_results(key, year)
+        if error:
+            raise HTTPException(status_code=404, detail=error)
+        return result
+
+
+@app.get("/api/history/special-event/{key}")
+def special_event_history(key: str):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_special_event_history(key)
+
+
+@app.get("/api/commissioner/exhibitions")
+def exhibition_settings():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_exhibition_settings()
+
+
+@app.post("/api/commissioner/exhibitions")
+def update_exhibition_settings(req: SeriesSettingsRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_set_exhibition_settings(req.data or {})
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+    return result
+
+
 @app.post("/api/commissioner/series-settings/{key}")
 def update_series_settings(key: str, req: SeriesSettingsRequest):
     global CURRENT_STATE

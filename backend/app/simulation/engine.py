@@ -78,7 +78,7 @@ ADDED_TRACKS_PACK_1 = [
     {"name": "Bristol Dirt", "type": "dirt_track", "track_length": 0.533, "laps": 250, "race_name": "Bristol Dirt Race"},
     {"name": "Charlotte ROVAL", "type": "road_course", "track_length": 2.28, "laps": 109, "race_name": "Charlotte ROVAL 400"},
     {"name": "Montreal", "type": "road_course", "track_length": 2.71, "laps": 92, "race_name": "Montreal 250"},
-    {"name": "Daytona RC", "type": "road_course", "track_length": 3.61, "laps": 83, "race_name": "3 Hours of Daytona"},
+    {"name": "Daytona RC", "type": "road_course", "track_length": 3.61, "laps": 83, "race_name": "Daytona Beach 300"},
     {"name": "Five Flags", "type": "short_track", "track_length": 0.5, "laps": 500, "race_name": "Five Flags 500"},
     {"name": "Colorado", "type": "short_track", "track_length": 0.375, "laps": 400, "race_name": "Colorado 400"},
     {"name": "Eldora", "type": "dirt_track", "track_length": 0.5, "laps": 250, "race_name": "Mudsummer Classic"},
@@ -159,7 +159,7 @@ POTENTIAL_RACES_2027 = [
     {"name": "Charlotte ROVAL", "type": "road_course", "track_length": 2.28, "laps": 109, "race_name": "Charlotte ROVAL 400", "national": {"race_name": "ROVAL 250", "laps": 67}, "truck": {"race_name": "ROVAL 200", "laps": 54}},
     {"name": "Colorado", "type": "short_track", "track_length": 0.375, "laps": 400, "race_name": "Colorado 400", "national": {"race_name": "Colorado 300", "laps": 300}, "truck": {"race_name": "Colorado 250", "laps": 250}},
     {"name": "CTMP", "type": "road_course", "track_length": 2.459, "laps": 100, "race_name": "Canadian Tire 245", "national": {"race_name": "Canadian Tire 200", "laps": 81}, "truck": {"race_name": "Ontario 150", "laps": 61}},
-    {"name": "Daytona RC", "type": "road_course", "track_length": 3.61, "laps": 83, "race_name": "3 Hours of Daytona", "national": {"race_name": "Daytona RC 200", "laps": 56}, "truck": {"race_name": "Daytona RC 150", "laps": 42}},
+    {"name": "Daytona RC", "type": "road_course", "track_length": 3.61, "laps": 83, "race_name": "Daytona Beach 300", "national": {"race_name": "Daytona RC 200", "laps": 56}, "truck": {"race_name": "Daytona RC 150", "laps": 42}},
     {"name": "DuQuoin", "type": "dirt_track", "track_length": 1.0, "laps": 275, "race_name": "DuQuoin Dirt Race", "national": {"race_name": "DuQuoin 200", "laps": 200}, "truck": {"race_name": "Illinois Dirt Race", "laps": 150}},
     {"name": "Eldora", "type": "dirt_track", "track_length": 0.5, "laps": 300, "race_name": "Eldora Dirt Race", "national": {"race_name": "Eldora 200", "laps": 200}, "truck": {"race_name": "Mudsummer Classic", "laps": 150}},
     {"name": "Elko", "type": "short_track", "track_length": 0.375, "laps": 400, "race_name": "Elko 400", "national": {"race_name": "Elko 300", "laps": 300}, "truck": {"race_name": "Minnesota 200", "laps": 200}},
@@ -21500,6 +21500,7 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
     pinned_builders = [
         ("OFFICIATING", build_post_race_dq_news),
         ("SILLY SEASON", build_announced_deal_news),
+        ("EXHIBITION", build_special_event_news),
         ("CROWN JEWELS", build_crown_jewel_news),
         ("RACE WEEK", build_special_scheme_week_news),
     ]
@@ -25787,6 +25788,11 @@ def run_speedweeks_clash(session):
     global clash_result_cache
     if session.get("clash_done"):
         return session["clash_results"]
+    if not exhibition_enabled("clash"):
+        # Turned off in Commissioner: no Clash this year.
+        session["clash_results"] = []
+        session["clash_done"] = True
+        return []
     field = build_speedweeks_clash_field(session)
     results = simulate_exhibition_finish(field, session["track"])
     clash_laps = EXHIBITIONS_2027["The Clash"]["laps"]
@@ -30169,6 +30175,11 @@ def build_post_race_events(session):
 
 
 def run_race(session):
+    # An exhibition event still waiting this weekend runs first.
+    try:
+        run_due_special_events()
+    except Exception:
+        pass
     if session["race_done"]:
         print("Race already complete!")
         return
@@ -37060,6 +37071,10 @@ def get_driver_accomplishments(driver_name):
             label = f"NASCAR {label}"
         accomplishments.append(f"{format_year_list(years)} {label} Champion")
     accomplishments.extend(olympic_medal_lines(driver_name))
+    try:
+        accomplishments.extend(special_event_accomplishments(driver_name))
+    except Exception:
+        pass
 
     return accomplishments
 
@@ -39232,7 +39247,7 @@ def get_extra_series_pool(key):
     if roster == "senior":
         return get_senior_series_eligible()
     if roster == "iroc":
-        return {d["name"]: d for d in iroc_outsiders() if d.get("name")}
+        return {d["name"]: d for d in iroc_outsiders() if d.get("name") and d.get("discipline") not in DIRT_DISCIPLINES}
     pool = {}
     for p in prospects:
         if p.get("series_only") == key and p.get("name"):
@@ -40601,7 +40616,7 @@ def ensure_iroc_field(key="iroc"):
                 champions.append(entry[1])
     field += champions[:IROC_CHAMPIONS]
     need = max(0, IROC_FIELD_SIZE - len(field))
-    pool = [d for d in iroc_outsiders() if d.get("name")]
+    pool = [d for d in iroc_outsiders() if d.get("name") and d.get("discipline") not in DIRT_DISCIPLINES]
     while len(pool) < need + 4:
         pool.append(generate_iroc_outsider(rng))
     chosen = rng.sample(sorted(pool, key=lambda d: d["name"]), need)
@@ -40784,6 +40799,10 @@ def series_setting_defaults(key):
         # each offseason, and to which series ("arca", "truck", "national").
         "promotions": True,
         "promotion_dest": "arca",
+        # A series the player made: its 6 Hours of NASCAR class ("none" =
+        # not invited) and how many of its top drivers go.
+        "six_hours_class": "none",
+        "six_hours_count": 2,
         **BUILTIN_SERIES_SETTING_DEFAULTS.get(key, {}),
     }
 
@@ -47618,3 +47637,696 @@ def ringer_earns_no_cup_points(result):
     if not name or not (result.get("road_ringer_for") or name in season_ringer_names()):
         return False
     return earns_national_or_truck_points(name)
+
+
+# =============================================================================
+# EXHIBITION EVENTS (NMBeta 0.0.12.7): Commissioner on/off switches for the
+# Clash and the All-Star Race, and three optional events that are off by
+# default -- the Prelude to the Dream, the 6 Hours of NASCAR and the NASCAR
+# Rally. Each runs the weekend of its week (before that week's Cup race);
+# NEXT WEEKEND / Skip Ahead / running the Cup race runs one still waiting.
+# =============================================================================
+EXHIBITION_DEFAULTS = {"clash": True, "allstar": True, "prelude": False, "six_hours": False, "rally": False}
+SPECIAL_EVENT_KEYS = ("rally", "prelude", "six_hours")
+SPECIAL_EVENT_DEFAULT_WEEKS = {"rally": 7, "prelude": 15, "six_hours": 25}
+SPECIAL_EVENT_NAMES = {"rally": "NASCAR Rally", "prelude": "Prelude to the Dream", "six_hours": "6 Hours of NASCAR"}
+exhibition_settings = dict(EXHIBITION_DEFAULTS)
+exhibition_weeks = dict(SPECIAL_EVENT_DEFAULT_WEEKS)
+# {event key: {"year": result}} -- year keys are strings (save round-trip).
+special_event_results = {}
+
+
+def exhibition_enabled(key):
+    return bool((exhibition_settings or {}).get(key, EXHIBITION_DEFAULTS.get(key, False)))
+
+
+def special_event_week(key):
+    """The Cup race (1-based) this event's weekend comes before."""
+    n = len(schedule) or 36
+    week = int((exhibition_weeks or {}).get(key) or SPECIAL_EVENT_DEFAULT_WEEKS[key])
+    return max(2, min(n, week))
+
+
+def special_event_result(key, year=None):
+    year = current_year if year is None else year
+    return ((special_event_results or {}).get(key) or {}).get(str(year))
+
+
+def special_events_this_week():
+    """Event keys whose weekend is this week (enabled), run or not."""
+    return [k for k in SPECIAL_EVENT_KEYS if exhibition_enabled(k) and special_event_week(k) - 1 == current_race
+            and current_race < len(schedule)]
+
+
+def special_events_due():
+    return [k for k in special_events_this_week() if not special_event_result(k)]
+
+
+def run_due_special_events():
+    """Run any event still waiting this weekend (before the Cup race)."""
+    out = []
+    for key in special_events_due():
+        try:
+            out.append(run_special_event(key))
+        except Exception:
+            pass
+    return out
+
+
+def run_special_event(key):
+    existing = special_event_result(key)
+    if existing:
+        return existing
+    result = {"rally": _run_rally, "prelude": _run_prelude, "six_hours": _run_six_hours}[key]()
+    result.update({"key": key, "year": current_year, "week": current_race, "name": SPECIAL_EVENT_NAMES[key]})
+    special_event_results.setdefault(key, {})[str(current_year)] = result
+    return result
+
+
+def _special_source(name):
+    """Any driver's ratings record: Cup, lower series, an invited outsider
+    or a retired owner."""
+    if not name:
+        return None
+    rec = get_driver_data(name)
+    if rec:
+        return rec
+    try:
+        rec = get_lower_series_source(name)
+    except Exception:
+        rec = None
+    if isinstance(rec, dict):
+        return rec
+    return next((d for d in iroc_outsiders() if d.get("name") == name), None)
+
+
+def _special_row(name, extra=None):
+    number, colors = get_display_number_and_colors(name)
+    if not has_car_number(number):
+        # An invitee with no car anywhere (a dirt star): a number of his own,
+        # kept on his record so it's the same every year.
+        src = next((d for d in iroc_outsiders() if d.get("name") == name), None)
+        if src is not None:
+            if not has_car_number(src.get("number")):
+                src["number"] = str(random.Random(f"{league_salt()}invitee-number:{name}").randint(1, 99))
+            number = src["number"]
+            colors = src.get("number_colors") or get_lower_series_fallback_colors(number, f"invitee:{name}")
+        else:
+            number, colors = "?", None
+    row = {"driver": name, "number": str(number), "number_colors": colors,
+           "team": get_driver_team_name(name) if get_driver_data(name) else None}
+    row.update(extra or {})
+    return row
+
+
+def _usable(name):
+    return name and not is_driver_injured(name) and not is_driver_suspended(name)
+
+
+def _series_top(key, count, exclude):
+    """A series' top drivers this season by points (falling back to
+    rating before it has raced), skipping names already taken."""
+    out = []
+    try:
+        rows = get_lower_series_standings_rows(key, year=current_year)
+    except Exception:
+        rows = []
+    names = [r["driver"] for r in rows if r.get("full_time", True)] if rows else []
+    if not names:
+        try:
+            if key in ("national", "truck", "arca"):
+                pool = get_lower_series_regular_entries(key)
+            elif key == "ev":
+                pool = get_ev_series_regulars()
+            elif key == "junior":
+                pool = get_junior_series_regulars()
+            else:
+                pool = get_extra_series_regulars(key)
+        except Exception:
+            pool = {}
+        names = [n for n, _s in sorted(pool.items(), key=lambda kv: (-(kv[1] or {}).get("skill", 0), kv[0]))]
+    for n in names:
+        if len(out) >= count:
+            break
+        if n not in exclude and _usable(n) and _special_source(n):
+            out.append(n)
+    return out
+
+
+def _cup_points_order():
+    names = [n for n in get_full_time_driver_names() if _usable(n)]
+    return sorted(names, key=lambda n: (-standings.get(n, 0), n))
+
+
+def _developmental_pool():
+    """{name: source}: every developmental series' drivers (not Cup, not
+    International or tournaments), 16 or older."""
+    pool = {}
+    for key in tuple(LOWER_SERIES_KEYS) + tuple(OWN_CAR_SERIES) + tuple(EXTRA_SERIES_KEYS):
+        if key in EXTRA_SERIES_KEYS and (not is_series_enabled(key) or not series_runs_special_schemes(key)):
+            continue
+        if key in OWN_CAR_SERIES and not is_series_enabled(key):
+            continue
+        try:
+            if key in ("national", "truck", "arca"):
+                entries = get_lower_series_regular_entries(key)
+            elif key == "ev":
+                entries = get_ev_series_regulars()
+            elif key == "junior":
+                entries = get_junior_series_regulars()
+            else:
+                entries = get_extra_series_pool(key)
+        except Exception:
+            entries = {}
+        for n, src in (entries or {}).items():
+            if isinstance(src, dict) and src.get("age", 99) >= 16 and n not in get_full_time_driver_names():
+                pool.setdefault(n, src)
+    return pool
+
+
+# --- the Prelude to the Dream ------------------------------------------------
+PRELUDE_TEAMS = [
+    {"key": "blue", "name": "Team Blue", "charity": "Children's Hospital", "color": "#1f5fbf"},
+    {"key": "red", "name": "Team Red", "charity": "Youth Scholarship Fund", "color": "#c0272d"},
+    {"key": "pink", "name": "Team Pink", "charity": "Cancer Charity", "color": "#e4007c"},
+    {"key": "green", "name": "Team Green", "charity": "Veterans' Organization", "color": "#1f8a3b"},
+]
+PRELUDE_WIN_DONATION = 250000
+PRELUDE_OTHER_DONATION = 50000
+PRELUDE_MAIN_LAPS = 30
+PRELUDE_HEAT_LAPS = 10
+DIRT_DISCIPLINES = {"World of Outlaws": 3, "High Limit Racing": 2, "Lucas Oil Late Models": 2, "USAC": 1}
+
+
+def _eldora_track():
+    for t in list(SCHEDULE_2027) + list(POTENTIAL_RACES_2027):
+        if t.get("name") == "Eldora":
+            return dict(t)
+    return {"name": "Eldora", "type": "dirt_track", "track_length": 0.5, "laps": 30}
+
+
+def generate_dirt_outsider(rng):
+    """A dirt-track star (World of Outlaws, High Limit, ...) invited to the
+    Prelude when the Dirt Series is off. Kept with the IROC invitees so
+    their driver cards work; IROC itself leaves them out."""
+    discipline = pick_weighted(rng, DIRT_DISCIPLINES)
+    skill = rng.randint(70, 84)
+    driver = {
+        "name": "", "age": rng.randint(20, 40), "skill": skill,
+        "consistency": rng.randint(60, 88), "aggression": rng.randint(70, 95),
+        "intermediate": max(45, skill + rng.randint(-14, -2)), "superspeedway": max(45, skill + rng.randint(-14, -2)),
+        "short_track": min(120, skill + rng.randint(4, 16)), "road_course": max(45, skill + rng.randint(-18, -4)),
+        "manufacturer": rng.choice(get_active_manufacturers() if "get_active_manufacturers" in globals() else ["Chevrolet", "Ford", "Toyota"]),
+        "gender": "female" if rng.randint(1, 100) <= 4 else "male",
+        "discipline": discipline, "home": pick_generated_home(rng),
+    }
+    known = get_all_known_driver_names()
+    firsts = FEMALE_PROSPECT_FIRST_NAMES if driver["gender"] == "female" else PROSPECT_FIRST_NAMES
+    for _ in range(300):
+        candidate = f"{rng.choice(firsts)} {rng.choice(PROSPECT_LAST_NAMES)}"
+        if candidate not in known:
+            driver["name"] = candidate
+            break
+    if driver["name"]:
+        iroc_outsiders().append(driver)
+    return driver
+
+
+def _retired_owner_entries(exclude):
+    """Retired drivers who own a Cup team and are under 60."""
+    out = []
+    for t in teams:
+        if t.get("closed"):
+            continue
+        for name in get_team_driver_owner_names(t):
+            if name in exclude or name in out or get_driver_data(name):
+                continue
+            rec = next((r for r in retired_drivers_history if r.get("name") == name), None)
+            if not rec:
+                continue
+            by = rec.get("birth_year")
+            age = current_year - by if by else (rec.get("age") or 50) + max(0, current_year - int(rec.get("retired_year") or rec.get("year") or current_year))
+            if age < 60:
+                out.append(name)
+    return out
+
+
+def _retired_source(name):
+    rec = next((r for r in retired_drivers_history if r.get("name") == name), None) or {}
+    src = dict(rec)
+    src.setdefault("skill", 70)
+    src["skill"] = max(55, int(src.get("skill") or 70) - 4)
+    src["short_track"] = max(50, int(src.get("short_track") or src["skill"]) - 4)
+    return src
+
+
+def prelude_field():
+    """The 28 drivers: 12 Cup drivers (picked at random, the best more
+    likely), the 6 best short-track drivers in the developmental series,
+    4 dirt stars, 2 more of the best short-track drivers, and up to 4
+    retired team owners under 60 (National Series drivers fill in)."""
+    rng = random.Random(f"{league_salt()}prelude:{current_year}")
+    field, sources = [], {}
+
+    def add(name, src=None):
+        if name and name not in field:
+            field.append(name)
+            sources[name] = src or _special_source(name)
+
+    cup = [n for n in get_full_time_driver_names() if _usable(n) and get_driver_data(n)]
+    weights = {n: max(1.0, (get_driver_data(n).get("skill", 70) - 60)) ** 2 for n in cup}
+    pool = list(cup)
+    while pool and len(field) < 12:
+        pick = rng.choices(pool, weights=[weights[n] for n in pool], k=1)[0]
+        pool.remove(pick)
+        add(pick)
+    dev = _developmental_pool()
+    for n, src in sorted(dev.items(), key=lambda kv: (-(kv[1] or {}).get("short_track", 0), kv[0])):
+        if len(field) >= 18:
+            break
+        if _usable(n) and n not in field:
+            add(n, src)
+    dirt = []
+    if is_series_enabled("dirt"):
+        dirt = _series_top("dirt", 4, set(field))
+    for n in dirt:
+        add(n)
+    if len(field) < 22:
+        invitees = [d for d in iroc_outsiders() if d.get("discipline") in DIRT_DISCIPLINES and d.get("name")]
+        while len(invitees) < 6:
+            invitees.append(generate_dirt_outsider(rng))
+        for d in sorted(invitees, key=lambda d: (-(d.get("short_track") or 0), d["name"])):
+            if len(field) >= 22:
+                break
+            add(d["name"], d)
+    everyone = {}
+    for n in get_full_time_driver_names():
+        if get_driver_data(n):
+            everyone[n] = get_driver_data(n)
+    everyone.update({n: s for n, s in dev.items() if n not in everyone})
+    best_short = [n for n, s in sorted(everyone.items(), key=lambda kv: (-(kv[1] or {}).get("short_track", 0), kv[0]))
+                  if n not in field and _usable(n)]
+    for n in best_short[:2]:
+        add(n, everyone[n])
+    for n in _retired_owner_entries(set(field))[:4]:
+        add(n, _retired_source(n))
+    if len(field) < 28:
+        national = get_lower_series_regular_entries("national")
+        for n, s in sorted(national.items(), key=lambda kv: (-(kv[1] or {}).get("short_track", 0), kv[0])):
+            if len(field) >= 28:
+                break
+            if n not in field and _usable(n):
+                add(n, s)
+    for n in best_short:
+        if len(field) >= 28:
+            break
+        add(n, everyone[n])
+    return field[:28], sources
+
+
+def _dirt_performance(src, rng, spread):
+    src = src or {}
+    return (src.get("short_track", 70) * 0.7 + src.get("skill", 70) * 0.5 + (src.get("aggression", 75) - 75) * 0.05
+            + rng.uniform(-spread, spread))
+
+
+def _prelude_badge(team):
+    return {"bg": team["color"], "border": "#ffffff", "text": "#ffffff"}
+
+
+def _run_prelude():
+    rng = random.Random(f"{league_salt()}prelude-run:{current_year}")
+    names, sources = prelude_field()
+    shuffled = list(names)
+    rng.shuffle(shuffled)
+    team_of = {n: PRELUDE_TEAMS[i % 4] for i, n in enumerate(shuffled)}
+    def row(n, extra=None):
+        r = _special_row(n, extra)
+        team = team_of[n]
+        r["number_colors"] = _prelude_badge(team)
+        r["charity_team"] = team["name"]
+        r["team"] = team["name"]
+        return r
+    # Four heats of 7; the heat finishing order sets the main event lineup.
+    heat_order = list(names)
+    rng.shuffle(heat_order)
+    heats = [heat_order[i::4] for i in range(4)]
+    heat_results = []
+    lineup_rows = []
+    for h, members in enumerate(heats, start=1):
+        order = sorted(members, key=lambda n: -_dirt_performance(sources.get(n), rng, 14))
+        heat_results.append({"heat": h, "laps": PRELUDE_HEAT_LAPS,
+                             "results": [row(n, {"position": i}) for i, n in enumerate(order, start=1)]})
+        lineup_rows.append(order)
+    lineup = [lineup_rows[h][pos] for pos in range(7) for h in range(4) if pos < len(lineup_rows[h])]
+    start_bonus = {n: (len(lineup) - i) * 0.6 for i, n in enumerate(lineup)}
+    main = sorted(lineup, key=lambda n: -(_dirt_performance(sources.get(n), rng, 20) + start_bonus[n]))
+    finish = [row(n, {"position": i, "status": "Running", "start": lineup.index(n) + 1}) for i, n in enumerate(main, start=1)]
+    finish = apply_exhibition_dnfs(finish, "dirt_track", PRELUDE_MAIN_LAPS)
+    track = dict(_eldora_track(), laps=PRELUDE_MAIN_LAPS, race_name="Prelude to the Dream")
+    events = build_exhibition_race_events(finish, track, PRELUDE_MAIN_LAPS)
+    for r in finish:
+        r["number_colors"] = _prelude_badge(team_of[r["driver"]])
+    # Team standings: best average finish wins.
+    team_rows = []
+    for team in PRELUDE_TEAMS:
+        members = [r for r in finish if r["charity_team"] == team["name"]]
+        avg = sum(r["position"] for r in members) / max(1, len(members))
+        team_rows.append({"team": team["name"], "charity": team["charity"], "color": team["color"],
+                          "average_finish": round(avg, 2), "drivers": [r["driver"] for r in members]})
+    team_rows.sort(key=lambda t: (t["average_finish"], t["team"]))
+    for i, t in enumerate(team_rows):
+        t["position"] = i + 1
+        t["donation"] = PRELUDE_WIN_DONATION if i == 0 else PRELUDE_OTHER_DONATION
+    return {
+        "track": "Eldora", "location": track_location(track)[0] if "track_location" in globals() else "Ohio, USA",
+        "laps": PRELUDE_MAIN_LAPS, "track_type": "dirt_track",
+        "heats": heat_results, "results": finish, "race_events": events, "teams": team_rows,
+        "winner": finish[0]["driver"] if finish else None,
+        "winning_team": team_rows[0]["team"] if team_rows else None,
+    }
+
+
+# --- the 6 Hours of NASCAR ---------------------------------------------------
+def current_car_class_name():
+    gen = current_car_generation if "current_car_generation" in globals() else 7
+    return "Next Gen" if gen == 7 else f"Gen-{gen}"
+
+
+SIX_HOURS_CLASSES = [
+    {"key": "nextgen", "label": None, "rating": 95, "series": [("cup", 12)]},
+    {"key": "stock", "label": "Stock", "rating": 85,
+     "series": [("national", 7), ("arca", 2), ("arcaeast", 1), ("arcawest", 1), ("arcamidwest", 1), ("wseries", 3), ("senior", 1)]},
+    {"key": "truck", "label": "Truck", "rating": 80, "series": [("truck", 6)]},
+    {"key": "international", "label": "International", "rating": 80,
+     "series": [("canada", 3), ("mexico", 3), ("euro", 3), ("brasil", 3)]},
+    {"key": "electric", "label": "Electric", "rating": 77, "series": [("ev", 6)]},
+    {"key": "open_wheel", "label": "Open Wheel", "rating": 70, "series": [("modified", 3)]},
+    {"key": "late_model", "label": "Late Model", "rating": 65,
+     "series": [("cars", 3), ("carswest", 1), ("dirt", 2), ("junior", 2)]},
+]
+SIX_HOURS_CLASS_CHOICES = [c["key"] for c in SIX_HOURS_CLASSES]
+
+
+def six_hours_class_label(cls):
+    return cls.get("label") or current_car_class_name()
+
+
+def six_hours_classes():
+    """The classes with their series for this league: built-in series as
+    listed; a series the player made goes in the class its settings pick
+    (sending its top N); off series and empty classes drop out."""
+    out = []
+    for cls in SIX_HOURS_CLASSES:
+        series = []
+        for key, count in cls["series"]:
+            if key == "cup" or is_series_enabled(key):
+                series.append((key, count))
+        for key in EXTRA_SERIES_KEYS:
+            d = (extra_series_defs or {}).get(key) or {}
+            if d.get("builtin") or not is_series_enabled(key):
+                continue
+            if get_series_setting(key, "six_hours_class") == cls["key"]:
+                series.append((key, max(1, int(get_series_setting(key, "six_hours_count") or 2))))
+        if series:
+            out.append(dict(cls, label=six_hours_class_label(cls), series=series))
+    return out
+
+
+def six_hours_road_courses():
+    """The ovals' infield road courses (the EV Series' tracks):
+    [{"name", "track", "track_length"}]."""
+    names = set(OVAL_ROAD_COURSES) | {n for n, v in (track_road_courses or {}).items() if (v or {}).get("has_road_course")}
+    out = []
+    for n in sorted(names):
+        rc = get_track_road_course(n)
+        if rc.get("has_road_course") and rc.get("road_course_length"):
+            label = "Charlotte ROVAL" if n == "Charlotte" else f"{n} Road Course"
+            out.append({"name": label, "oval": n, "type": "road_course", "track_length": rc["road_course_length"]})
+    return out
+
+
+def six_hours_track():
+    """Daytona's road course the first time; after that the ovals' road
+    courses in turn, least recently used first."""
+    pool = six_hours_road_courses()
+    daytona = next((t for t in pool if t["oval"] == "Daytona"), None)
+    past = special_event_results.get("six_hours") or {}
+    earlier = {int(y): r for y, r in past.items() if int(y) < current_year}
+    if not earlier and daytona:
+        return dict(daytona)
+    last_used = {}
+    for y, r in earlier.items():
+        last_used[r.get("track")] = max(last_used.get(r.get("track"), 0), y)
+    rng = random.Random(f"{league_salt()}six-hours-track:{current_year}")
+    options = sorted(pool, key=lambda t: (last_used.get(t["name"], 0), rng.random()))
+    return dict(options[0]) if options else {"name": "Daytona Road Course", "oval": "Daytona", "type": "road_course", "track_length": 3.61}
+
+
+def _run_six_hours():
+    rng = random.Random(f"{league_salt()}six-hours:{current_year}")
+    track = six_hours_track()
+    classes = six_hours_classes()
+    taken, entries = set(), []
+    for cls in classes:
+        for key, count in cls["series"]:
+            names = _cup_points_order()[:count] if key == "cup" else _series_top(key, count, taken)
+            for n in names:
+                if n in taken:
+                    continue
+                taken.add(n)
+                entries.append((n, cls, key))
+    # A timed race: the more cautions, the fewer miles (500-600).
+    cautions = rng.randint(2, 10)
+    miles = max(500, min(600, 610 - cautions * 11 + rng.uniform(-8, 8)))
+    length = float(track.get("track_length") or 2.5)
+    laps = max(1, int(round(miles / length)))
+    miles = round(laps * length, 1)
+    scored = []
+    for n, cls, key in entries:
+        src = _special_source(n) or {}
+        perf = (cls["rating"] * 2.2 + src.get("skill", 70) * 0.45 + src.get("road_course", 70) * 0.45
+                + (src.get("consistency", 75) - 75) * 0.1 + rng.uniform(-14, 14))
+        scored.append((perf, n, cls, key))
+    scored.sort(key=lambda x: -x[0])
+    finish = []
+    for i, (_p, n, cls, key) in enumerate(scored, start=1):
+        finish.append(_special_row(n, {"position": i, "status": "Running", "class": cls["label"], "class_key": cls["key"],
+                                       "series": get_series_name(key) if key != "cup" else "Cup Series"}))
+    finish = apply_exhibition_dnfs(finish, "road_course", laps)
+    race_track = dict(track, laps=laps, race_name="6 Hours of NASCAR")
+    events = build_exhibition_race_events(finish, race_track, laps)
+    class_results = []
+    for cls in classes:
+        rows = [r for r in finish if r.get("class_key") == cls["key"]]
+        if not rows:
+            continue
+        for i, r in enumerate(rows, start=1):
+            r["class_position"] = i
+        class_results.append({"class": cls["label"], "key": cls["key"], "car_rating": cls["rating"],
+                              "winner": rows[0]["driver"], "entries": len(rows)})
+    return {
+        "track": track.get("name"), "track_type": "road_course", "laps": laps, "miles": miles, "cautions": cautions,
+        "results": finish, "race_events": events, "classes": class_results,
+        "winner": finish[0]["driver"] if finish else None,
+    }
+
+
+# --- the NASCAR Rally --------------------------------------------------------
+RALLY_STATES = [
+    "Pennsylvania", "Oklahoma", "Tennessee", "Michigan", "Colorado", "Washington", "Oregon", "Arizona", "Georgia",
+    "Virginia", "West Virginia", "Kentucky", "Arkansas", "Montana", "Utah", "Nevada", "New Mexico", "Texas",
+    "Wisconsin", "Minnesota", "Missouri", "Ohio", "New York", "Vermont", "Maine", "Idaho", "Wyoming", "Alabama",
+    "South Carolina", "California",
+]
+RALLY_FIRST_STATE = "North Carolina"
+
+
+def rally_state(year=None):
+    """North Carolina the first year; then a different state each year
+    (every state before any repeats)."""
+    year = current_year if year is None else year
+    past = special_event_results.get("rally") or {}
+    earlier = {int(y): r.get("state") for y, r in past.items() if int(y) < year}
+    if not earlier:
+        return RALLY_FIRST_STATE
+    used = set(earlier.values())
+    options = [s for s in RALLY_STATES if s not in used] or [s for s in RALLY_STATES if s != earlier[max(earlier)]]
+    return random.Random(f"{league_salt()}rally-state:{year}").choice(options)
+
+
+def rally_field():
+    cup = [n for n in get_full_time_driver_names() if _usable(n) and get_driver_data(n)]
+    cup.sort(key=lambda n: (-get_driver_data(n).get("road_course", 0), n))
+    field = cup[:10]
+    everyone = {n: get_driver_data(n) for n in cup}
+    for n, s in _developmental_pool().items():
+        everyone.setdefault(n, s)
+    for key in EXTRA_SERIES_KEYS:
+        if is_series_enabled(key) and is_international_series(key):
+            try:
+                for n, s in get_extra_series_regulars(key).items():
+                    everyone.setdefault(n, s)
+            except Exception:
+                pass
+    rest = sorted((n for n in everyone if n not in field and _usable(n) and (everyone[n] or {}).get("age", 99) >= 16),
+                  key=lambda n: (-(everyone[n] or {}).get("road_course", 0), n))
+    return field + rest[:14], everyone
+
+
+def format_rally_time(seconds):
+    m, s = divmod(max(0.0, seconds), 60)
+    return f"{int(m)}:{s:06.3f}"
+
+
+def _run_rally():
+    rng = random.Random(f"{league_salt()}rally:{current_year}")
+    state_name = rally_state()
+    names, sources = rally_field()
+    # The winner's time: 12-20 minutes almost always.
+    target = rng.gauss(16.0, 2.0)
+    if not (11.0 <= target <= 21.0) or rng.random() < 0.9:
+        target = max(12.0, min(20.0, target))
+    perf = {}
+    for n in names:
+        src = sources.get(n) or _special_source(n) or {}
+        # Rally is its own skill: road racing helps, but less than on track.
+        perf[n] = min(src.get("road_course", 70), 100) * 0.5 + src.get("skill", 70) * 0.3 + rng.gauss(0, 7)
+    best = max(perf.values()) if perf else 0
+    runs = []
+    order = list(names)
+    rng.shuffle(order)  # the running order
+    for i, n in enumerate(order, start=1):
+        dnf = rng.random() < 0.1
+        # Seconds behind: a few to tens of seconds near the front, a minute
+        # or two at the back -- far wider than a qualifying lap.
+        gap = (best - perf[n]) * rng.uniform(2.6, 3.6) + abs(rng.gauss(0, 2.5))
+        t = target * 60 + gap
+        reason = None
+        if dnf:
+            reason = rng.choice(["crashes out on a fast gravel section", "slides off the road into the trees",
+                                 "breaks the suspension on a jump", "loses a wheel", "has an engine failure",
+                                 "rolls the car on a tight hairpin"])
+        runs.append(_special_row(n, {"run": i, "time": None if dnf else round(t, 3), "dnf": reason}))
+    classified = sorted((r for r in runs if r["time"] is not None), key=lambda r: r["time"])
+    dnfs = [r for r in runs if r["time"] is None]
+    results = []
+    for i, r in enumerate(classified + dnfs, start=1):
+        row = dict(r, position=i)
+        if r["time"] is not None:
+            row["time_text"] = format_rally_time(r["time"])
+            row["gap"] = round(r["time"] - classified[0]["time"], 3) if classified else 0
+            row["status"] = "Finished"
+        else:
+            row["status"] = "DNF"
+        results.append(row)
+    # Race events: run by run, like watching qualifying.
+    events, leader = [], None
+    for r in runs:
+        name = r["driver"]
+        if r["time"] is None:
+            events.append({"lap": r["run"], "tag": "DNF", "text": f"{name} {r['dnf']}. Out of the rally.", "driver": name})
+            continue
+        if leader is None or r["time"] < leader["time"]:
+            text = (f"{name} sets the first time: {format_rally_time(r['time'])}." if leader is None else
+                    f"{name} goes fastest: {format_rally_time(r['time'])}, {r['time'] - leader['time']:.3f}s quicker than {leader['driver']}.")
+            leader = r
+            events.append({"lap": r["run"], "tag": "Fastest time", "text": text, "driver": name})
+        else:
+            so_far = sorted(x["time"] for x in runs[:r["run"]] if x["time"] is not None)
+            pos = so_far.index(r["time"]) + 1
+            events.append({"lap": r["run"], "tag": "Time", "driver": name,
+                           "text": f"{name}: {format_rally_time(r['time'])}, P{pos} (+{r['time'] - leader['time']:.3f})."})
+    if classified:
+        w = classified[0]
+        events.append({"lap": len(runs), "tag": "Checkered flag", "driver": w["driver"],
+                       "text": f"{w['driver']} wins the {state_name} Rally in {format_rally_time(w['time'])}."})
+    return {
+        "track": f"{state_name} Rally Course", "state": state_name, "track_type": "road_course",
+        "runs": runs, "results": results, "race_events": events,
+        "winner": classified[0]["driver"] if classified else None,
+        "winning_time": format_rally_time(classified[0]["time"]) if classified else None,
+    }
+
+
+# --- accomplishments, news ---------------------------------------------------
+def special_event_accomplishments(driver_name):
+    lines = []
+    for key in SPECIAL_EVENT_KEYS:
+        for y, r in sorted((special_event_results or {}).get(key, {}).items(), key=lambda kv: int(kv[0])):
+            if key == "prelude":
+                if r.get("winner") == driver_name:
+                    lines.append(f"{y} Prelude to the Dream Winner")
+                team = next((t for t in r.get("teams") or [] if t.get("position") == 1), None)
+                if team and driver_name in team.get("drivers", []):
+                    lines.append(f"{y} Prelude to the Dream Winning Team ({team['team']}, {team['charity']})")
+            elif key == "six_hours":
+                for c in r.get("classes") or []:
+                    if c.get("winner") == driver_name:
+                        lines.append(f"{y} 6 Hours of NASCAR {c['class']} Class Winner")
+            elif key == "rally" and r.get("winner") == driver_name:
+                lines.append(f"{y} NASCAR Rally Winner ({r.get('state')})")
+    return lines
+
+
+def build_special_event_news():
+    """Pinned: a preview the week of an exhibition event, and its recap the
+    week after."""
+    for key in special_events_due():
+        name = SPECIAL_EVENT_NAMES[key]
+        if key == "prelude":
+            names, _s = prelude_field()
+            cup = [n for n in names if n in get_full_time_driver_names()][:4]
+            return _news_story(
+                f"Eldora's Prelude to the Dream is this week: 28 drivers, four teams and four charities.",
+                [f"The charity race returns to Eldora with {len(names)} drivers from the Cup Series, the developmental series, dirt racing and the owners' box, drawn into four teams.",
+                 f"Cup drivers in the field include {_join_list(cup)}." if cup else "",
+                 "The team with the best average finish wins a large donation for its charity: Children's Hospital, Youth Scholarship Fund, a cancer charity or a veterans' organization."])
+        if key == "six_hours":
+            track = six_hours_track()
+            classes = six_hours_classes()
+            return _news_story(
+                f"The 6 Hours of NASCAR comes to {track.get('name')} this week with {len(classes)} classes on track.",
+                [f"Drivers from across NASCAR share the road course in a timed race: {_join_list([c['label'] for c in classes])}.",
+                 f"The {current_car_class_name()} cars of the Cup Series' top 12 will fight for the overall win; every class crowns its own winner."])
+        if key == "rally":
+            return _news_story(
+                f"The NASCAR Rally heads to the {rally_state()} Rally Course this week.",
+                ["No pack, no pit stops: one car at a time against the clock on gravel and dirt.",
+                 "The Cup Series' best road racers take on the top road course drivers from across NASCAR."])
+    for key in SPECIAL_EVENT_KEYS:
+        r = special_event_result(key)
+        if not r or r.get("week") != current_race - 1:
+            continue
+        winner = r.get("winner")
+        if key == "prelude":
+            team = next((t for t in r.get("teams") or [] if t.get("position") == 1), {})
+            return _news_story(
+                f"{winner} wins the Prelude to the Dream; {team.get('team')} earns ${PRELUDE_WIN_DONATION:,} for the {team.get('charity')}.",
+                [f"{winner} took the main event at Eldora after four heat races.",
+                 f"{team.get('team')} had the best average finish ({team.get('average_finish')}) and wins a ${PRELUDE_WIN_DONATION:,} donation for the {team.get('charity')}. The other three charities each receive ${PRELUDE_OTHER_DONATION:,}."])
+        if key == "six_hours":
+            classes = r.get("classes") or []
+            others = [f"{c['winner']} ({c['class']})" for c in classes[1:]]
+            return _news_story(
+                f"{winner} wins the 6 Hours of NASCAR at {r.get('track')}.",
+                [f"{winner} took the overall win after {r.get('laps')} laps ({r.get('miles')} miles) and {r.get('cautions')} cautions.",
+                 f"Class winners: {_join_list(others)}." if others else ""])
+        if key == "rally":
+            return _news_story(
+                f"{winner} wins the NASCAR Rally in {r.get('state')} with a time of {r.get('winning_time')}.",
+                [f"{winner} was quickest through the {r.get('track')}."])
+    return None
+
+
+
+OLD_DEFAULT_RACE_NAMES = {"3 Hours of Daytona": "Daytona Beach 300"}
+
+
+def rename_old_default_race_names():
+    """Saves made before a default race was renamed pick up its new name
+    (a name the player chose is left alone). Idempotent."""
+    for race in schedule or []:
+        new = OLD_DEFAULT_RACE_NAMES.get(race.get("race_name"))
+        if new:
+            race["race_name"] = new

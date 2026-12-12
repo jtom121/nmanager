@@ -96,11 +96,12 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
     setOpen(value);
     if (value && !active) {
       // Opens on where the weekend is.
-      runStep(raceDone ? 'race' : duelsDone ? 'starting_lineup' : qualDone ? 'qualifying' : clashDone ? 'clash' : 'clash_field');
+      const clashOn = status?.clash_enabled !== false;
+      runStep(raceDone ? 'race' : duelsDone ? 'starting_lineup' : qualDone ? 'qualifying' : !clashOn ? 'entry_list' : clashDone ? 'clash' : 'clash_field');
     }
   };
 
-  const events = [
+  const allEvents = [
     { key: 'clash', title: 'THE CLASH',
       sub: clashDone ? <Winner label="Winner:" w={status?.clash_winner} openDriver={openDriver} /> : 'Non-points exhibition',
       buttons: [
@@ -123,6 +124,8 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
         { key: 'race', label: raceDone ? 'RESULTS' : 'RUN RACE', primary: raceDone },
       ] },
   ];
+  // The Clash can be turned off in Commissioner.
+  const events = allEvents.filter((ev) => ev.key !== "clash" || status?.clash_enabled !== false);
 
   return (
     <MultiEventCard title="CUP SERIES - SPEEDWEEKS" subs={[`Race ${card.race_number} of ${card.races_total}`]}

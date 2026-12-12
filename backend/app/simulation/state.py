@@ -107,6 +107,9 @@ STATE_VARS = [
     "daytona_one_off_plan",
     "road_ringer_deals",
     "announced_deals",
+    "exhibition_settings",
+    "exhibition_weeks",
+    "special_event_results",
     "minor_signings_history",
     "charter_system_enabled",
     "silly_season_enabled",
@@ -851,6 +854,7 @@ def load_state(state: dict):
     engine.repair_owner_chase_seed_points()
     engine.align_extra_series_plans_on_load()
     engine.repair_mansfield_dirt()
+    engine.rename_old_default_race_names()
     if engine.player_team_exists():
         engine.ensure_crew_chief_market()
     # Caches built from the previous game's history don't carry over (ids

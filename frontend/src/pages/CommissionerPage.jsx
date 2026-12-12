@@ -585,6 +585,28 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
           </select>
         </SettingRow>
       )}
+      {!isCup && row.custom && (
+        <SettingRow label="6 Hours of NASCAR"
+          note="The class this series' drivers race in at the 6 Hours of NASCAR (when it's on), and how many of its top drivers go.">
+          <select className="setting-select" value={st.six_hours_class || 'none'}
+            onChange={(e) => set({ six_hours_class: e.target.value })}>
+            <option value="none">Not invited</option>
+            <option value="nextgen">Cup car class (95)</option>
+            <option value="stock">Stock (85)</option>
+            <option value="truck">Truck (80)</option>
+            <option value="international">International (80)</option>
+            <option value="electric">Electric (77)</option>
+            <option value="open_wheel">Open Wheel (70)</option>
+            <option value="late_model">Late Model (65)</option>
+          </select>
+        </SettingRow>
+      )}
+      {!isCup && row.custom && (st.six_hours_class || 'none') !== 'none' && (
+        <SettingRow label="6 Hours Drivers">
+          <Stepper label="6 Hours of NASCAR drivers" value={st.six_hours_count || 2} min={1} max={20}
+            onCommit={(v) => set({ six_hours_count: v })} />
+        </SettingRow>
+      )}
       {isCup && st.one_offs && (
         <SettingRow label="One-Off Race">
           <select className="setting-select" value={st.one_off_race || 'Daytona 500'}
@@ -1494,7 +1516,50 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
   );
 }
 
-const COMMISSIONER_TABS = ['Series', 'League'];
+const EXHIBITION_NOTES = {
+  clash: 'Non-points race at Daytona before the Daytona 500.',
+  allstar: 'The Open, the fan vote and the All-Star Race (its week can also be moved in the Editor).',
+  rally: 'A time trial on a rally course in a different state each year (North Carolina first).',
+  prelude: "Charity race at Eldora: 4 heats and a main event, 28 drivers in four charity teams.",
+  six_hours: "Multi-class timed race (500-600 miles) on an oval's road course (Daytona first), with drivers from every series.",
+};
+
+function ExhibitionsPanel() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.exhibitionSettings().then(setData).catch(setError); }, []);
+  const save = async (payload) => {
+    setBusy(true); setError(null);
+    try { setData(await api.setExhibitionSettings(payload)); window.dispatchEvent(new Event('nm-data-changed')); }
+    catch (err) { setError(err); } finally { setBusy(false); }
+  };
+  if (!data) return <div className="box"><ErrorBox error={error} />{!error && <p className="muted">Loading...</p>}</div>;
+  return (
+    <div className="box">
+      <div className="box-title">EXHIBITION RACES</div>
+      <p className="muted">Non-points events. Each runs the weekend of its week, before that week's Cup race.</p>
+      <ErrorBox error={error} />
+      {data.events.map((ev) => (
+        <div key={ev.key} style={{ marginBottom: '0.75rem' }}>
+          <SettingRow label={ev.name} note={EXHIBITION_NOTES[ev.key]}>
+            <ToggleSetting value={ev.enabled} disabled={busy} onChange={(v) => save({ enabled: { [ev.key]: v } })} />
+          </SettingRow>
+          {ev.week != null && (
+            <SettingRow label="Before Race"
+              note={ev.week_locked ? "This season's has run (or its week has passed); it can move again next season." : null}>
+              <Stepper label={`${ev.name} week`} value={ev.week} min={data.min_week}
+                max={ev.key === 'allstar' ? data.allstar_max_week : data.max_week}
+                disabled={busy || ev.week_locked} onCommit={(v) => save({ weeks: { [ev.key]: v } })} />
+            </SettingRow>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const COMMISSIONER_TABS = ['Series', 'Exhibitions', 'League'];
 let lastCommissionerTab = 'Series';
 
 export default function CommissionerPage() {
@@ -1517,6 +1582,7 @@ export default function CommissionerPage() {
         </div>
       </div>
       {tab === 'Series' && <SeriesTab />}
+      {tab === 'Exhibitions' && <ExhibitionsPanel />}
       {tab === 'League' && (
         <>
           <SillySeasonPanel status={status} onRefresh={refetch} />

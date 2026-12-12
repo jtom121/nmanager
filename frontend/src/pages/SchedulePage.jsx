@@ -9,6 +9,7 @@ import { useNameCardModals } from '../components/useNameCardModals';
 import RaceResultSummary, { RaceEventsModal } from '../components/RaceResultSummary';
 import NumberBadge from '../components/NumberBadge';
 import { LowerSeriesResultView } from './RaceWeekendPage';
+import { SpecialEventResultsModal } from '../components/SpecialEvents';
 
 function ClashResultsSummary({ onClose }) {
   const { data, error, loading, refetch } = useApiData(() => api.clashResults(), []);
@@ -261,6 +262,7 @@ export default function SchedulePage() {
   const { data, error, loading, refetch } = useApiData(() => api.schedule(), []);
   const [openRaceIndex, setOpenRaceIndex] = useState(null);
   const [showClash, setShowClash] = useState(false);
+  const [showSpecial, setShowSpecial] = useState(null);
   const [seriesTab, setSeriesTab] = useState('cup');
   const { openDriver, openTeam, Modals } = useNameCardModals();
   const [pastWinnersRace, setPastWinnersRace] = useState(null);
@@ -314,6 +316,9 @@ export default function SchedulePage() {
       {showClash && (
         <ClashResultsSummary onClose={() => setShowClash(false)} />
       )}
+      {showSpecial && (
+        <SpecialEventResultsModal eventKey={showSpecial.key} year={showSpecial.year} onClose={() => setShowSpecial(null)} openDriver={openDriver} />
+      )}
       <div className="box">
         <div className="box-title">SCHEDULE / RESULTS</div>
         <div className="table-scroll">
@@ -345,6 +350,26 @@ export default function SchedulePage() {
                             ? <Link to="/race-weekend" className="tag win" style={{ textDecoration: 'none' }}>THIS WEEK</Link>
                             : <span className="muted">Not run</span>
                         }
+                      </td>
+                    </tr>
+                  );
+                }
+                if (race.is_special) {
+                  return (
+                    <tr key={`special-${race.is_special}`}
+                      className={race.completed ? 'clickable-row' : ''}
+                      style={{ opacity: race.completed ? 1 : 0.5 }}
+                      onClick={() => race.completed && setShowSpecial({ key: race.is_special, year: race.year })}>
+                      <td className="pos-num">◆</td>
+                      <td>
+                        <span>{race.name}</span>
+                        <TrackLine track={race.track} name={race.name} />
+                      </td>
+                      <td>{race.laps ? `${race.laps} laps` : '—'}</td>
+                      <td>
+                        {race.completed
+                          ? <span onClick={(e) => e.stopPropagation()}>Winner: <NumberBadge number={race.winner_number} colors={race.winner_number_colors} driverName={race.winner_name} size="sm" /> <DriverNameLink name={race.winner_name} onOpen={openDriver} /></span>
+                          : <span className="muted">Not run</span>}
                       </td>
                     </tr>
                   );
