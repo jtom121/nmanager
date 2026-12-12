@@ -4507,6 +4507,12 @@ def _lower_series_card_status(driver_name, series_key):
         source = engine.get_lower_series_source(driver_name) or {}
         if source.get("age", 99) < 18:
             return "Part-Time"
+    if series_key in (engine.extra_series_defs or {}):
+        try:
+            if driver_name not in engine.get_extra_series_regulars(series_key):
+                return "Part-Time"
+        except Exception:
+            pass
     return "Full-Time"
 
 
@@ -5272,11 +5278,11 @@ def _recap_charter_card(text, lineups):
             head = f"{team} shuts down the {number} car."
             detail = "The open car ran without a charter."
     if head is None:
-        m = _re.match(r"(.+?) starts (.+?), buys a charter from (.+?), and takes the (\w+) with him as an owner-driver\. ?(.*)$", t)
+        m = _re.match(r"(.+?) starts (.+?), buys a charter from (.+?), and takes the (\w+) with (?:him|her) as an owner-driver\. ?(.*)$", t)
         if m:
             team, number = m.group(2), m.group(4)
             head = f"{m.group(1)} starts {team} as a driver-owner."
-            detail = f"{_recap_last_name(m.group(1))} takes the {number} with him and buys a charter from {m.group(3)}."
+            detail = f"{_recap_last_name(m.group(1))} takes the {number} with {engine.get_pronoun(m.group(1), 'object')} and buys a charter from {m.group(3)}."
             if m.group(5):
                 detail += " " + m.group(5)
     if head is None:
@@ -5520,7 +5526,7 @@ def build_offseason_recap(year, events, recap):
             return f"{new} moves up from the {label}."
         if (_driver_career_totals(new) or {}).get("starts"):
             return f"{new} returns to a full-time Cup Series ride."
-        return f"{new} makes his Cup Series debut."
+        return f"{new} makes {engine.get_pronoun(new, 'possessive')} Cup Series debut."
 
     # Silly season: every full-time car with a new driver.
     signings = []
@@ -7683,7 +7689,7 @@ def api_resign_crew_chief(car_number, salary, years):
                 "message": f"{name} counters at ${counter:,} a season for {years} season{'s' if years != 1 else ''}."}, None
     talk["rejections"] = talk.get("rejections", 0) + 1
     talks[key] = talk
-    msg = f"{name} turns it down." + (" One more try this week." if talk["rejections"] == 1 else " He's done talking until next week.")
+    msg = f"{name} turns it down." + (" One more try this week." if talk["rejections"] == 1 else " No more talks until next week.")
     return {"result": "rejected", "message": msg}, None
 
 
@@ -7999,7 +8005,7 @@ def api_poach_offer(driver_name, car_number, salary, years, stake=False):
     if salary >= floor or salary >= ask:
         fee = engine.poach_release_fee(driver_name)
         if engine.team.get("budget", 0) < salary // 4 + fee // 2:
-            return None, f"You need ${salary // 4 + fee // 2:,} in the bank (a quarter of his salary and half the release fee) to agree this deal."
+            return None, f"You need ${salary // 4 + fee // 2:,} in the bank (a quarter of {engine.get_pronoun(driver_name, 'possessive')} salary and half the release fee) to agree this deal."
         if demand and stake:
             salary = min(salary, ask)
         from_team, _ = engine.find_team_and_seat(driver_name)
@@ -8091,7 +8097,7 @@ def api_release_dev_prospect(driver_name):
     if engine.team is None:
         return None, "No player team exists yet."
     if not engine.dev_contract(driver_name):
-        return None, "He isn't in your development program."
+        return None, f"{driver_name} isn't in your development program."
     cost = engine.dev_buyout_cost(driver_name)
     if engine.team.get("budget", 0) < cost:
         return None, f"Releasing {driver_name} costs ${cost:,}. You don't have it."
@@ -8153,7 +8159,7 @@ def api_negotiate_driver(driver_name, car_number, salary, years, stake=False):
         return None, "Contracts run 1 to 5 seasons."
     extending = seat.get("driver") == driver_name
     if seat.get("driver") and not extending:
-        return None, f"The #{car_number} already has a driver. Release him first."
+        return None, f"The #{car_number} already has a driver. Release {engine.get_pronoun(seat.get('driver'), 'object')} first."
     if not extending:
         if driver_name in engine.player_team_driver_names():
             return None, f"{driver_name} already drives for you."
@@ -8186,7 +8192,7 @@ def api_negotiate_driver(driver_name, car_number, salary, years, stake=False):
         return _stake_demand_result(driver_name, demand), None
     if salary >= floor or salary >= ask:
         if not extending and engine.team.get("budget", 0) < salary // 4:
-            return None, f"You need a quarter of his first season's salary (${salary // 4:,}) in the bank to sign him."
+            return None, f"You need a quarter of {engine.get_pronoun(driver_name, 'possessive')} first season's salary (${salary // 4:,}) in the bank to sign {engine.get_pronoun(driver_name, 'object')}."
         if demand and stake:
             salary = min(salary, ask)  # the stake comes with his 10% discount
         engine.sign_player_driver(driver_name, seat, salary, years, stake=demand if stake else 0)
@@ -10138,6 +10144,13 @@ def api_editor_update_driver(name: str, updates: dict):
                 if record.get("name") == me:
                     record["brothers"] = list(brothers_list)
             driver_data["brothers"] = brothers_list
+        if "father" in updates and not driver_data.get("father"):
+            # Siblings share one parent: clearing it clears it for all of
+            # them (otherwise normalizing copies it straight back).
+            sibs = set(driver_data.get("brothers") or [])
+            for record in engine._all_family_records():
+                if record.get("name") in sibs or record.get("name") == driver_data.get("name", name):
+                    record["father"] = None
         if "father" in updates or "brothers" in updates:
             engine.normalize_family_links()
 
@@ -13046,7 +13059,8 @@ def _came_from_note(name, key, year):
     """Where a new full-timer of `key` in year+1 came from."""
     prev_full = _series_full_timers(key, year)
     if _cup_starts(name, year) >= 10:
-        return "after losing his Cup ride" if name not in engine.get_full_time_driver_names() else "from the Cup Series"
+        return (f"after losing {engine.get_pronoun(name, 'possessive')} Cup ride" if name not in engine.get_full_time_driver_names()
+                else "from the Cup Series")
     other = _main_series_in(name, year, exclude=key)
     mine = (engine.lower_series_standings_dict(key).get(year) or {}).get(name)
     if mine and name not in prev_full:
@@ -13107,7 +13121,10 @@ def _series_part_timers(key):
             names = [n for n in engine.get_extra_series_pool(key) if n not in regs]
     except Exception:
         names = []
-    rows = [(engine.part_time_appetite(key, n), n) for n in names]
+    def old_enough(n):
+        src = engine.get_lower_series_source(n) or engine.get_driver_data(n) or {}
+        return src.get("age", 99) >= engine.LOWER_SERIES_MIN_RACING_AGE
+    rows = [(engine.part_time_appetite(key, n), n) for n in names if old_enough(n)]
     rows.sort(key=lambda x: (-x[0], x[1]))
     return rows
 

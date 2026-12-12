@@ -5570,7 +5570,7 @@ def get_driver_current_lower_series_number(name):
     if has_car_number(source.get("lower_series_number")):
         number = str(source["lower_series_number"])
         return home_key, number, source.get("lower_series_number_colors") or get_lower_series_fallback_colors(number, name)
-    if home_key in OWN_CAR_SERIES:
+    if home_key in OWN_CAR_SERIES or home_key in (extra_series_defs or {}):
         own = (own_car_numbers_dict(home_key).get(current_year) or {}).get(name)
         if own and has_car_number(own.get("number")):
             number = str(own["number"])
@@ -8034,7 +8034,62 @@ def get_lower_series_entry_list(series):
     maybe_start_lower_series_chase(series)
     lock_part_time_assignments(series)
     field = build_lower_series_field(series)
+    apply_special_scheme_week(series, field)
     lower_series_entry_lists[series] = {"year": current_year, "race": current_race, "field": field}
+    return field
+
+
+def special_scheme_week_kind():
+    """'pink', 'patriotic', 'throwback' or None: this week's Cup paint
+    scheme weekend, by the same rules the Cup race uses."""
+    idx = current_race
+    throwback = is_throwback_race(idx)
+    pink = is_pink_race(idx) and not throwback and not is_daytona_500(idx)
+    if throwback:
+        return "throwback"
+    if pink:
+        return "pink"
+    if is_patriotic_race(idx) and not is_daytona_500(idx) and not chase_active:
+        return "patriotic"
+    return None
+
+
+def series_runs_special_schemes(series):
+    """Developmental series join the Cup Series' scheme weekends;
+    International series and tournaments don't."""
+    if series in EXTRA_SERIES_KEYS:
+        try:
+            if is_international_series(series) or is_tournament(series):
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def apply_special_scheme_week(series, field):
+    """On a Cup paint scheme weekend, most of a developmental series' field
+    runs the same kind of scheme (same odds as Cup)."""
+    kind = special_scheme_week_kind()
+    if not kind or not field or not series_runs_special_schemes(series):
+        return field
+    seed_key = f"{series}-{current_year}-{current_race}"
+    for entry in field:
+        name = entry.get("driver")
+        if not name:
+            continue
+        colors = None
+        if kind == "pink" and race_uses_pink_colors(name, seed_key):
+            colors = get_pink_number_colors(name, seed_key)
+        elif kind == "patriotic" and race_uses_patriotic_colors(name, seed_key):
+            colors = get_patriotic_number_colors(name, seed_key)
+        elif kind == "throwback" and race_uses_throwback_colors(name, seed_key):
+            try:
+                colors, _info = get_throwback_pick(entry.get("number"), seed_key)
+            except Exception:
+                colors = None
+        if colors:
+            entry["number_colors"] = dict(colors)
+            entry["special_scheme"] = kind
     return field
 
 
@@ -17207,6 +17262,13 @@ def get_driver_gender(driver_name):
     ):
         if record and record.get("gender"):
             return record["gender"]
+    # Development/regional/custom series drivers live in their series' pools.
+    try:
+        source = get_lower_series_source(driver_name)
+    except Exception:
+        source = None
+    if isinstance(source, dict) and source.get("gender"):
+        return source["gender"]
     return "male"
 
 
@@ -25708,7 +25770,15 @@ def build_exhibition_race_events(finish, track, laps):
         for position, r in enumerate(finish, start=1):
             r["position"] = position
         contenders = [r["driver"] for r in running[:10]] or [finish[0]["driver"]]
-        return finish_lower_series_events(session, [r["driver"] for r in finish], [], random.choice(contenders))
+        events = finish_lower_series_events(session, [r["driver"] for r in finish], [], random.choice(contenders))
+        if session.get("final_lap_caution"):
+            # A last-lap crash reorders the finish (the leader may be in it):
+            # the results follow the Race Events.
+            order = {row["driver"]: i for i, row in enumerate(session.get("race_results") or [])}
+            finish.sort(key=lambda r: order.get(r["driver"], 999))
+            for position, r in enumerate(finish, start=1):
+                r["position"] = position
+        return events
     except Exception:
         return []
 
@@ -31692,6 +31762,23 @@ def get_display_number_and_colors(driver_name):
             row = season.get(driver_name)
             if row and has_car_number(row.get("number")):
                 return row["number"], row.get("number_colors") or get_historical_number_colors(row["number"])
+        # Their saved number for this season (decided before the first race,
+        # so part-timers and series newcomers show one too).
+        try:
+            _series, season_number, season_colors = get_driver_current_lower_series_number(driver_name)
+        except Exception:
+            season_number, season_colors = None, None
+        if has_car_number(season_number):
+            return str(season_number), season_colors or get_lower_series_fallback_colors(season_number, driver_name)
+        for key in tuple(OWN_CAR_SERIES) + tuple(k for k in EXTRA_SERIES_KEYS if k not in OWN_CAR_SERIES):
+            try:
+                if key in EXTRA_SERIES_KEYS and extra_series_roster(key) == "iroc":
+                    continue
+                own = (own_car_numbers_dict(key).get(current_year) or {}).get(driver_name)
+            except Exception:
+                own = None
+            if own and has_car_number(own.get("number")):
+                return str(own["number"]), own.get("colors") or get_lower_series_fallback_colors(own["number"], driver_name)
         career_number, career_colors = get_driver_career_number(driver_name)
         if career_number is not None:
             return career_number, career_colors
@@ -39443,8 +39530,15 @@ def ensure_extra_series_ready(key):
         st["full_time"][current_year] = _pick_extra_full_timers(key, get_extra_series_pool(key))
     if roster == "iroc":
         return
-    for name, source in sorted(get_extra_series_regulars(key).items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0])):
+    regulars = get_extra_series_regulars(key)
+    for name, source in sorted(regulars.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0])):
         get_own_car_number(key, name)
+    # Part-timers get theirs up front too, so their cards show a number
+    # before their first start.
+    for name, source in sorted(get_extra_series_pool(key).items(), key=lambda kv: (-(kv[1] or {}).get("skill", 0), kv[0])):
+        if name not in regulars and isinstance(source, dict) and source.get("age", 99) >= LOWER_SERIES_MIN_RACING_AGE \
+                and not source.get("road_ringer"):
+            get_own_car_number(key, name)
 
 
 
@@ -42492,7 +42586,7 @@ def poach_asking_terms(name):
         return None, None, note
     gap = get_effective_car_rating(team_data, seat) - (get_effective_car_rating(player_team_data(), player_active_seats()[0]) if player_active_seats() else 70)
     premium = POACH_PREMIUM * (1 + 0.02 * max(0, gap))
-    note = f"He'd be leaving {team_data.get('name')}" + (", a better ride" if gap > 2 else "") + "."
+    note = f"{get_pronoun(name, 'subject').capitalize()}'d be leaving {team_data.get('name')}" + (", a better ride" if gap > 2 else "") + "."
     return _round_money(ask * premium), years, note
 
 
@@ -42518,10 +42612,10 @@ def resolve_poach_deals():
         seat = next((s for s in seats if str(s.get("number")) == str(deal.get("car")) and not s.get("driver")), None) \
             or next((s for s in seats if not s.get("driver")), None)
         if seat is None:
-            add_team_news(f"{name}'s move falls through: none of your cars is free for him.")
+            add_team_news(f"{name}'s move falls through: none of your cars is free for {get_pronoun(name, 'object')}.")
             continue
         if not get_driver_data(name):
-            add_team_news(f"{name}'s move falls through: he's no longer racing.")
+            add_team_news(f"{name}'s move falls through: {get_pronoun(name, 'subject')}'s no longer racing.")
             continue
         fee = deal.get("fee", 0)
         if fee and team.get("budget", 0) < fee:
@@ -43256,8 +43350,8 @@ MINIGAMES = {
                "a failure more likely. Blow it on the dyno and the gains are gone. Stop whenever you like."),
     "fuel": ("Fuel Window", "From practice mileage, call how many laps a tank lasts. Spot on gains time late in the race; "
              "too greedy risks running dry, too safe costs an extra stop."),
-    "pep_talk": ("Driver Meeting", "Pick how to talk to your driver before the race. Read his mood right and he drives "
-                 "better; read it wrong and it gets in his head."),
+    "pep_talk": ("Driver Meeting", "Pick how to talk to your driver before the race. Read the mood right and your driver "
+                 "runs better; read it wrong and it gets in the driver's head."),
     "qual_lap": ("Hit Your Marks", "A practice qualifying lap: tap when the needle is in the green, once for each of the "
                  "three corners. Clean corners help qualifying."),
     "restart": ("Restart Drill", "Wait for the green light and tap as fast as you can -- but not before it. "
@@ -43369,7 +43463,7 @@ def _minigame_view_base():
                                           "flat": "seems fine -- a bit flat, maybe."}[_minigame_driver_mood(driver)]]
         view["choices"] = [{"key": "details", "label": "Go over the details"},
                            {"key": "calm", "label": "Keep it calm and easy"},
-                           {"key": "fire", "label": "Fire him up"}]
+                           {"key": "fire", "label": "Fire up"}]
     return view
 
 
@@ -43497,7 +43591,7 @@ def _play_minigame_base(action, data=None):
         pick = data.get("choice")
         right = {"fired_up": "details", "tense": "calm", "flat": "fire"}[mood]
         if pick not in ("details", "calm", "fire"):
-            return None, "Pick a way to talk to him."
+            return None, f"Pick a way to talk to {get_pronoun(driver, 'object')}."
         wrong_way = {"fired_up": "calm", "tense": "fire", "flat": "details"}[mood]
         if pick == right:
             race, morale_change, text = 1.4, 3, f"That's what {driver} needed to hear."
@@ -43545,9 +43639,9 @@ MINIGAMES.update({
     "wind_tunnel": ("Wind Tunnel", "Pick three aero tweaks for this track. Each right one adds qualifying speed."),
     "brake_bias": ("Brake Bias", "Set the brake bias from your driver's feedback. Close means quicker laps; "
                    "far off means spins."),
-    "sponsor": ("Sponsor Appearance", "Choose how your driver spends the day before the race: sponsor money against his mood."),
-    "rival": ("Rival Mind Games", "Say something in the press about a rival. It might rattle him, fire him up, or start a feud."),
-    "cc_huddle": ("Crew Chief Huddle", "Your crew chief has a race strategy. Agree, meet him halfway, or overrule him."),
+    "sponsor": ("Sponsor Appearance", "Choose how your driver spends the day before the race: sponsor money against the driver's mood."),
+    "rival": ("Rival Mind Games", "Say something in the press about a rival. It might rattle them, fire them up, or start a feud."),
+    "cc_huddle": ("Crew Chief Huddle", "Your crew chief has a race strategy. Agree, meet halfway, or overrule it."),
 })
 RAIN_GAMBLE_TYPES = ("road_course", "short_track")
 
@@ -43699,7 +43793,7 @@ def minigame_view():
         view["choices"] = [{"key": "media", "label": "Sponsor media day"}, {"key": "fans", "label": "Fan meet-and-greet"},
                            {"key": "rest", "label": "A quiet day off"}]
         view["notes"] = [f"Media day: the most sponsor money, but {driver} finds it draining.",
-                         "Meet-and-greet: some money, and he enjoys it.", "Quiet day: no money, he comes in fresh."]
+                         f"Meet-and-greet: some money, and {get_pronoun(driver)} enjoys it.", f"Quiet day: no money, {get_pronoun(driver)} comes in fresh."]
     elif game == "rival":
         rivals = _minigame_rivals()
         view["notes"] = ["Pick the rival to call out in the press."]
@@ -43711,10 +43805,10 @@ def minigame_view():
         plan = _minigame_rng("cc-plan").choice(["an aggressive two-stop", "short-pitting every run",
                                                "staying out for track position", "a long final run on fuel"])
         view["notes"] = [f"{cc.get('name', 'Your crew chief')} wants to run {plan}.",
-                         "His calls have been sharp lately." if strat >= 70 else
-                         "His calls have been hit and miss." if strat >= 50 else "His calls have cost you lately."]
-        view["choices"] = [{"key": "agree", "label": "Go with it"}, {"key": "half", "label": "Meet him halfway"},
-                           {"key": "overrule", "label": "Overrule him"}]
+                         "The calls have been sharp lately." if strat >= 70 else
+                         "The calls have been hit and miss." if strat >= 50 else "The calls have cost you lately."]
+        view["choices"] = [{"key": "agree", "label": "Go with it"}, {"key": "half", "label": "Meet halfway"},
+                           {"key": "overrule", "label": "Overrule the call"}]
     elif game in THIRD_MINIGAMES:
         view = minigame_view_third(view)
     return view
@@ -43820,12 +43914,12 @@ def _play_more_minigames(rec, view, action, data):
         effects = {0: {"race": 1.6, "crash": 0.85}, 1: {"race": 0.9}, 2: {"race": 0.2},
                    3: {"race": -0.5, "crash": 1.15}}.get(miss, {"race": -1.0, "crash": 1.3})
         _minigame_finish(rec, effects, f"The driver wanted {target}; you set {bias}. " + (
-            "It stops perfectly." if miss == 0 else "Close enough." if miss <= 2 else "He'll be fighting it all race."))
+            "It stops perfectly." if miss == 0 else "Close enough." if miss <= 2 else "It'll be a fight all race."))
     elif game == "sponsor":
         driver = _minigame_driver()
         money, morale_change, text = {"media": (60000, -3, "A long media day: good money, a tired driver."),
-                                      "fans": (25000, 2, "The fans loved it, and so did he."),
-                                      "rest": (0, 3, "A quiet day: he comes in fresh.")}[pick]
+                                      "fans": (25000, 2, f"The fans loved it, and so did {driver}."),
+                                      "rest": (0, 3, f"A quiet day: {get_pronoun(driver)} comes in fresh.")}[pick]
         if money:
             player_earn(money, "sponsor_appearance")
         morale = team.setdefault("morale", {})
@@ -43835,7 +43929,7 @@ def _play_more_minigames(rec, view, action, data):
     elif game == "rival":
         roll = _minigame_rng("rival", pick).random()
         if roll < 0.45:
-            _minigame_finish(rec, {"rival": {"driver": pick, "race": -2.0}}, f"It got to {pick}. He'll be off his game.")
+            _minigame_finish(rec, {"rival": {"driver": pick, "race": -2.0}}, f"It got to {pick}. {get_pronoun(pick).capitalize()}'ll be off {get_pronoun(pick, 'possessive')} game.")
         elif roll < 0.8:
             _minigame_finish(rec, {"rival": {"driver": pick, "race": 1.5}}, f"That fired {pick} up. Oops.")
         else:
@@ -45819,14 +45913,14 @@ MINIGAMES.update({
                  "Fast and clean sharpens the crew; misses mean a slow stop on Sunday."),
     "fuel_pour": ("Fuel Can Pour", "Fueler practice: hold to fill the can and let go right at the line. "
                   "A full, clean dump saves time on stops; spill it and you'll pay for it."),
-    "scout": ("Scout the Field", "Study three rivals' practice data and pick the one hiding his real speed. "
+    "scout": ("Scout the Field", "Study three rivals' practice data and pick the one hiding real speed. "
               "Get it right and your race plan is built around the real threat."),
     "mentor": ("Rookie Mentor", "Pair your young driver with your veteran for practice. The kid learns -- "
                "but the veteran may not love babysitting."),
     "crew_swap": ("Crew Swap", "Move your best pit crew member to one car this week. That car's stops get quicker; "
-                  "the car he left gets slower ones."),
-    "media_day": ("Media Day", "Your driver faces the press. Pick his answers to three questions: "
-                  "good ones lift his mood and the sponsors; bad ones make headlines."),
+                  "the car left behind gets slower ones."),
+    "media_day": ("Media Day", "Your driver faces the press. Pick the answers to three questions: "
+                  "good ones lift the driver's mood and the sponsors; bad ones make headlines."),
     "fan_zone": ("Fan Zone", "How long does your driver stay signing autographs? More time means more fans and "
                  "sponsor money -- and a more tired driver."),
     "tire_alloc": ("Tire Allocation", "You have six sets of tires. Use them in practice for a better qualifying setup, "
@@ -45837,7 +45931,7 @@ MINIGAMES.update({
                    "qualifying speed. Six steps."),
     "practice_plan": ("Practice Plan", "Split practice time between qualifying runs and race runs."),
     "simulator": ("Simulator Night", "How long does your driver spend in the simulator the night before? Find a setup "
-                  "and he's quicker; too long and he's tired."),
+                  "and the driver's quicker; too long and the driver's tired."),
     "paint_vote": ("Paint Scheme Vote", "Pick this week's paint scheme. If the fans love it, the sponsor's happy and "
                    "so is your driver."),
     "debrief": ("Engineer's Debrief", "Read last week's data and pick the one area to fix first."),
@@ -45895,7 +45989,7 @@ MEDIA_QUESTIONS = [
                                              ("Honestly? I don't love this place.", "bad")]),
     ("Your rival said you're overrated. Response?", [("Everybody's got an opinion.", "ok"),
                                                     ("I'll let the results talk.", "good"),
-                                                    ("He should worry about himself. He's not that good.", "bad")]),
+                                                    ("Worry about yourself. You're not that good.", "bad")]),
     ("What would a win mean for your sponsors?", [("Everything. They've stuck with us.", "good"),
                                                  ("I just drive the car.", "bad"),
                                                  ("It'd be great for the whole team.", "ok")]),
@@ -46098,10 +46192,10 @@ def play_third_minigame(rec, view, action, data):
         if chosen["hidden"]:
             _minigame_finish(rec, {"race": 1.2}, f"Good eye: {hidden['name']} was sandbagging. Your plan is built around the real threat.")
         else:
-            _minigame_finish(rec, {"race": -0.4}, f"Wrong car -- it was {hidden['name']} hiding his speed. You chased the wrong setup.")
+            _minigame_finish(rec, {"race": -0.4}, f"Wrong car -- it was {hidden['name']} hiding {get_pronoun(hidden['name'], 'possessive')} speed. You chased the wrong setup.")
     elif game == "mentor":
         young, vet = _minigame_young_and_veteran()
-        race, vet_mood, text = {"full": (1.2, -4, f"{young} learned a lot from {vet}, who'd rather have worked on his own car."),
+        race, vet_mood, text = {"full": (1.2, -4, f"{young} learned a lot from {vet}, who'd rather have worked on {get_pronoun(vet, 'possessive')} own car."),
                                 "chat": (0.5, -1, f"{vet} gave {young} a few tips."),
                                 "none": (0.0, 0, "Everyone did their own thing.")}[pick]
         _bump_morale(vet, vet_mood)
@@ -46136,9 +46230,9 @@ def play_third_minigame(rec, view, action, data):
                 + (f" +${money:,}." if money else ""))
         rec.update({"done": True, "effects": {}, "result": text})
     elif game == "fan_zone":
-        money, race, mood, text = {"short": (10000, 0.3, 1, "A quick stop: the fans got a wave, he stayed fresh."),
+        money, race, mood, text = {"short": (10000, 0.3, 1, f"A quick stop: the fans got a wave, {get_pronoun(driver)} stayed fresh."),
                                    "hour": (25000, 0.0, 2, "An hour with the fans: they loved it."),
-                                   "long": (45000, -0.7, 1, "He signed until the last fan left -- and he's worn out.")}[pick]
+                                   "long": (45000, -0.7, 1, f"{driver} signed until the last fan left -- and {get_pronoun(driver)}'s worn out.")}[pick]
         player_earn(money, "sponsor_appearance")
         _bump_morale(driver, mood)
         _minigame_finish(rec, {"race": race}, text + f" +${money:,}.") if race else \
@@ -46192,8 +46286,8 @@ def play_third_minigame(rec, view, action, data):
         race = (gain[0] if hit else -0.2) + tired
         qual = gain[1] if hit else 0
         _minigame_finish(rec, {"race": race, "qual": qual},
-                         ("He found something in the sim." if hit else "Nothing useful came out of the sim.")
-                         + (" And he's exhausted." if tired else ""))
+                         (f"{driver} found something in the sim." if hit else "Nothing useful came out of the sim.")
+                         + (f" And {get_pronoun(driver)}'s exhausted." if tired else ""))
     elif game == "paint_vote":
         options, loved, _ = _minigame_paint()
         if int(pick) == loved:
@@ -46885,7 +46979,11 @@ def special_victory_celebration(session, winner, number):
     track = session.get("track") or {}
     track_name = track.get("name")
     series = session.get("lower_series")
-    race_name = None if series else get_race_display_name(track)
+    # A race's own tradition (the Harley J. Earl trophy, ...) is for that
+    # Cup race only -- not the Clash, the Duels or a lower series race that
+    # weekend; a track's applies to every race there.
+    exhibition = session.get("series") == "exhibition"
+    race_name = None if (series or exhibition) else get_race_display_name(track)
     text, by_race = None, False
     if race_name and (race_victory_celebrations or {}).get(race_name):
         text, by_race = race_victory_celebrations[race_name], True
@@ -47386,7 +47484,7 @@ def set_team_daytona_one_offs(team_data, rows):
         if not driver:
             return "Pick a driver for each one-off."
         if driver not in choices:
-            return f"{driver} can't run a one-off (he has a Cup ride, is hurt or suspended, or isn't on the Cup list)."
+            return f"{driver} can't run a one-off ({get_pronoun(driver)} has a Cup ride, is hurt or suspended, or isn't on the Cup list)."
         if driver in seen_drivers:
             return f"{driver} is already in another one-off car."
         if not raw:
