@@ -10,6 +10,7 @@ import NumberBadge from '../components/NumberBadge';
 import { useNameCardModals } from '../components/useNameCardModals';
 import { ordinal } from '../format';
 import AutosaveNotice from '../components/AutosaveNotice';
+import { OtherSeriesMoves } from '../components/SillySeasonBits';
 
 // One recap line: the car's number badge (or a blank of the same width
 // when other lines in the section have one), a headline and a detail.
@@ -103,6 +104,7 @@ export function SeasonRecapBoard({ recap, sillySeasonEnabled = true, knownNames,
           <RecapSection title="MINOR SIGNINGS" cards={recap.minor_signings} names={names} />
           <RecapSection title="CONTRACT EXTENSIONS" cards={recap.extensions} names={names} />
           <RecapSection title="MOVING UP" cards={recap.development} names={names} />
+          {sillySeasonEnabled && <OtherSeriesMoves year={year} />}
           <RecapSection
             title={`${year + 1} SCHEDULE CHANGES`}
             cards={(recap.schedule || []).map((item) => ({ headline: item.title, detail: item.detail }))}

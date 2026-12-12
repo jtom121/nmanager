@@ -380,7 +380,7 @@ td{
 
 /* ---------- Form elements ---------- */
 
-input[type="text"], input[type="number"], select, textarea{
+input[type="text"], input[type="number"], input:not([type]), select, textarea{
   font-family: var(--font-body);
   font-size: 1rem;
   background: var(--panel);
@@ -390,9 +390,9 @@ input[type="text"], input[type="number"], select, textarea{
   padding: 0.55em 0.75em;
 }
 input::placeholder, textarea::placeholder{ color: var(--blue-text); }
-.modal-card input[type="text"], .modal-card input[type="number"], .modal-card select{ background: var(--navy); }
+.modal-card input[type="text"], .modal-card input[type="number"], .modal-card input:not([type]), .modal-card select{ background: var(--navy); }
 
-input[type="text"]:focus, input[type="number"]:focus, select:focus,
+input[type="text"]:focus, input[type="number"]:focus, input:not([type]):focus, select:focus,
 button:focus-visible, a:focus-visible{
   outline: 2px solid var(--gold);
   outline-offset: 2px;

@@ -569,6 +569,22 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
           <ToggleSetting value={!!st.one_offs} onChange={(v) => set({ one_offs: v })} />
         </SettingRow>
       )}
+      {!isCup && row.custom && !intl && (
+        <SettingRow label="Promotions"
+          note="Each offseason, the series' best young driver (its champion first) can move up.">
+          <ToggleSetting value={st.promotions !== false} onChange={(v) => set({ promotions: v })} />
+        </SettingRow>
+      )}
+      {!isCup && row.custom && !intl && st.promotions !== false && (
+        <SettingRow label="Promotes To">
+          <select className="setting-select" value={st.promotion_dest || 'arca'}
+            onChange={(e) => set({ promotion_dest: e.target.value })}>
+            <option value="arca">ARCA Series</option>
+            <option value="truck">Truck Series</option>
+            <option value="national">National Series</option>
+          </select>
+        </SettingRow>
+      )}
       {isCup && st.one_offs && (
         <SettingRow label="One-Off Race">
           <select className="setting-select" value={st.one_off_race || 'Daytona 500'}
@@ -770,6 +786,11 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
       <SettingRow label="Track Pool">
         <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'track', row })}>Edit</button>
       </SettingRow>
+      {row.roster_editable && (
+        <SettingRow label="Starting Drivers" note="Optional: set up the series' drivers before its first race.">
+          <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'drivers', row })}>Edit</button>
+        </SettingRow>
+      )}
     </>
   );
 
@@ -962,6 +983,13 @@ function SeriesTab() {
         </Modal>
       );
     }
+    if (popup.kind === 'drivers') {
+      return (
+        <Modal title={`${row.name} — Starting Drivers`} onClose={closePopup} wide>
+          <StartingDriversPopup seriesKey={row.key} />
+        </Modal>
+      );
+    }
     if (popup.kind === 'track') {
       const kind = row.schedule_editor;
       return (
@@ -1145,6 +1173,104 @@ function CountryPicker({ countries, value, onChange }) {
           </label>
         ))}
       </div>
+    </div>
+  );
+}
+
+// Optional: a new series' starting drivers, before it races (generate a
+// roster now, or add, edit and remove drivers by hand).
+function StartingDriversEditor({ detail, busy, call }) {
+  const blank = { name: '', age: 22, skill: 60, gender: 'male', home: '', number: '' };
+  const [edits, setEdits] = useState({});
+  const [adding, setAdding] = useState(blank);
+  const rows = detail.roster || [];
+  const field = (name, k) => (edits[name] && k in edits[name] ? edits[name][k] : rows.find((r) => r.name === name)?.[k] ?? '');
+  const setField = (name, k, v) => setEdits((p) => ({ ...p, [name]: { ...(p[name] || {}), [k]: v } }));
+  const save = async (name) => {
+    if (await call('roster_update', { driver: name, updates: edits[name] }, 'Driver saved.')) {
+      setEdits((p) => { const { [name]: _x, ...rest } = p; return rest; });
+    }
+  };
+  const cell = { padding: '2px 4px' };
+  const input = (name, k, props = {}) => (
+    <input value={field(name, k)} onChange={(e) => setField(name, k, e.target.value)} style={{ width: '100%', minWidth: 0 }} {...props} />
+  );
+  return (
+    <div style={{ marginTop: '0.75rem' }}>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {rows.length
+          ? 'Edit, add or remove drivers before the series\u2019 first race. The best become its full-timers; the rest race part-time.'
+          : 'Drivers are made for the series when it\u2019s turned on. To set them up yourself, generate a starting roster now or add drivers one at a time.'}
+      </p>
+      {!rows.length && (
+        <div className="cta-row"><button className="cta secondary" disabled={busy} onClick={() => call('roster_generate', {}, 'Starting drivers generated.')}>GENERATE STARTING DRIVERS</button></div>
+      )}
+      {rows.length > 0 && (
+        <div className="table-scroll">
+          <table>
+            <thead><tr><th>Name</th><th>Age</th><th>Rating</th><th>Gender</th><th>Home</th><th>#</th><th /></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.name}>
+                  <td style={{ ...cell, minWidth: '9rem' }}>{input(r.name, 'name', { maxLength: 40 })}</td>
+                  <td style={{ ...cell, width: '3.5rem' }}>{input(r.name, 'age', { inputMode: 'numeric' })}</td>
+                  <td style={{ ...cell, width: '3.5rem' }}>{input(r.name, 'skill', { inputMode: 'numeric' })}</td>
+                  <td style={cell}>
+                    <select value={field(r.name, 'gender')} onChange={(e) => setField(r.name, 'gender', e.target.value)}>
+                      <option value="male">M</option><option value="female">F</option>
+                    </select>
+                  </td>
+                  <td style={{ ...cell, minWidth: '8rem' }}>{input(r.name, 'home', { maxLength: 60 })}</td>
+                  <td style={{ ...cell, width: '3.25rem' }}>{input(r.name, 'number', { inputMode: 'numeric', maxLength: 3, placeholder: 'Auto' })}</td>
+                  <td style={{ ...cell, whiteSpace: 'nowrap' }}>
+                    {edits[r.name] && <button className="cta" style={{ fontSize: '0.75rem', padding: '2px 8px' }} disabled={busy} onClick={() => save(r.name)}>SAVE</button>}{' '}
+                    <button className="cta secondary" style={{ fontSize: '0.75rem', padding: '2px 8px' }} disabled={busy}
+                      onClick={() => call('roster_remove', { driver: r.name }, `${r.name} removed.`)}>REMOVE</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem', alignItems: 'flex-end', marginTop: '0.5rem' }}>
+        <label style={{ fontSize: '0.85rem' }}>Name<br /><input value={adding.name} maxLength={40} onChange={(e) => setAdding((p) => ({ ...p, name: e.target.value }))} /></label>
+        <label style={{ fontSize: '0.85rem' }}>Age<br /><input value={adding.age} inputMode="numeric" style={{ width: '3.5rem' }} onChange={(e) => setAdding((p) => ({ ...p, age: e.target.value }))} /></label>
+        <label style={{ fontSize: '0.85rem' }}>Rating<br /><input value={adding.skill} inputMode="numeric" style={{ width: '3.5rem' }} onChange={(e) => setAdding((p) => ({ ...p, skill: e.target.value }))} /></label>
+        <label style={{ fontSize: '0.85rem' }}>Gender<br />
+          <select value={adding.gender} onChange={(e) => setAdding((p) => ({ ...p, gender: e.target.value }))}><option value="male">M</option><option value="female">F</option></select></label>
+        <label style={{ fontSize: '0.85rem' }}>Home<br /><input value={adding.home} maxLength={60} placeholder="e.g. Ohio" onChange={(e) => setAdding((p) => ({ ...p, home: e.target.value }))} /></label>
+        <label style={{ fontSize: '0.85rem' }}>#<br /><input value={adding.number} maxLength={3} placeholder="Auto" style={{ width: '3.25rem' }} onChange={(e) => setAdding((p) => ({ ...p, number: e.target.value }))} /></label>
+        <button className="cta secondary" disabled={busy || !adding.name.trim()}
+          onClick={async () => { if (await call('roster_add', adding, `${adding.name} added.`)) setAdding(blank); }}>ADD DRIVER</button>
+      </div>
+    </div>
+  );
+}
+
+function StartingDriversPopup({ seriesKey }) {
+  const [detail, setDetail] = useState(null);
+  const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.extraSeries('get', seriesKey).then((r) => setDetail(r.detail)).catch(setError); }, [seriesKey]);
+  const call = async (action, data, message) => {
+    setBusy(true); setError(null); setNotice(null);
+    try {
+      const res = await api.extraSeries(action, seriesKey, data);
+      setDetail(res.detail);
+      if (message) setNotice(message);
+    } catch (e) { setError(e); throw e; }
+    finally { setBusy(false); }
+  };
+  if (!detail) return error ? <ErrorBox error={error} /> : <Loading />;
+  return (
+    <div>
+      {!detail.roster_editable
+        ? <p className="muted">This series has raced, so its drivers can't be set up here anymore.</p>
+        : <StartingDriversEditor detail={detail} busy={busy} call={(...a) => call(...a).then(() => true).catch(() => false)} />}
+      {notice && <p className="muted">{notice}</p>}
+      <ErrorBox error={error} />
     </div>
   );
 }

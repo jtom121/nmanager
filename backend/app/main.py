@@ -1783,6 +1783,22 @@ def history_season_recap_latest():
         return api.api_season_recap_latest()
 
 
+@app.get("/api/history/series-moves/{year}")
+def history_series_moves(year: int):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_series_moves(year)
+
+
+@app.get("/api/rumor-tracker")
+def rumor_tracker():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_rumor_tracker()
+
+
 @app.get("/api/history/season-recap/{year}")
 def history_season_recap(year: int):
     require_active_game()

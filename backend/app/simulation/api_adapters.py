@@ -8770,6 +8770,7 @@ def api_series_info():
             # Has it ever raced in this save (its stats stay on driver pages).
             "has_history": has_history,
             "can_delete": bool(extra) and not extra.get("builtin") and not engine.extra_series_has_raced(key),
+            "roster_editable": bool(extra) and engine.extra_series_roster_editable(key),
             # A driver can be put in it from the Editor.
             "editor_pick": key in editor_keys,
         })
@@ -8824,6 +8825,8 @@ def _extra_series_detail(key):
         "applies_now": engine.extra_series_schedule_applies_now(key),
         "has_raced": engine.extra_series_has_raced(key),
         "track_types": list(EXTRA_TRACK_TYPES),
+        "roster_editable": engine.extra_series_roster_editable(key),
+        "roster": engine.extra_series_roster_rows(key) if engine.extra_series_roster_editable(key) else [],
     }
 
 
@@ -8879,6 +8882,25 @@ def api_extra_series_action(action, key=None, data=None):
         d = engine.extra_series_defs[key]
         label = engine.get_series_name(key)
         if action == "get":
+            return {"detail": _extra_series_detail(key)}, None
+        if action.startswith("roster_"):
+            if not engine.extra_series_roster_editable(key):
+                return None, "This series' drivers can only be set up before it races."
+            if action == "roster_generate":
+                engine.generate_extra_series_roster(key)
+                msg = "starting drivers generated"
+            elif action == "roster_add":
+                engine.add_extra_series_driver(key, data)
+                msg = f"driver {data.get('name')} added"
+            elif action == "roster_update":
+                engine.update_extra_series_driver(key, data.get("driver"), data.get("updates") or {})
+                msg = f"driver {data.get('driver')} edited"
+            elif action == "roster_remove":
+                engine.remove_extra_series_driver(key, data.get("driver"))
+                msg = f"driver {data.get('driver')} removed"
+            else:
+                return None, "Unknown action."
+            engine.log_commissioner_action("series", f"{label}: {msg}", series=key)
             return {"detail": _extra_series_detail(key)}, None
         if action == "delete":
             engine.delete_extra_series(key)
@@ -9344,6 +9366,7 @@ SERIES_SETTING_LABELS = {
     "one_offs": "one-offs", "one_off_race": "one-off race",
     "dq_points_single": "DQ points penalty (single car)", "dq_points_team": "DQ points penalty (team)",
     "heat_points": "heat race points", "heat_points_table": "heat race points table",
+    "promotions": "promotions", "promotion_dest": "promotion destination",
 }
 # Changing these mid-Chase/Playoffs would leave its field in a state that
 # doesn't match the format.
@@ -9407,6 +9430,7 @@ def _series_settings_row(key):
         "next_season": (engine.series_enabled_next or {}).get(key),
         "can_disable": key != "cup",
         "can_delete": bool(extra) and not extra.get("builtin") and not engine.extra_series_has_raced(key),
+        "roster_editable": bool(extra) and engine.extra_series_roster_editable(key),
         "countries": engine.extra_series_countries(key) if extra.get("category") == "international" else [],
         "season_races": engine.series_season_race_count(key),
         "postseason_running": _series_postseason_running(key),
@@ -9593,6 +9617,13 @@ def api_update_series_settings(key, data):
             raise ValueError("Road course ringers are a Cup Series setting.")
         if ("one_offs" in data or "one_off_race" in data) and key != "cup":
             raise ValueError("One-offs are a Cup Series setting.")
+        if "promotion_dest" in data:
+            dest = str(data.pop("promotion_dest") or "")
+            if dest not in ("arca", "truck", "national"):
+                raise ValueError("Promotions go to the ARCA, Truck or National Series.")
+            if dest != engine.get_series_setting(key, "promotion_dest"):
+                set_(key, "promotion_dest", dest)
+                changed.append(f"promotions to the {engine.get_series_name(dest)}")
         if "one_off_race" in data:
             race = str(data.pop("one_off_race") or "")
             if race not in engine.one_off_race_options():
@@ -9624,7 +9655,7 @@ def api_update_series_settings(key, data):
                 set_(key, "heat_points_table", table)
             changed.append("heat race points table")
         for name in ("stages", "stage_cautions", "double_points_finale", "playoff_points",
-                     "require_full_time", "road_course_ringers", "heat_points", "one_offs"):
+                     "require_full_time", "road_course_ringers", "heat_points", "one_offs", "promotions"):
             if name in data:
                 value = bool(data.pop(name))
                 if value != bool(engine.get_series_setting(key, name)):
@@ -12954,3 +12985,305 @@ def api_allstar_finish(pending_allstar):
             name = entry["driver"] if isinstance(entry, dict) else entry
         session = api_allstar_cast_fan_vote(session, name)
     return api_allstar_run_race(session)
+
+
+# --- Silly season: series moves popups and the Rumor Tracker (NMBeta 0.0.12.2)
+
+SERIES_LADDER_RANK = {"cup": 0, "national": 1, "truck": 2, "arca": 3}
+
+
+def _ladder_rank(key):
+    return SERIES_LADDER_RANK.get(key, 4)
+
+
+def silly_series_keys():
+    """Every series besides Cup that's on, in display order."""
+    keys = [k for k in engine.ALL_LOWER_SERIES_KEYS + tuple(engine.EXTRA_SERIES_KEYS)
+            if engine.is_series_enabled(k) and not engine.is_tournament(k)
+            and engine.extra_series_roster(k) not in ("iroc",)]
+    return sorted(dict.fromkeys(keys), key=lambda k: (engine.SERIES_DISPLAY_RANK.get(k, 50), k))
+
+
+def _series_full_timers(key, year):
+    """The series' full-time drivers in `year`: from its standings once it
+    has raced, else (this season, before it starts) the drivers lined up."""
+    rows = [r for r in engine.get_lower_series_standings_rows(key, year=year) if r.get("starts")]
+    if rows:
+        return {r["driver"] for r in rows if r.get("full_time", True)}
+    if year != engine.current_year:
+        return set()
+    try:
+        if key in engine.LOWER_SERIES_KEYS:
+            return set(engine.get_lower_series_regular_entries(key))
+        if key == "ev":
+            return set(engine.get_ev_series_regulars())
+        if key == "junior":
+            return set(engine.get_junior_series_regulars())
+        return set(engine.get_extra_series_regulars(key))
+    except Exception:
+        return set()
+
+
+def _cup_starts(name, year):
+    return sum(1 for race in engine.race_winner_history.get(year) or []
+               for r in (race or {}).get("results") or [] if r.get("driver") == name)
+
+
+def _main_series_in(name, year, exclude=None):
+    """The series (not Cup) a driver ran the most races in that year."""
+    best = None
+    for k in engine.ALL_LOWER_SERIES_KEYS + tuple(engine.EXTRA_SERIES_KEYS):
+        if k == exclude:
+            continue
+        row = (engine.lower_series_standings_dict(k).get(year) or {}).get(name)
+        starts = (row or {}).get("starts", 0) if isinstance(row, dict) else 0
+        if starts and (best is None or starts > best[1]):
+            best = (k, starts)
+    return best[0] if best else None
+
+
+def _came_from_note(name, key, year):
+    """Where a new full-timer of `key` in year+1 came from."""
+    prev_full = _series_full_timers(key, year)
+    if _cup_starts(name, year) >= 10:
+        return "after losing his Cup ride" if name not in engine.get_full_time_driver_names() else "from the Cup Series"
+    other = _main_series_in(name, year, exclude=key)
+    mine = (engine.lower_series_standings_dict(key).get(year) or {}).get(name)
+    if mine and name not in prev_full:
+        return "up from a part-time schedule"
+    if other:
+        verb = "up" if _ladder_rank(other) > _ladder_rank(key) else "down"
+        return f"moves {verb} from the {engine.get_series_name(other)}"
+    src = engine.get_lower_series_source(name) or {}
+    if src.get("feeder_from"):
+        return f"moves up from the {engine.get_series_name(src['feeder_from'])}"
+    return "series debut"
+
+
+def _where_now_note(name, key, year):
+    """Where a full-timer of `key` in `year` went for year+1."""
+    if name in engine.get_retired_driver_names():
+        return "retired"
+    team, seat = engine.find_team_and_seat(name)
+    if team and seat and engine.is_full_time_seat(seat):
+        return f"to a Cup ride with {team.get('name')}"
+    src = engine.get_lower_series_source(name) or engine.get_driver_data(name) or {}
+    if key == "junior" and src.get("age", 0) > engine.JUNIOR_SERIES_MAX_AGE:
+        aged = "aged out"
+    else:
+        aged = None
+    for k in silly_series_keys():
+        if k != key and name in _series_full_timers(k, year + 1):
+            verb = "up" if _ladder_rank(k) < _ladder_rank(key) else "over" if _ladder_rank(k) == _ladder_rank(key) else "down"
+            return (f"{aged}, " if aged else "") + f"moves {verb} to the {engine.get_series_name(k)}"
+    if engine.is_international_series(key) if hasattr(engine, "is_international_series") else False:
+        if not src.get("series_only") and src:
+            return "leaves for the U.S. series"
+    if aged:
+        return aged
+    label = engine.get_driver_lower_series(name) if src else None
+    if label and label != engine.get_series_name(key) and label != engine.LOWER_SERIES_LABELS.get(key):
+        return f"part-time in the {label}"
+    return "part-time" if src else "no ride"
+
+
+def _part_time_label(appetite):
+    return "a heavy part-time schedule" if appetite >= 0.7 else "a partial schedule" if appetite >= 0.4 else "select races"
+
+
+def _series_part_timers(key):
+    try:
+        if key in ("national", "truck"):
+            names = list(engine.get_part_time_assignment_map(key).keys())
+        elif key == "arca":
+            names = list(engine.get_arca_part_time_pool().keys())
+        elif key == "junior":
+            names = list(engine.get_junior_series_part_timers().keys())
+        elif key == "ev":
+            regs = engine.get_ev_series_regulars()
+            names = [n for n in engine.get_ev_series_specialists() if n not in regs]
+        else:
+            regs = engine.get_extra_series_regulars(key)
+            names = [n for n in engine.get_extra_series_pool(key) if n not in regs]
+    except Exception:
+        names = []
+    rows = [(engine.part_time_appetite(key, n), n) for n in names]
+    rows.sort(key=lambda x: (-x[0], x[1]))
+    return rows
+
+
+def _driver_line(name, note, year=None):
+    number, colors = engine.get_display_number_and_colors(name)
+    if str(number or "").strip("?") == "":
+        number, colors = None, None
+    if year is not None:
+        badge = _recap_last_number(name, year)
+        number, colors = badge.get("number") or number, badge.get("number_colors") or colors
+    return {"driver": name, "note": note, "number": number, "number_colors": colors}
+
+
+def api_series_moves(year):
+    """The season recap's popups: for each series, who's new full-time
+    for year+1 (and from where), who lost a full-time ride (and where they
+    went), and -- for the coming season -- the busiest part-timers."""
+    out = []
+    upcoming = year + 1 == engine.current_year
+    for key in silly_series_keys():
+        before = _series_full_timers(key, year)
+        after = _series_full_timers(key, year + 1)
+        if not before and not after:
+            continue
+        crossovers = set(engine.pick_ev_series_crossovers()) if key == "ev" and upcoming else set()
+        new = [_driver_line(n, _came_from_note(n, key, year) + (" (crossover)" if n in crossovers else ""))
+               for n in sorted(after - before)] if after else []
+        lost = [_driver_line(n, _where_now_note(n, key, year), year) for n in sorted(before - after)] if after else []
+        part = []
+        if upcoming:
+            for appetite, n in _series_part_timers(key)[:8]:
+                part.append(_driver_line(n, _part_time_label(appetite)))
+        out.append({"key": key, "name": engine.get_series_name(key), "new": new, "lost": lost,
+                    "part_time": part, "full_time_count": len(after), "pending": not after})
+    return {"year": year, "series": out}
+
+
+# Rumor Tracker ----------------------------------------------------------
+
+def _resign_outlook(driver, team_data=None, seat=None):
+    """How a driver in the last year of his deal looks to re-sign: the
+    offseason's re-sign odds (engine.offseason()), roughly."""
+    name = driver.get("name")
+    if engine.is_driver_announced_final_season(name):
+        return "Final season"
+    deal = engine.announced_deal_for(name, kinds=("replacement",))
+    if deal and deal.get("driver") == name:
+        return "Leaving"
+    chance = engine.contract_re_sign_chance(driver, team_data, seat)
+    if chance >= 97:
+        return "Likely to re-sign"
+    if chance >= 85:
+        return "Expected to re-sign"
+    return "Uncertain"
+
+
+def _seat_candidates(team_data, exclude, limit=3):
+    """Drivers linked to a Cup seat: the team's own pipeline first, then the
+    best free agents and lower-series drivers who could step in."""
+    picks = []
+    for p in engine.prospects:
+        name = p.get("name")
+        if not name or name in exclude or p.get("is_player") or engine.extra_series_of(p) or engine.is_ev_specialist(p):
+            continue
+        if p.get("age", 0) < 18:
+            continue
+        score = p.get("skill", 60) + (40 if engine.prospect_team_matches(p, team_data) else 0)
+        picks.append((score, name, "development driver" if engine.prospect_team_matches(p, team_data) else "prospect"))
+    for name in engine.free_agents:
+        d = engine.get_driver_data(name) or {}
+        if name in exclude or d.get("is_player") or d.get("road_ringer"):
+            continue
+        score = d.get("skill", 60) + (5 if d.get("manufacturer") == team_data.get("manufacturer") else 0)
+        picks.append((score, name, "free agent"))
+    picks.sort(key=lambda x: (-x[0], x[1]))
+    out, seen = [], set()
+    for _s, name, kind in picks:
+        if name in seen:
+            continue
+        seen.add(name)
+        out.append(_driver_line(name, kind))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def api_rumor_tracker():
+    """The Rumor Tracker: Cup seats that may open (expiring deals, final
+    seasons, open seats) with the drivers linked to them, announced deals,
+    and for every other series who's likely moving up, who could lose a
+    ride, and who's aging out. In the preseason it shows how the offseason
+    turned out."""
+    year = engine.current_year
+    preseason = engine.current_race == 0 and not (len(engine.race_history) > 0 and engine.race_history[0])
+    linked = set()
+    cup_rows = []
+    for t in engine.teams:
+        if t.get("closed") or engine.is_user_team_data(t):
+            continue
+        for seat in engine.get_full_time_seats(t):
+            name = seat.get("driver")
+            d = engine.get_driver_data(name) if name else None
+            reason = None
+            if not name:
+                reason = "Open seat"
+            elif engine.is_driver_announced_final_season(name):
+                reason = "Final season"
+            elif d and (d.get("contract_years") or 0) <= 1 and not engine.is_driver_owner_for_team(name, t) and not d.get("is_player"):
+                reason = _resign_outlook(d, t, seat)
+            if not reason:
+                continue
+            exclude = linked | {name}
+            if reason == "Leaving":
+                deal = engine.announced_deal_for(name, kinds=("replacement",))
+                links = [dict(_driver_line(deal["successor"], "announced as the replacement"))] if deal else []
+            else:
+                links = ([] if reason == "Likely to re-sign"
+                         else _seat_candidates(t, exclude, limit=2 if reason == "Expected to re-sign" else 3))
+            linked |= {x["driver"] for x in links}
+            number = seat.get("number")
+            cup_rows.append({
+                "team": t.get("name"), "number": number,
+                "number_colors": seat.get("number_colors") or (engine.get_number_colors_for_driver(name) if name else None),
+                "driver": name, "status": reason, "links": links,
+            })
+    order = {"Open seat": 0, "Final season": 1, "Leaving": 1, "Uncertain": 2, "Expected to re-sign": 3, "Likely to re-sign": 4}
+    cup_rows.sort(key=lambda r: (order.get(r["status"], 9), r["team"], str(r["number"])))
+    deals = []
+    for ev in getattr(engine, "announced_deals", None) or []:
+        if ev.get("year") == year and ev.get("kind") in ("extension", "replacement"):
+            t = engine.get_team_by_name(ev.get("team"))
+            seat = next((x for x in (t or {}).get("seats", []) if str(x.get("number")) == str(ev.get("number"))), None)
+            colors = (seat or {}).get("number_colors") or engine.get_number_colors_for_driver(ev.get("driver"))
+            text = ev.get("text", "")
+            if ev.get("status") == "fell_through":
+                text += " (The deal fell through.)"
+            deals.append(dict(ev, text=text, number_colors=colors))
+    series = []
+    if not preseason:
+        for key in silly_series_keys():
+            rows = engine.get_lower_series_standings_rows(key, year=year)
+            ft = [r for r in rows if r.get("full_time", True) and r.get("starts")]
+            if not ft:
+                continue
+            up, risk, aging = [], [], []
+            for r in ft:
+                src = engine.get_lower_series_source(r["driver"]) or {}
+                age = src.get("age", 99)
+                if key == "junior" and age >= engine.JUNIOR_SERIES_MAX_AGE:
+                    aging.append(_driver_line(r["driver"], f"{_pos_text_api(r.get('full_time_position') or r['position'])} in points"))
+                    continue
+                if age <= 25 and (r["position"] <= 3 or r.get("wins", 0) >= 3) and key != "national":
+                    up.append(_driver_line(r["driver"], f"{_pos_text_api(r.get('full_time_position') or r['position'])} in points, {r.get('wins', 0)} win{'s' if r.get('wins', 0) != 1 else ''}"))
+            if engine.current_race >= 10 and len(ft) >= 8:
+                for r in sorted(ft, key=lambda x: -(x.get("full_time_position") or x["position"]))[:3]:
+                    risk.append(_driver_line(r["driver"], f"{_pos_text_api(r.get('full_time_position') or r['position'])} in points"))
+            if up or risk or aging:
+                series.append({"key": key, "name": engine.get_series_name(key), "moving_up": up[:4],
+                               "at_risk": risk, "aging_out": aging[:6]})
+    outcome = []
+    if preseason:
+        for ev in engine.current_offseason_events or []:
+            if ev.get("category") in ("move", "signing", "extension", "free_agent", "retirement", "announced"):
+                outcome.append({"category": ev.get("category"), "text": ev.get("text")})
+    return {"year": year, "preseason": preseason, "cup": cup_rows, "deals": deals, "series": series,
+            "outcome": outcome, "announced_retirements": [
+                {"text": f"{m.get('driver')}'s final season is {m.get('retire_after_year')}; "
+                         f"{m.get('successor') or 'a successor'} takes over the #{m.get('number')} for {m.get('team')} in {m.get('replacement_year')}.",
+                 **dict(zip(("number", "number_colors"), engine.get_display_number_and_colors(m.get("driver"))))}
+                for m in engine.pending_announced_retirement_moves or [] if m.get("driver")]}
+
+
+def _pos_text_api(p):
+    try:
+        p = int(p)
+    except (TypeError, ValueError):
+        return str(p)
+    return f"{p}{'th' if 10 <= p % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(p % 10, 'th')}"

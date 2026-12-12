@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
+import { RumorTracker } from '../components/SillySeasonBits';
 
 // Newer stories carry their category from the game itself; this keyword
 // guess is only a fallback for older archived weeks that predate that.
@@ -166,7 +167,21 @@ function SeasonPreviewModal({ onClose }) {
   );
 }
 
+// NASCAR News: the weekly newspaper, and the Rumor Tracker tab.
 export default function NascarNewsPage() {
+  const [tab, setTab] = useState('news');
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.75rem' }}>
+        <button type="button" className={`opt-btn${tab === 'news' ? ' active' : ''}`} onClick={() => setTab('news')}>NEWS</button>
+        <button type="button" className={`opt-btn${tab === 'rumors' ? ' active' : ''}`} onClick={() => setTab('rumors')}>RUMOR TRACKER</button>
+      </div>
+      {tab === 'news' ? <NewsPaper /> : <RumorTracker />}
+    </div>
+  );
+}
+
+function NewsPaper() {
   const [selectedWeekKey, setSelectedWeekKey] = useState('');
   const { data: liveData, error: liveError, loading: liveLoading } = useApiData(() => api.nascarNewsFull(), []);
   const { data: historyData } = useApiData(() => api.nascarNewsHistory(), []);
