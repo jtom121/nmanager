@@ -78,7 +78,7 @@ export function OtherSeriesMoves({ year }) {
 }
 
 const STATUS_STYLE = {
-  'Open seat': 'var(--gold)', 'Final season': 'var(--red)', Leaving: 'var(--red)', Uncertain: 'var(--red)',
+  'Open seat': 'var(--gold)', 'Final season': 'var(--red)', Leaving: 'var(--red)', 'Likely to move': 'var(--red)', 'Seat at risk': 'var(--red)', 'Charter could be sold': 'var(--red)', 'Wants a better ride': 'var(--gold)', 'Retirement watch': 'var(--gold)', Uncertain: 'var(--red)',
   'Expected to re-sign': 'var(--muted)', 'Likely to re-sign': 'var(--muted)',
 };
 

@@ -13195,6 +13195,98 @@ def _seat_candidates(team_data, exclude, limit=3):
     return out
 
 
+def _offseason_pressure():
+    """Seats the offseason is likely to shake up even with drivers under
+    contract (mirrors engine.run_frustrated_star_moves(), retirements and
+    the charter market): {(team, number): (status, [links], note)}."""
+    out = {}
+    eng = engine
+    lookup = {d["name"]: d for d in eng.drivers}
+    def protected(name, t):
+        return (not name or eng.is_driver_owner_for_team(name, t) or eng.is_driver_announced_final_season(name)
+                or any(m.get("successor") == name for m in eng.pending_announced_retirement_moves)
+                or (lookup.get(name) or {}).get("is_player"))
+    live = [t for t in eng.teams if not t.get("closed") and not eng.is_user_team_data(t)]
+    # Stars in cars well below their level look for a better ride.
+    stars = []
+    for t in live:
+        for seat in eng.get_full_time_seats(t):
+            name = seat.get("driver")
+            d = lookup.get(name)
+            if not d or protected(name, t) or eng.announced_deal_for(name):
+                continue
+            gap = d.get("skill", 75) - t.get("car_rating", 75)
+            if gap >= 7 or (gap >= 4 and engine.is_young_talented_driver(d)):
+                stars.append((gap, t, seat, d))
+    stars.sort(key=lambda x: -x[0])
+    for gap, t, seat, d in stars:
+        targets = []
+        for tt in live:
+            if tt is t or tt.get("car_rating", 75) - t.get("car_rating", 75) < 5:
+                continue
+            for ts in eng.get_full_time_seats(tt):
+                occ = lookup.get(ts.get("driver"))
+                if not occ or protected(occ["name"], tt) or eng.announced_deal_for(occ["name"]):
+                    continue
+                if d.get("skill", 75) - occ.get("skill", 70) < 5:
+                    continue
+                try:
+                    if not engine.can_replace_current_driver(occ, d, tt, ts):
+                        continue
+                except Exception:
+                    continue
+                targets.append((tt.get("car_rating", 75) * 2 + d.get("skill", 75) - occ.get("skill", 70), tt, ts, occ))
+        if not targets:
+            continue
+        targets.sort(key=lambda x: -x[0])
+        likely = "Likely to move" if gap >= 14 else "Wants a better ride"
+        out.setdefault((t.get("name"), str(seat.get("number"))), (likely, [
+            _driver_line(x[3]["name"], f"could lose the #{x[2].get('number')} at {x[1]['name']}") for x in targets[:2]], None))
+        for _sc, tt, ts, occ in targets[:2]:
+            key = (tt.get("name"), str(ts.get("number")))
+            prev = out.get(key)
+            links = (prev[1] if prev and prev[0] == "Seat at risk" else []) + [_driver_line(d["name"], f"wants a better car than {t['name']}'s")]
+            if not prev or prev[0] == "Seat at risk":
+                out[key] = ("Seat at risk", links[:3], None)
+    # Drivers well below their car, or at the bottom of the order: the seats
+    # teams look to upgrade (elite prospects, poaches, displacements).
+    ft_points = sorted(eng.standings.get(n, 0) for n in eng.get_full_time_driver_names())
+    bottom = ft_points[max(0, len(ft_points) // 4 - 1)] if ft_points else 0
+    for t in live:
+        for seat in eng.get_full_time_seats(t):
+            name = seat.get("driver")
+            d = lookup.get(name)
+            key = (t.get("name"), str(seat.get("number")))
+            if not d or key in out or protected(name, t) or eng.announced_deal_for(name):
+                continue
+            under_car = t.get("car_rating", 75) - d.get("skill", 75) >= 12
+            weak = d.get("skill", 75) < 78 and eng.standings.get(name, 0) <= bottom and eng.current_race > 0
+            if under_car or weak:
+                out[key] = ("Seat at risk", None, None)
+    # Veterans who could retire.
+    for t in live:
+        for seat in eng.get_full_time_seats(t):
+            d = lookup.get(seat.get("driver"))
+            if not d or d.get("is_player") or eng.is_driver_announced_final_season(d["name"]):
+                continue
+            key = (t.get("name"), str(seat.get("number")))
+            if key not in out and eng.get_retirement_chance(d) >= 5:
+                out[key] = ("Retirement watch", None, None)
+    # A team that could sell a charter.
+    try:
+        seller = eng.charter_seller_rumor_team() if eng.charter_system_enabled else None
+    except Exception:
+        seller = None
+    if seller:
+        chartered = [x for x in eng.get_full_time_seats(seller) if eng.is_chartered_seat(x)]
+        if chartered:
+            weakest = min(chartered, key=lambda x: (lookup.get(x.get("driver")) or {}).get("skill", 0))
+            key = (seller.get("name"), str(weakest.get("number")))
+            if key not in out or out[key][0] == "Retirement watch":
+                out[key] = ("Charter could be sold", None, None)
+    return out
+
+
 def api_rumor_tracker():
     """The Rumor Tracker: Cup seats that may open (expiring deals, final
     seasons, open seats) with the drivers linked to them, announced deals,
@@ -13205,6 +13297,7 @@ def api_rumor_tracker():
     preseason = engine.current_race == 0 and not (len(engine.race_history) > 0 and engine.race_history[0])
     linked = set()
     cup_rows = []
+    pressure = _offseason_pressure()
     for t in engine.teams:
         if t.get("closed") or engine.is_user_team_data(t):
             continue
@@ -13218,10 +13311,16 @@ def api_rumor_tracker():
                 reason = "Final season"
             elif d and (d.get("contract_years") or 0) <= 1 and not engine.is_driver_owner_for_team(name, t) and not d.get("is_player"):
                 reason = _resign_outlook(d, t, seat)
+            extra = pressure.get((t.get("name"), str(seat.get("number"))))
+            preset_links = None
+            if extra and reason in (None, "Likely to re-sign", "Expected to re-sign"):
+                reason, preset_links = extra[0], extra[1]
             if not reason:
                 continue
             exclude = linked | {name}
-            if reason == "Leaving":
+            if preset_links is not None:
+                links = preset_links
+            elif reason == "Leaving":
                 deal = engine.announced_deal_for(name, kinds=("replacement",))
                 links = [dict(_driver_line(deal["successor"], "announced as the replacement"))] if deal else []
             else:
@@ -13234,7 +13333,8 @@ def api_rumor_tracker():
                 "number_colors": seat.get("number_colors") or (engine.get_number_colors_for_driver(name) if name else None),
                 "driver": name, "status": reason, "links": links,
             })
-    order = {"Open seat": 0, "Final season": 1, "Leaving": 1, "Uncertain": 2, "Expected to re-sign": 3, "Likely to re-sign": 4}
+    order = {"Open seat": 0, "Final season": 1, "Leaving": 1, "Likely to move": 2, "Seat at risk": 2,
+             "Charter could be sold": 2, "Uncertain": 2, "Wants a better ride": 3, "Retirement watch": 3, "Expected to re-sign": 3, "Likely to re-sign": 4}
     cup_rows.sort(key=lambda r: (order.get(r["status"], 9), r["team"], str(r["number"])))
     deals = []
     for ev in getattr(engine, "announced_deals", None) or []:
