@@ -12918,6 +12918,8 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
         "history_options": [{"key": k, "name": engine.get_series_name(k)} for k in dict.fromkeys(history_options)],
         "cards": cards,
         "special_events": [api_special_event_card(k) for k in engine.special_events_this_week()],
+        # The All-Star Race's weekend (its card sits with the week's races).
+        "allstar_this_week": engine.exhibition_enabled("allstar") and engine.current_race == engine.ALLSTAR_BEFORE_RACE_INDEX - 1,
         "season_last_week": week == len(engine.schedule) - 1,
     }
 
@@ -13482,7 +13484,17 @@ def api_special_event_card(key):
 
 
 def api_special_event_field(key):
-    """Who's in it (before it runs)."""
+    """Who's in it: the field that ran, or (before it runs) who'll race."""
+    res = engine.special_event_result(key)
+    if res:
+        rows = sorted(res.get("runs") or res.get("results") or [], key=lambda r: (r.get("run") or 0, r.get("driver")))
+        if key != "rally":
+            rows = sorted(res.get("results") or [], key=lambda r: r.get("driver"))
+            if key == "six_hours":
+                order = {c["key"]: i for i, c in enumerate(engine.SIX_HOURS_CLASSES)}
+                rows.sort(key=lambda r: (order.get(r.get("class_key"), 99), r.get("driver")))
+        return {"key": key, "entries": [{k: r.get(k) for k in ("driver", "number", "number_colors", "class", "series", "charity_team")}
+                                        for r in rows]}
     if key == "prelude":
         names, _s = engine.prelude_field()
     elif key == "rally":

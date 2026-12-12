@@ -31144,8 +31144,14 @@ def get_driver_exhibition_wins(driver_name):
             open_track = (cache.get("open_track", "") or "").replace("The Open at ", "").strip()
             wins.append({"year": year, "event": f"The Open at {open_track}" if open_track else "The Open"})
 
+    # The Prelude to the Dream, the 6 Hours of NASCAR and the NASCAR Rally.
+    try:
+        wins.extend(special_event_wins(driver_name))
+    except Exception:
+        pass
+
     # Oldest-to-newest, matching get_driver_career_race_wins()'s order.
-    wins.sort(key=lambda w: w["year"])
+    wins.sort(key=lambda w: int(w["year"]))
     return wins
 
 
@@ -37071,10 +37077,6 @@ def get_driver_accomplishments(driver_name):
             label = f"NASCAR {label}"
         accomplishments.append(f"{format_year_list(years)} {label} Champion")
     accomplishments.extend(olympic_medal_lines(driver_name))
-    try:
-        accomplishments.extend(special_event_accomplishments(driver_name))
-    except Exception:
-        pass
 
     return accomplishments
 
@@ -48250,23 +48252,27 @@ def _run_rally():
 
 
 # --- accomplishments, news ---------------------------------------------------
-def special_event_accomplishments(driver_name):
-    lines = []
+def special_event_wins(driver_name):
+    """The exhibition events' wins for a driver's Exhibition Wins list:
+    Prelude winner (and the winning team's drivers), 6 Hours class winners,
+    Rally winners."""
+    wins = []
     for key in SPECIAL_EVENT_KEYS:
         for y, r in sorted((special_event_results or {}).get(key, {}).items(), key=lambda kv: int(kv[0])):
+            year = int(y)
             if key == "prelude":
-                if r.get("winner") == driver_name:
-                    lines.append(f"{y} Prelude to the Dream Winner")
                 team = next((t for t in r.get("teams") or [] if t.get("position") == 1), None)
+                if r.get("winner") == driver_name:
+                    wins.append({"year": year, "event": "Prelude to the Dream"})
                 if team and driver_name in team.get("drivers", []):
-                    lines.append(f"{y} Prelude to the Dream Winning Team ({team['team']}, {team['charity']})")
+                    wins.append({"year": year, "event": f"Prelude to the Dream winning team ({team['team']}, {team['charity']})"})
             elif key == "six_hours":
                 for c in r.get("classes") or []:
                     if c.get("winner") == driver_name:
-                        lines.append(f"{y} 6 Hours of NASCAR {c['class']} Class Winner")
+                        wins.append({"year": year, "event": f"6 Hours of NASCAR at {r.get('track')} ({c['class']} class)"})
             elif key == "rally" and r.get("winner") == driver_name:
-                lines.append(f"{y} NASCAR Rally Winner ({r.get('state')})")
-    return lines
+                wins.append({"year": year, "event": f"NASCAR Rally ({r.get('state')})"})
+    return wins
 
 
 def build_special_event_news():

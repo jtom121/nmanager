@@ -26,7 +26,7 @@ export function shouldAutoWatch(autoWatch, result) {
   autoWatchedResults.add(result);
   return true;
 }
-import AllStarPage from './AllStarPage';
+import { AllStarCard } from './AllStarPage';
 import { SpeedweeksCupCard } from './SpeedweeksPage';
 import { SpecialEventCard } from '../components/SpecialEvents';
 
@@ -820,9 +820,6 @@ export default function RaceWeekendPage() {
   // A new week: everything closes.
   useEffect(() => { setOpenIds({}); setPanels({}); }, [week]);
 
-  if (menuState?.allstar_available) {
-    return <AllStarPage onDone={() => { refreshMenuState(); refetch(); }} />;
-  }
   if (loading && !data) return <Loading />;
   if (error) {
     if (error.status === 409) {
@@ -933,6 +930,10 @@ export default function RaceWeekendPage() {
         <ErrorBox error={actionError} />
         <WeekendInfoBoard data={data} historySeries={historySeries} setHistorySeries={setHistorySeries} openDriver={openDriver} />
         <div className="rw-cards">
+          {data.allstar_this_week && (
+            <AllStarCard key={`allstar-${data.week}`} openDriver={openDriver} openTeam={openTeam} pageBusy={busy}
+              onChanged={() => { refreshMenuState(); setTick((t) => t + 1); }} />
+          )}
           {(data.special_events || []).map((ev) => (
             <SpecialEventCard key={`${ev.key}-${data.week}`} card={ev} openDriver={openDriver} pageBusy={busy}
               onChanged={() => { refreshMenuState(); setTick((t) => t + 1); }} />

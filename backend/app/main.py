@@ -864,6 +864,10 @@ def race_weekend_run_race(hold: bool = False):
     with game_lock, guarded_state():
         state.load_state(CURRENT_STATE)
         pending = CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY)
+        # The All-Star Race is part of its race weekend: anything left of it
+        # (The Open, the fan vote, the race) runs before the Cup race.
+        if api.api_allstar_is_available():
+            api.api_allstar_finish(CURRENT_STATE.get(state.PENDING_ALLSTAR_SESSION_KEY))
         result, session = api.api_race_weekend_run_race(pending, hold=hold)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")
@@ -891,6 +895,8 @@ def race_weekend_next_weekend():
     with game_lock, guarded_state():
         state.load_state(CURRENT_STATE)
         pending = CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY)
+        if api.api_allstar_is_available():
+            api.api_allstar_finish(CURRENT_STATE.get(state.PENDING_ALLSTAR_SESSION_KEY))
         result, _ = api.api_race_weekend_next_weekend(pending)
         if result is None:
             raise HTTPException(status_code=409, detail="Season is already complete.")

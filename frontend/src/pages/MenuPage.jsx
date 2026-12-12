@@ -268,13 +268,13 @@ function Dashboard() {
         ) : allstar_available ? (
           <div>
             <div className="box" style={{ borderColor: 'var(--gold)' }}>
-              <div className="box-title" style={{ color: 'var(--gold)' }}>★ ALL-STAR WEEKEND</div>
+              <div className="box-title" style={{ color: 'var(--gold)' }}>★ ALL-STAR RACE THIS WEEK</div>
               <p>
-                The All-Star Race weekend is here — a non-points special event before the {next_race?.name || 'next race'}.
-                Run The Open, cast your fan vote, and crown an All-Star winner.
+                The All-Star Race is this week — a non-points race alongside the {next_race?.name || 'next race'}.
+                Run The Open, cast your fan vote, and crown an All-Star winner on Race Weekend.
               </p>
               <div className="cta-row">
-                <Link to="/race-weekend" className="cta" style={{ textDecoration: 'none' }}>GO TO ALL-STAR WEEKEND</Link>
+                <Link to="/race-weekend" className="cta" style={{ textDecoration: 'none' }}>GO TO RACE WEEKEND</Link>
               </div>
             </div>
             {next_race && (

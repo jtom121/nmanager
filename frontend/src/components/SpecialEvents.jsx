@@ -247,11 +247,16 @@ export function SpecialEventCard({ card, openDriver, onChanged, pageBusy }) {
           <div className="rw-card-sub muted">Non-points exhibition</div>
         </div>
         <div className="rw-card-actions">
-          {!card.done && <button className="cta secondary" disabled={busy || !!pageBusy} onClick={() => act('field')}>ENTRY LIST</button>}
+          <button className="cta secondary" disabled={busy || !!pageBusy} onClick={() => act('field')}>ENTRY LIST</button>
           <button className={card.done ? 'cta secondary' : 'cta'} disabled={busy || !!pageBusy} onClick={() => act(card.done ? 'results' : 'run')}>
             {busy ? 'RUNNING...' : card.done ? 'RESULTS' : RUN_LABEL[card.key]}
           </button>
         </div>
+        <button type="button" className={`series-card-chevron${open ? ' open' : ''}`} aria-expanded={open}
+          aria-label={`${open ? 'Hide' : 'Show'} ${card.name}`}
+          onClick={() => { if (!open && !panel) act(card.done ? 'results' : 'field'); else setOpen(!open); }}>
+          <svg viewBox="0 0 24 14" aria-hidden="true"><path d="M2 2l10 10L22 2" /></svg>
+        </button>
       </div>
       {open && (
         <div className="rw-card-panel">
@@ -260,13 +265,14 @@ export function SpecialEventCard({ card, openDriver, onChanged, pageBusy }) {
             <div className="table-scroll">
               <p className="muted">{panel.data.entries.length} drivers</p>
               <table>
-                <thead><tr><th>#</th><th>Driver</th>{card.key === 'six_hours' && <><th>Class</th><th>From</th></>}</tr></thead>
+                <thead><tr><th>#</th><th>Driver</th>{card.key === 'six_hours' && <><th>Class</th><th>From</th></>}{card.key === 'prelude' && card.done && <th>Team</th>}</tr></thead>
                 <tbody>
                   {panel.data.entries.map((r) => (
                     <tr key={r.driver}>
                       <td><Badge r={r} /></td>
                       <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
                       {card.key === 'six_hours' && <><td>{r.class}</td><td className="muted">{r.series}</td></>}
+                      {card.key === 'prelude' && card.done && <td>{r.charity_team}</td>}
                     </tr>
                   ))}
                 </tbody>

@@ -81,19 +81,23 @@ const STEP_ORDER = ['open_field', 'fan_vote', 'allstar_field', 'complete'];
 // track, forecast and All-Star history up top, then the Cup Series card --
 // the only series racing -- with a row each for The Open, the fan vote and
 // the All-Star Race.
-export default function AllStarPage({ onDone }) {
-  const { data, error, loading, refetch } = useApiData(() => api.allstarOverview(), []);
+/**
+ * The All-Star Race's card on Race Weekend (NMBeta 0.0.12.9): The Open, the
+ * fan vote and the All-Star Race, run in that week alongside its races.
+ */
+export function AllStarCard({ openDriver, openTeam, onChanged, pageBusy, startOpen = false }) {
+  const { data, error, loading, refetch: refetchOwn } = useApiData(() => api.allstarOverview(), []);
+  const refetch = () => { refetchOwn(); if (onChanged) onChanged(); };
   const [busy, setBusy] = useState(null);
   const [actionError, setActionError] = useState(null);
   const [fanVote, setFanVote] = useState('');
   const [active, setActive] = useState(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen);
   const [notice, setNotice] = useState(null);
   const [events, setEvents] = useState(null); // {title, events, rows, laps}
-  const { openDriver, openTeam, Modals } = useNameCardModals();
 
   if (loading && !data) return <Loading />;
-  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (error) return <ErrorBox error={error} onRetry={refetchOwn} />;
   if (!data) return null;
 
   const { available, completed, year, open_track, allstar_track, open_field, allstar_field,
@@ -103,7 +107,7 @@ export default function AllStarPage({ onDone }) {
     return (
       <div className="box">
         <div className="box-title">ALL-STAR RACE</div>
-        <p className="muted">The All-Star weekend becomes available the week of {data.before_race_name ? `Race ${data.before_race_number}, the ${data.before_race_name}` : 'its race'} (before that race).</p>
+        <p className="muted">The All-Star Race runs the week of {data.before_race_name ? `Race ${data.before_race_number}, the ${data.before_race_name}` : 'its race'}, on that week's Race Weekend.</p>
       </div>
     );
   }
@@ -170,20 +174,6 @@ export default function AllStarPage({ onDone }) {
     }
   };
 
-  const done = onDone || (() => { window.location.hash = '#/race-weekend'; });
-  const nextWeekend = async () => {
-    if (completed) { done(); return; }
-    setBusy('next');
-    setActionError(null);
-    try {
-      await api.allstarFinish();
-      done();
-    } catch (err) {
-      setActionError(err);
-      setBusy(null);
-    }
-  };
-
   const badge = (e, label) => e && (
     <>
       {label}
@@ -213,20 +203,10 @@ export default function AllStarPage({ onDone }) {
   ];
 
   return (
-    <div>
-      <div className="rw-board">
-        <div className="rw-header">
-          <h1 className="rw-title">ALL-STAR WEEKEND: {String(data.track || '').toUpperCase()}</h1>
-          <button className="cta" disabled={!!busy} onClick={nextWeekend}>
-            {busy === 'next' ? 'RUNNING THE WEEKEND...' : 'NEXT WEEKEND'}
-          </button>
-        </div>
-        <ErrorBox error={actionError} />
-        <WeekendInfoBoard data={data} historySeries="cup" setHistorySeries={() => {}} openDriver={openDriver} historyTitle="ALL-STAR HISTORY" />
-        <div className="rw-cards">
-          <MultiEventCard title="CUP SERIES - ALL-STAR RACE" subs={[`${year} · Non-points exhibition`]} events={eventRows}
-            open={open} setOpen={toggle} onButton={runStep} busy={busy}>
+          <MultiEventCard title={`ALL-STAR RACE - ${String(data.track || '').toUpperCase()}`} subs={['Non-points exhibition']} events={eventRows}
+            open={open} setOpen={toggle} onButton={runStep} busy={busy || pageBusy}>
             {busy && busy !== 'next' && <Loading label="WORKING..." />}
+            <ErrorBox error={actionError} />
             {notice && <p className="muted" style={{ marginTop: 0 }}>{notice}</p>}
       {active === 'open_field' && (
         <FieldTable title="THE OPEN — ENTRY LIST" entries={open_field} openDriver={openDriver} openTeam={openTeam}
@@ -288,6 +268,22 @@ export default function AllStarPage({ onDone }) {
         <RaceEventsModal title={events.title} trackType={events.trackType} events={events.events} rows={events.rows} scheduledLaps={events.laps} onClose={() => setEvents(null)} />
       )}
           </MultiEventCard>
+  );
+}
+
+/** The All-Star Race on its own page (from the Schedule): its history board and card. */
+export default function AllStarPage() {
+  const { data } = useApiData(() => api.allstarOverview(), []);
+  const { openDriver, openTeam, Modals } = useNameCardModals();
+  return (
+    <div>
+      <div className="rw-board">
+        <div className="rw-header">
+          <h1 className="rw-title">ALL-STAR RACE: {String(data?.track || '').toUpperCase()}</h1>
+        </div>
+        {data && <WeekendInfoBoard data={data} historySeries="cup" setHistorySeries={() => {}} openDriver={openDriver} historyTitle="ALL-STAR HISTORY" />}
+        <div className="rw-cards">
+          <AllStarCard openDriver={openDriver} openTeam={openTeam} startOpen />
         </div>
       </div>
       <Modals />
