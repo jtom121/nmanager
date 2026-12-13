@@ -2904,6 +2904,19 @@ def special_event_field(key: str):
         return api.api_special_event_field(key)
 
 
+@app.post("/api/special-event/prelude/heats")
+def prelude_heats():
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_prelude_heats(True)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+    return result
+
+
 @app.post("/api/special-event/{key}/run")
 def special_event_run(key: str):
     global CURRENT_STATE

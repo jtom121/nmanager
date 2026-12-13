@@ -41,6 +41,8 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
   const [busy, setBusy] = useState(null);
   const [actionError, setActionError] = useState(null);
   const [eventsView, setEventsView] = useState(null);
+  // Watch Races: races still to play after the one showing (Duel 2 after Duel 1).
+  const [watchQueue, setWatchQueue] = useState([]);
   const [watchingQualifying, setWatchingQualifying] = useState(false);
   const [raceView, setRaceView] = useState(null); // {result, fresh, full}
 
@@ -60,7 +62,12 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
       let data;
       switch (key) {
         case 'clash_field': data = await api.speedweeksClashField(); break;
-        case 'clash': data = await api.speedweeksRunClash(); break;
+        case 'clash':
+          data = await api.speedweeksRunClash();
+          if (!clashDone && getSettings().watchRaces && (data.race_events || []).length) {
+            setEventsView({ title: 'THE CLASH', events: data.race_events, rows: data.results, laps: data.laps });
+          }
+          break;
         case 'entry_list': data = await api.raceWeekendEntryList(); break;
         case 'qualifying':
           data = await api.speedweeksRunQualifying();
@@ -69,6 +76,13 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
         case 'duels': {
           const [d1, d2] = await Promise.all([api.speedweeksRunDuel1(), api.speedweeksRunDuel2()]);
           data = { duel1: d1, duel2: d2 };
+          if (!duelsDone && getSettings().watchRaces) {
+            const views = [
+              { title: 'DUEL 1', events: d1.race_events, rows: d1.results, laps: d1.laps },
+              { title: 'DUEL 2', events: d2.race_events, rows: d2.results, laps: d2.laps },
+            ].filter((v) => (v.events || []).length);
+            if (views.length) { setEventsView(views[0]); setWatchQueue(views.slice(1)); }
+          }
           break;
         }
         case 'starting_lineup': data = await api.speedweeksStartingLineup(); break;
@@ -311,8 +325,8 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
       )}
 
       {eventsView && (
-        <RaceEventsModal title={eventsView.title} trackType="superspeedway" events={eventsView.events} rows={eventsView.rows}
-          scheduledLaps={eventsView.laps} onClose={() => setEventsView(null)} />
+        <RaceEventsModal key={eventsView.title} title={eventsView.title} trackType="superspeedway" events={eventsView.events} rows={eventsView.rows}
+          scheduledLaps={eventsView.laps} onClose={() => { setEventsView(watchQueue[0] || null); setWatchQueue(watchQueue.slice(1)); }} />
       )}
     </MultiEventCard>
   );

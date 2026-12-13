@@ -182,20 +182,22 @@ export function AllStarCard({ openDriver, openTeam, onChanged, pageBusy, startOp
     </>
   );
   const miles = (laps) => (laps && data.track_length ? Math.round(laps * data.track_length) : null);
+  const place = (name, prefix) => String(name || data.track || '').replace(prefix, '').trim() || data.track;
+  const distance = (track, laps) => `${track} - ${laps ?? '—'} laps${miles(laps) ? `, ${miles(laps)} miles` : ''}`;
   const openTop = (open_results || [])[0];
   const winner = (allstar_results || [])[0];
   const eventRows = [
     { key: 'open', title: 'THE OPEN',
-      sub: ran.open && openTop ? badge(openTop, 'Winner:') : `${data.open_laps ?? '—'} laps · the top two transfer`,
+      sub: ran.open && openTop ? badge(openTop, 'Winner:') : distance(place(open_track, /^The Open at /), data.open_laps),
       buttons: [
         { key: 'open_field', label: 'ENTRY LIST' },
-        { key: 'open', label: ran.open ? 'RESULTS' : 'RUN THE OPEN', primary: ran.open },
+        { key: 'open', label: ran.open ? 'RESULTS' : 'RUN RACE', primary: ran.open },
       ] },
     { key: 'fan_vote', title: 'FAN VOTE',
-      sub: ran.fan_vote && fan_vote_winner ? badge({ ...fan_vote_winner, number_colors: (allstar_field || []).find((e) => entryName(e) === fanVoteName)?.number_colors }, 'Voted in:') : 'One more driver from The Open',
+      sub: ran.fan_vote && fan_vote_winner ? badge({ ...fan_vote_winner, number_colors: (allstar_field || []).find((e) => entryName(e) === fanVoteName)?.number_colors }, 'Voted in:') : null,
       buttons: [{ key: 'fan_vote', label: ran.fan_vote ? 'RESULT' : 'FAN VOTE', primary: ran.fan_vote }] },
     { key: 'allstar', title: 'ALL-STAR RACE',
-      sub: ran.allstar && winner ? badge(winner, 'Race Winner:') : `${data.allstar_laps ?? '—'} laps${miles(data.allstar_laps) ? `, ${miles(data.allstar_laps)} miles` : ''}`,
+      sub: ran.allstar && winner ? badge(winner, 'Race Winner:') : distance(place(allstar_track, /^All-Star Race at /), data.allstar_laps),
       buttons: [
         { key: 'allstar_field', label: 'ENTRY LIST' },
         { key: 'allstar', label: ran.allstar ? 'RESULTS' : 'RUN RACE', primary: ran.allstar },
@@ -203,7 +205,7 @@ export function AllStarCard({ openDriver, openTeam, onChanged, pageBusy, startOp
   ];
 
   return (
-          <MultiEventCard title={`ALL-STAR RACE - ${String(data.track || '').toUpperCase()}`} subs={['Non-points exhibition']} events={eventRows}
+          <MultiEventCard title="ALL-STAR RACE" subs={['Exhibition Event']} events={eventRows}
             open={open} setOpen={toggle} onButton={runStep} busy={busy || pageBusy}>
             {busy && busy !== 'next' && <Loading label="WORKING..." />}
             <ErrorBox error={actionError} />

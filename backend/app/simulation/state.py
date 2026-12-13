@@ -110,6 +110,7 @@ STATE_VARS = [
     "exhibition_settings",
     "exhibition_weeks",
     "special_event_results",
+    "special_event_progress",
     "minor_signings_history",
     "charter_system_enabled",
     "silly_season_enabled",

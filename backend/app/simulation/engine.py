@@ -47702,6 +47702,7 @@ def run_special_event(key):
     result = {"rally": _run_rally, "prelude": _run_prelude, "six_hours": _run_six_hours}[key]()
     result.update({"key": key, "year": current_year, "week": current_race, "name": SPECIAL_EVENT_NAMES[key]})
     special_event_results.setdefault(key, {})[str(current_year)] = result
+    (special_event_progress or {}).pop(key, None)
     return result
 
 
@@ -47808,10 +47809,12 @@ def _developmental_pool():
 
 # --- the Prelude to the Dream ------------------------------------------------
 PRELUDE_TEAMS = [
-    {"key": "blue", "name": "Team Blue", "charity": "Children's Hospital", "color": "#1f5fbf"},
-    {"key": "red", "name": "Team Red", "charity": "Youth Scholarship Fund", "color": "#c0272d"},
-    {"key": "pink", "name": "Team Pink", "charity": "Cancer Charity", "color": "#e4007c"},
-    {"key": "green", "name": "Team Green", "charity": "Veterans' Organization", "color": "#1f8a3b"},
+    # Shades far apart in lightness too (a very dark red, a light pink, a
+    # bright green), so the teams read apart with red-green color blindness.
+    {"key": "blue", "name": "Team Blue", "charity": "Children's Hospital", "color": "#1d4fd8"},
+    {"key": "red", "name": "Team Red", "charity": "Youth Scholarship Fund", "color": "#6e0b0f"},
+    {"key": "pink", "name": "Team Pink", "charity": "Cancer Charity", "color": "#e45fae"},
+    {"key": "green", "name": "Team Green", "charity": "Veterans' Organization", "color": "#1f9e44"},
 ]
 PRELUDE_WIN_DONATION = 250000
 PRELUDE_OTHER_DONATION = 50000
@@ -47956,12 +47959,67 @@ def _prelude_badge(team):
     return {"bg": team["color"], "border": "#ffffff", "text": "#ffffff"}
 
 
-def _run_prelude():
+# A Prelude whose heats have run but not its main event:
+# {"year", "heats", "lineup", "team_of"} (state var).
+special_event_progress = {}
+
+
+def _prelude_teams_and_heats():
+    """Draw the teams and run the four heats (once; kept until the main
+    event runs)."""
+    prog = (special_event_progress or {}).get("prelude")
+    if prog and prog.get("year") == current_year:
+        return prog
     rng = random.Random(f"{league_salt()}prelude-run:{current_year}")
     names, sources = prelude_field()
     shuffled = list(names)
     rng.shuffle(shuffled)
-    team_of = {n: PRELUDE_TEAMS[i % 4] for i, n in enumerate(shuffled)}
+    team_of = {n: PRELUDE_TEAMS[i % 4]["key"] for i, n in enumerate(shuffled)}
+    heat_order = list(names)
+    rng.shuffle(heat_order)
+    heats = [heat_order[i::4] for i in range(4)]
+    heat_results, finishing = [], []
+    for h, members in enumerate(heats, start=1):
+        order = sorted(members, key=lambda n: -_dirt_performance(sources.get(n), rng, 14))
+        heat_results.append({"heat": h, "laps": PRELUDE_HEAT_LAPS, "order": order})
+        finishing.append(order)
+    lineup = [finishing[h][pos] for pos in range(7) for h in range(4) if pos < len(finishing[h])]
+    prog = {"year": current_year, "heats": heat_results, "lineup": lineup, "team_of": team_of}
+    special_event_progress["prelude"] = prog
+    return prog
+
+
+def prelude_heats_view():
+    """The heats (and the main event's lineup) once they've run, as rows."""
+    prog = (special_event_progress or {}).get("prelude")
+    res = special_event_result("prelude")
+    if res:
+        return {"heats": res.get("heats"), "lineup": res.get("lineup") or []}
+    if not prog or prog.get("year") != current_year:
+        return None
+    team_by_key = {t["key"]: t for t in PRELUDE_TEAMS}
+    def row(n, extra):
+        team = team_by_key[prog["team_of"][n]]
+        r = _special_row(n, extra)
+        r["number_colors"] = _prelude_badge(team)
+        r["charity_team"] = team["name"]
+        return r
+    return {
+        "heats": [{"heat": h["heat"], "laps": h["laps"], "results": [row(n, {"position": i}) for i, n in enumerate(h["order"], start=1)]}
+                  for h in prog["heats"]],
+        "lineup": [row(n, {"position": i}) for i, n in enumerate(prog["lineup"], start=1)],
+    }
+
+
+def _run_prelude():
+    rng = random.Random(f"{league_salt()}prelude-main:{current_year}")
+    prog = _prelude_teams_and_heats()
+    names, sources = prelude_field()
+    for n in prog["lineup"]:
+        if n not in sources:
+            sources[n] = _special_source(n)
+    team_by_key = {t["key"]: t for t in PRELUDE_TEAMS}
+    team_of = {n: team_by_key[k] for n, k in prog["team_of"].items()}
     def row(n, extra=None):
         r = _special_row(n, extra)
         team = team_of[n]
@@ -47969,18 +48027,9 @@ def _run_prelude():
         r["charity_team"] = team["name"]
         r["team"] = team["name"]
         return r
-    # Four heats of 7; the heat finishing order sets the main event lineup.
-    heat_order = list(names)
-    rng.shuffle(heat_order)
-    heats = [heat_order[i::4] for i in range(4)]
-    heat_results = []
-    lineup_rows = []
-    for h, members in enumerate(heats, start=1):
-        order = sorted(members, key=lambda n: -_dirt_performance(sources.get(n), rng, 14))
-        heat_results.append({"heat": h, "laps": PRELUDE_HEAT_LAPS,
-                             "results": [row(n, {"position": i}) for i, n in enumerate(order, start=1)]})
-        lineup_rows.append(order)
-    lineup = [lineup_rows[h][pos] for pos in range(7) for h in range(4) if pos < len(lineup_rows[h])]
+    view = prelude_heats_view()
+    heat_results = view["heats"]
+    lineup = list(prog["lineup"])
     start_bonus = {n: (len(lineup) - i) * 0.6 for i, n in enumerate(lineup)}
     main = sorted(lineup, key=lambda n: -(_dirt_performance(sources.get(n), rng, 20) + start_bonus[n]))
     finish = [row(n, {"position": i, "status": "Running", "start": lineup.index(n) + 1}) for i, n in enumerate(main, start=1)]
@@ -48003,7 +48052,7 @@ def _run_prelude():
     return {
         "track": "Eldora", "location": track_location(track)[0] if "track_location" in globals() else "Ohio, USA",
         "laps": PRELUDE_MAIN_LAPS, "track_type": "dirt_track",
-        "heats": heat_results, "results": finish, "race_events": events, "teams": team_rows,
+        "heats": heat_results, "lineup": view["lineup"], "results": finish, "race_events": events, "teams": team_rows,
         "winner": finish[0]["driver"] if finish else None,
         "winning_team": team_rows[0]["team"] if team_rows else None,
     }

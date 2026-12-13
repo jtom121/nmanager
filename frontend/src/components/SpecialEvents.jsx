@@ -8,8 +8,8 @@ import NumberBadge from './NumberBadge';
 import { DriverNameLink } from './DriverCardModal';
 import { RaceEventsModal } from './RaceResultSummary';
 import { ErrorBox } from './Common';
+import { getSettings } from '../settings';
 
-const RUN_LABEL = { rally: 'RUN THE RALLY', prelude: 'RUN THE PRELUDE', six_hours: 'RUN THE 6 HOURS' };
 
 function Badge({ r }) {
   return <NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" />;
@@ -27,7 +27,7 @@ export function TimeTrialWatch({ title, runs, onDone, openDriver }) {
   const [shown, setShown] = useState(0);
   useEffect(() => {
     if (shown >= runs.length) return undefined;
-    const timer = setTimeout(() => setShown((n) => n + 1), shown === 0 ? 700 : 650);
+    const timer = setTimeout(() => setShown((n) => n + 1), shown === 0 ? 900 : 1100);
     return () => clearTimeout(timer);
   }, [shown, runs.length]);
   const finished = shown >= runs.length;
@@ -87,8 +87,10 @@ export function TimeTrialWatch({ title, runs, onDone, openDriver }) {
 
 /** An event's full results: tables for its main event plus its extras. */
 export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
-  const [showEvents, setShowEvents] = useState(false);
-  const [watching, setWatching] = useState(autoWatch && result?.key === 'rally');
+  // Watch Races: a race you just ran plays on its own.
+  const watchOn = autoWatch && !!getSettings().watchRaces;
+  const [showEvents, setShowEvents] = useState(watchOn && result?.key !== 'rally' && (result?.race_events || []).length > 0);
+  const [watching, setWatching] = useState(watchOn && result?.key === 'rally');
   if (!result) return null;
   const key = result.key;
   const title = `${result.year} ${result.name}`.toUpperCase();
@@ -162,7 +164,6 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
             <tr>
               <th>Pos</th><th>#</th><th>Driver</th>
               {key === 'six_hours' && <><th>Class</th><th>In Class</th></>}
-              {key === 'prelude' && <th>Team</th>}
               {key === 'rally' ? <th>Time</th> : <th>Status</th>}
             </tr>
           </thead>
@@ -173,7 +174,6 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                 <td><Badge r={r} /></td>
                 <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
                 {key === 'six_hours' && <><td>{r.class}</td><td>{r.class_position}</td></>}
-                {key === 'prelude' && <td>{r.charity_team}</td>}
                 {key === 'rally'
                   ? <td className={r.position === 1 ? '' : 'muted'}>{r.status === 'DNF' ? `DNF (${r.dnf})` : r.position === 1 ? r.time_text : fmtGap(r.gap)}</td>
                   : <td className={r.status && r.status !== 'Running' ? 'muted' : ''}>{r.status || 'Running'}</td>}
@@ -183,20 +183,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
         </table>
       </div>
       {key === 'prelude' && (result.heats || []).length > 0 && (
-        <div style={{ marginTop: '1rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(14rem, 1fr))', gap: '0.75rem' }}>
-          {result.heats.map((h) => (
-            <div key={h.heat}>
-              <div className="section-heading" style={{ fontSize: '1.05rem' }}>HEAT {h.heat}</div>
-              <table>
-                <tbody>
-                  {h.results.map((r) => (
-                    <tr key={r.driver}><td className="pos-num">{r.position}</td><td><Badge r={r} /></td><td><DriverNameLink name={r.driver} onOpen={openDriver} /></td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ))}
-        </div>
+        <div style={{ marginTop: '1rem' }}><PreludeHeats heats={result.heats} openDriver={openDriver} /></div>
       )}
     </div>
   );
@@ -224,37 +211,51 @@ export function SpecialEventResultsModal({ eventKey, year, onClose, openDriver }
 export function SpecialEventCard({ card, openDriver, onChanged, pageBusy }) {
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const act = async (kind) => {
-    setBusy(true); setError(null); setOpen(true);
+    setBusy(kind); setError(null); setOpen(true);
     try {
       if (kind === 'field') setPanel({ kind, data: await api.specialEventField(card.key) });
-      else if (kind === 'run') { const res = await api.runSpecialEvent(card.key); setPanel({ kind: 'results', data: res, fresh: true }); onChanged && onChanged(); }
-      else setPanel({ kind: 'results', data: await api.specialEventResults(card.key, card.year) });
-    } catch (err) { setError(err); } finally { setBusy(false); }
+      else if (kind === 'heats') {
+        const data = await api.preludeHeats();
+        setPanel({ kind, data });
+        if (!card.heats_done && onChanged) onChanged();
+      } else if (kind === 'run') {
+        const res = await api.runSpecialEvent(card.key);
+        setPanel({ kind: 'results', data: res, fresh: true });
+        if (onChanged) onChanged();
+      } else setPanel({ kind: 'results', data: await api.specialEventResults(card.key, card.year) });
+    } catch (err) { setError(err); } finally { setBusy(null); }
   };
+  const isBusy = !!busy || !!pageBusy;
   return (
     <div className={`rw-card${open ? ' open' : ''}`}>
       <div className="rw-card-head">
         <div className="rw-card-text">
-          <h2 className="rw-card-title">{card.name.toUpperCase()} - {String(card.place).toUpperCase()}</h2>
-          {card.done && card.winner ? (
+          <h2 className="rw-card-title">{card.name.toUpperCase()}</h2>
+          {(card.subs || []).map((s) => <div key={s} className="rw-card-sub">{s}</div>)}
+          {card.done && card.winner && (
             <div className="rw-card-sub rw-winner">
               Winner: <Badge r={card.winner} /> <DriverNameLink name={card.winner.driver} onOpen={openDriver} />
             </div>
-          ) : (card.subs || []).map((s) => <div key={s} className="rw-card-sub">{s}</div>)}
-          <div className="rw-card-sub muted">Non-points exhibition</div>
+          )}
+          <div className="rw-card-sub">{card.kind}</div>
         </div>
         <div className="rw-card-actions">
-          <button className="cta secondary" disabled={busy || !!pageBusy} onClick={() => act('field')}>ENTRY LIST</button>
-          <button className={card.done ? 'cta secondary' : 'cta'} disabled={busy || !!pageBusy} onClick={() => act(card.done ? 'results' : 'run')}>
-            {busy ? 'RUNNING...' : card.done ? 'RESULTS' : RUN_LABEL[card.key]}
+          <button className="cta secondary" disabled={isBusy} onClick={() => act('field')}>ENTRY LIST</button>
+          {card.key === 'prelude' && (
+            <button className={card.heats_done ? 'cta secondary' : 'cta'} disabled={isBusy} onClick={() => act('heats')}>
+              {busy === 'heats' ? 'RUNNING...' : card.heats_done ? 'HEAT RESULTS' : 'RUN HEATS'}
+            </button>
+          )}
+          <button className={card.done ? 'cta secondary' : 'cta'} disabled={isBusy} onClick={() => act(card.done ? 'results' : 'run')}>
+            {busy === 'run' ? 'RUNNING...' : card.done ? 'RESULTS' : 'RUN RACE'}
           </button>
         </div>
         <button type="button" className={`series-card-chevron${open ? ' open' : ''}`} aria-expanded={open}
           aria-label={`${open ? 'Hide' : 'Show'} ${card.name}`}
-          onClick={() => { if (!open && !panel) act(card.done ? 'results' : 'field'); else setOpen(!open); }}>
+          onClick={() => { if (!open && !panel) act(card.done ? 'results' : card.heats_done ? 'heats' : 'field'); else setOpen(!open); }}>
           <svg viewBox="0 0 24 14" aria-hidden="true"><path d="M2 2l10 10L22 2" /></svg>
         </button>
       </div>
@@ -265,22 +266,59 @@ export function SpecialEventCard({ card, openDriver, onChanged, pageBusy }) {
             <div className="table-scroll">
               <p className="muted">{panel.data.entries.length} drivers</p>
               <table>
-                <thead><tr><th>#</th><th>Driver</th>{card.key === 'six_hours' && <><th>Class</th><th>From</th></>}{card.key === 'prelude' && card.done && <th>Team</th>}</tr></thead>
+                <thead><tr><th>#</th><th>Driver</th>{card.key === 'six_hours' && <><th>Class</th><th>From</th></>}</tr></thead>
                 <tbody>
                   {panel.data.entries.map((r) => (
                     <tr key={r.driver}>
                       <td><Badge r={r} /></td>
                       <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
                       {card.key === 'six_hours' && <><td>{r.class}</td><td className="muted">{r.series}</td></>}
-                      {card.key === 'prelude' && card.done && <td>{r.charity_team}</td>}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           )}
+          {panel?.kind === 'heats' && <PreludeHeats heats={panel.data.heats} lineup={panel.data.lineup} openDriver={openDriver} />}
           {panel?.kind === 'results' && <SpecialEventResults result={panel.data} openDriver={openDriver} autoWatch={panel.fresh} />}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** The Prelude's four heats and the main event lineup they set. */
+export function PreludeHeats({ heats, lineup, openDriver }) {
+  return (
+    <div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(14rem, 1fr))', gap: '0.75rem' }}>
+        {(heats || []).map((h) => (
+          <div key={h.heat}>
+            <div className="section-heading" style={{ fontSize: '1.05rem' }}>HEAT {h.heat} ({h.laps} LAPS)</div>
+            <table>
+              <tbody>
+                {h.results.map((r) => (
+                  <tr key={r.driver}><td className="pos-num">{r.position}</td><td><Badge r={r} /></td><td><DriverNameLink name={r.driver} onOpen={openDriver} /></td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+      {(lineup || []).length > 0 && (
+        <>
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>MAIN EVENT LINEUP</div>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>Pos</th><th>#</th><th>Driver</th></tr></thead>
+              <tbody>
+                {lineup.map((r) => (
+                  <tr key={r.driver}><td className="pos-num">{r.position}</td><td><Badge r={r} /></td><td><DriverNameLink name={r.driver} onOpen={openDriver} /></td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );

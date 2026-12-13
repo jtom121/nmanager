@@ -228,6 +228,7 @@ export const api = {
   rumorTracker: () => get('/api/rumor-tracker'),
   specialEventField: (key) => get(`/api/special-event/${key}/field`),
   runSpecialEvent: (key) => post(`/api/special-event/${key}/run`),
+  preludeHeats: () => post('/api/special-event/prelude/heats'),
   specialEventResults: (key, year) => get(`/api/special-event/${key}/results/${year}`),
   historySpecialEvent: (key) => get(`/api/history/special-event/${key}`),
   exhibitionSettings: () => get('/api/commissioner/exhibitions'),

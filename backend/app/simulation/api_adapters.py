@@ -743,9 +743,14 @@ def api_race_weekend_info():
     }
 
 
-def _cup_chase_driver_names():
-    """Every Cup Chase driver, eliminated or not (none before it starts)."""
+def _cup_chase_driver_names(race_index=None):
+    """Every Cup Chase driver, eliminated or not (none before it starts).
+    For a regular-season race -- including the last one, whose results stay
+    up after the Chase field is set -- none."""
     if not engine.chase_active:
+        return []
+    idx = engine.current_race if race_index is None else race_index
+    if idx < engine.REGULAR_SEASON_RACES:
         return []
     return list(engine.chase_field)
 
@@ -12913,7 +12918,7 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
         "date": engine.race_week_date(week).isoformat(),
         "forecast": engine.race_weekend_forecast(week),
         "is_speedweeks": engine.is_daytona_500(week),
-        "chase_drivers": _cup_chase_driver_names(),
+        "chase_drivers": _cup_chase_driver_names(week),
         "history": api_weekend_track_history(history_series),
         "history_options": [{"key": k, "name": engine.get_series_name(k)} for k in dict.fromkeys(history_options)],
         "cards": cards,
@@ -13464,19 +13469,23 @@ def _special_event_place(key):
 
 
 def _special_event_subs(key):
+    """The card's line under its name: where it is and how long."""
+    place = _special_event_place(key)
     if key == "prelude":
-        return ["Charity race at Eldora: 4 heats, then a 30-lap main event", "28 drivers in four teams"]
+        length = float(engine._eldora_track().get("track_length") or 0.5)
+        laps = engine.PRELUDE_MAIN_LAPS
+        return [f"{place} - {laps} laps, {round(laps * length):g} miles"]
     if key == "six_hours":
-        classes = engine.six_hours_classes()
-        return [f"Multi-class timed race at the {_special_event_place(key)}: 500-600 miles",
-                f"{len(classes)} classes: " + ", ".join(c["label"] for c in classes)]
-    return [f"Time trial on the {_special_event_place(key)}", "One car at a time against the clock"]
+        return [f"{place} - 6:00:00"]
+    return [place]
 
 
 def api_special_event_card(key):
     res = engine.special_event_result(key)
     card = {"key": key, "year": engine.current_year, "name": engine.SPECIAL_EVENT_NAMES[key], "place": (res or {}).get("track") or _special_event_place(key),
-            "subs": _special_event_subs(key), "done": bool(res), "winner": None}
+            "subs": _special_event_subs(key), "done": bool(res), "winner": None,
+            "kind": "Charity Event" if key == "prelude" else "Exhibition Event",
+            "heats_done": key == "prelude" and engine.prelude_heats_view() is not None}
     if res and res.get("winner"):
         w = next((r for r in res.get("results") or [] if r.get("driver") == res["winner"]), {})
         card["winner"] = {"driver": res["winner"], "number": w.get("number"), "number_colors": w.get("number_colors")}
@@ -13511,6 +13520,18 @@ def api_special_event_field(key):
                         names.append((n, cls["label"], "Cup Series" if skey == "cup" else engine.get_series_name(skey)))
         return {"key": key, "entries": [engine._special_row(n, {"class": c, "series": sr}) for n, c, sr in names]}
     return {"key": key, "entries": [engine._special_row(n) for n in names]}
+
+
+def api_prelude_heats(run=True):
+    """The Prelude's heat races: runs them (this weekend, if not yet) and
+    returns them with the main event's lineup."""
+    view = engine.prelude_heats_view()
+    if view is None:
+        if not run or "prelude" not in engine.special_events_due():
+            return None, "The Prelude to the Dream isn't this weekend."
+        engine._prelude_teams_and_heats()
+        view = engine.prelude_heats_view()
+    return view, None
 
 
 def api_run_special_event(key):

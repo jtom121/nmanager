@@ -140,7 +140,7 @@ const ordinal = (n) => {
   return `${n}${suffix}`;
 };
 
-const QUAL_CAR_MS = 450;
+const QUAL_CAR_MS = 750;
 
 /**
  * Watch Races: qualifying, car by car. The cars go out in reverse order of
@@ -741,9 +741,9 @@ function SeriesCard({ card, cupTrack, open, setOpen, panel, busy, onAction, open
           {card.racing && card.race_done && card.winner ? null : card.racing ? (
             <>
               <div className="rw-card-sub">
+                {/* A series racing somewhere else this weekend says where (track first). */}
+                {card.series !== 'cup' && card.track && card.track !== cupTrack ? `${card.track} - ` : ''}
                 {card.laps} laps, {card.miles} miles
-                {/* A series racing somewhere else this weekend says where. */}
-                {card.series !== 'cup' && card.track && card.track !== cupTrack ? ` · ${card.track}` : ''}
               </div>
               <div className="rw-card-sub">Race {card.race_number} of {card.races_total}{card.season_final ? ' · Season finale' : ''}</div>
             </>
