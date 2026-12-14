@@ -8846,10 +8846,17 @@ def _extra_series_detail(key):
         "tracks": sorted(tracks, key=lambda t: t["name"].lower()),
         "rounds": list(d.get("rounds") or []),
         "weeks": [int(w) + 1 for w in d.get("weeks") or []],
+        # Lengths the player set for single races: {track: [1st race, 2nd, ...]}.
+        "race_lengths": d.get("race_lengths") or {},
+        "track_units": {t["name"]: engine.extra_series_distance_unit(key, t["type"]) for t in tracks},
+        "track_defaults": {t["name"]: [engine.extra_series_default_distance(key, t["type"], v) for v in range(6)] for t in tracks},
         "season": [{"race_number": i + 1, "week": s["week"] + 1, "track": s["track"], "race_name": s["race_name"]}
                    for i, s in enumerate(plan)],
         "cup_weeks": [{"week": i + 1, "track": r.get("name"), "type": r.get("type"),
-                       "race_name": engine.get_race_display_name(r)} for i, r in enumerate(engine.schedule)],
+                       "race_name": engine.get_race_display_name(r),
+                       "unit": engine.extra_series_distance_unit(key, r.get("type")),
+                       "default_length": engine.extra_series_default_distance(key, r.get("type"))}
+                      for i, r in enumerate(engine.schedule)],
         "cup_tracks": sorted(n for n in engine.all_cup_track_names() if n),
         "other_series_tracks": sorted({n for k, other in engine.extra_series_defs.items() if k != key
                                        for n, t in (other.get("tracks") or {}).items() if not t.get("shared")}),
@@ -8955,6 +8962,31 @@ def api_extra_series_action(action, key=None, data=None):
                     return None, "Weeks must be race numbers."
                 d["weeks"] = [w for w in weeks if 0 <= w < 52]
                 changed.append("schedule")
+            if "race_lengths" in data:
+                raw = data.get("race_lengths") or {}
+                if not isinstance(raw, dict):
+                    return None, "Race lengths must be by track."
+                clean = {}
+                for track, values in raw.items():
+                    out = []
+                    for v in (values or [])[:40]:
+                        if v in (None, "", 0):
+                            out.append(None)
+                            continue
+                        try:
+                            v = int(v)
+                        except (TypeError, ValueError):
+                            return None, "Race lengths must be whole numbers."
+                        if not (10 <= v <= 1000):
+                            return None, "A race is 10 to 1,000 laps or miles."
+                        out.append(v)
+                    while out and out[-1] is None:
+                        out.pop()
+                    if out:
+                        clean[str(track)] = out
+                if clean != (d.get("race_lengths") or {}):
+                    d["race_lengths"] = clean
+                    changed.append("race lengths")
             if "races_per_weekend" in data:
                 new_per = 2 if int(data.get("races_per_weekend") or 1) >= 2 else 1
                 if new_per != int(d.get("races_per_weekend") or 1):
@@ -13626,3 +13658,16 @@ def api_set_exhibition_settings(data):
         except Exception:
             pass
     return api_exhibition_settings(), None
+
+
+
+def api_paint_scheme_seasons():
+    seasons = engine.paint_scheme_seasons()
+    return {"years": [{"year": int(y), "series": [{"key": k, "name": engine.get_series_name(k) if k != "cup" else "Cup Series"}
+                                                  for k in keys]} for y, keys in seasons.items()]}
+
+
+def api_paint_schemes(year, series):
+    if series != "cup" and series not in engine.ALL_LOWER_SERIES_KEYS:
+        return None, "Unknown series."
+    return {"year": int(year), "series": series, "drivers": engine.paint_schemes(series, int(year))}, None

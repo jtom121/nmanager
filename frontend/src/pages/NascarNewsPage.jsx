@@ -3,6 +3,7 @@ import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
 import { RumorTracker } from '../components/SillySeasonBits';
+import PaintSchemes from '../components/PaintSchemes';
 
 // Newer stories carry their category from the game itself; this keyword
 // guess is only a fallback for older archived weeks that predate that.
@@ -175,8 +176,9 @@ export default function NascarNewsPage() {
       <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.75rem' }}>
         <button type="button" className={`opt-btn${tab === 'news' ? ' active' : ''}`} onClick={() => setTab('news')}>NEWS</button>
         <button type="button" className={`opt-btn${tab === 'rumors' ? ' active' : ''}`} onClick={() => setTab('rumors')}>RUMOR TRACKER</button>
+        <button type="button" className={`opt-btn${tab === 'schemes' ? ' active' : ''}`} onClick={() => setTab('schemes')}>PAINT SCHEMES</button>
       </div>
-      {tab === 'news' ? <NewsPaper /> : <RumorTracker />}
+      {tab === 'news' ? <NewsPaper /> : tab === 'rumors' ? <RumorTracker /> : <PaintSchemes />}
     </div>
   );
 }

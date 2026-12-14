@@ -8392,6 +8392,8 @@ def _run_lower_series_race(series):
             "points": points,
             "full_time": entry["full_time"],
             "scores_points": bool(scores_points),
+            # A Cup paint scheme weekend's look (Paint Schemes page).
+            **({"special_scheme": entry["special_scheme"]} if entry.get("special_scheme") else {}),
         })
         if name in dnfs:
             results[-1]["status"] = dnfs[name]["status"]
@@ -38854,6 +38856,35 @@ EXTRA_SERIES_REPEAT_VISIT_CUT = 25   # each later race at the same track that se
 EXTRA_SERIES_MIN_DISTANCE = 50
 
 
+def extra_series_distance_unit(key, track_type):
+    """'laps' or 'miles': how this series measures a race at this kind of track."""
+    d = (extra_series_defs or {}).get(key) or {}
+    short = (track_type == "short_track" or d.get("laps_everywhere")) and not d.get("miles_everywhere")
+    return "laps" if short else "miles"
+
+
+def extra_series_default_distance(key, track_type, visit=0):
+    """The race length from the series' settings (its default): laps at a
+    short track, else miles; an International Series' later visits to the
+    same track that season run a little shorter."""
+    d = (extra_series_defs or {}).get(key) or {}
+    unit = extra_series_distance_unit(key, track_type)
+    full = int((d.get("short_track_laps") if unit == "laps" else d.get("race_miles")) or 150)
+    if visit and extra_series_own_tracks(key):
+        return max(EXTRA_SERIES_MIN_DISTANCE, full - EXTRA_SERIES_REPEAT_VISIT_CUT * visit)
+    return full
+
+
+def extra_series_race_length_override(key, track_name, visit):
+    """A length the player set for one race: its track's `visit`-th race
+    of the season (0 = first). None: the default."""
+    d = (extra_series_defs or {}).get(key) or {}
+    lengths = ((d.get("race_lengths") or {}).get(track_name)) or []
+    if 0 <= visit < len(lengths) and lengths[visit]:
+        return int(lengths[visit])
+    return None
+
+
 def _name_extra_slots(slots, key=None):
     """A track's races that season get their own distances, so their names
     differ too: the first is the full 150 (miles, or laps at a short
@@ -38864,10 +38895,11 @@ def _name_extra_slots(slots, key=None):
         visit = visits.get(slot["track"], 0)
         visits[slot["track"]] = visit + 1
         # (A series run in miles everywhere -- the Modified Tour -- too.)
-        short = (slot["type"] == "short_track" or d.get("laps_everywhere")) and not d.get("miles_everywhere")
-        full = int((d.get("short_track_laps") if short else d.get("race_miles")) or 150)
+        short = extra_series_distance_unit(key, slot["type"]) == "laps"
         intl = extra_series_own_tracks(key)
-        distance = max(EXTRA_SERIES_MIN_DISTANCE, full - EXTRA_SERIES_REPEAT_VISIT_CUT * visit) if visit and intl else full
+        # The player's length for this race, else the series' default.
+        distance = extra_series_race_length_override(key, slot["track"], visit) or \
+            extra_series_default_distance(key, slot["type"], visit)
         if short:
             slot["laps"] = distance
         else:
@@ -40094,6 +40126,8 @@ def rename_track_in_extra_series(old_name, new_name):
             entry["name"] = new_name
             tracks[new_name] = entry
             d["rounds"] = [new_name if t == old_name else t for t in d.get("rounds") or []]
+            if old_name in (d.get("race_lengths") or {}):
+                d["race_lengths"][new_name] = d["race_lengths"].pop(old_name)
     for key in EXTRA_SERIES_KEYS:
         for slot in (_extra_state(key)["plans"].get(current_year) or []):
             if slot.get("track") == old_name:
@@ -44071,6 +44105,8 @@ def update_series_track_everywhere(old, new=None, track_type=None, length=None):
                 entry["track_length"] = float(length)
         tracks[new] = entry
         d["rounds"] = [new if r == old else r for r in d.get("rounds") or []]
+        if old in (d.get("race_lengths") or {}):
+            d["race_lengths"][new] = d["race_lengths"].pop(old)
         plan = (_extra_state(key)["plans"] or {}).get(current_year) or []
         history = _extra_state(key)["results_history"]
         for i, slot in enumerate(plan):
@@ -48385,3 +48421,155 @@ def rename_old_default_race_names():
         new = OLD_DEFAULT_RACE_NAMES.get(race.get("race_name"))
         if new:
             race["race_name"] = new
+
+
+# =============================================================================
+# PAINT SCHEMES (NASCAR News tab, NMBeta 0.0.13.3): every number scheme each
+# driver ran in a series' season, from the colors saved with each race.
+# =============================================================================
+PAINT_SCHEME_LABELS = {"main": "Main", "alt": "Alternate", "patriotic": "Patriotic", "pink": "Pink",
+                       "throwback": "Throwback", "charity": "Charity", "ride": "Other ride"}
+
+
+def _season_races_for(series, year):
+    """[(race dict, rows)] for a series' season, in order."""
+    out = []
+    if series == "cup":
+        races = race_history if year == current_year else (race_winner_history.get(year) or [])
+        for race in races or []:
+            if race:
+                out.append((race, race.get("results") or []))
+        return out
+    if year == current_year:
+        season = lower_series_results_history_list(series)
+    else:
+        season = ((lower_series_race_archive or {}).get(year) or {}).get(series) or []
+    for race in season or []:
+        if race:
+            out.append((race, race.get("full_results") or race.get("results") or []))
+    return out
+
+
+def _scheme_week(rows):
+    """'pink'/'patriotic' when most of a race's field ran those colors (that
+    race was the scheme weekend), else None."""
+    colored = [r.get("number_colors") for r in rows if r.get("number_colors")]
+    if not colored:
+        return None
+    for kind, palette in (("pink", PINK_NUMBER_PALETTE), ("patriotic", PATRIOTIC_NUMBER_PALETTE)):
+        if sum(1 for c in colored if c in palette) >= 0.4 * len(colored):
+            return kind
+    return None
+
+
+def _scheme_kind(row, week_kind=None):
+    if row.get("special_scheme"):
+        return row["special_scheme"]
+    if row.get("number_colors_throwback"):
+        return "throwback"
+    colors = row.get("number_colors") or {}
+    if week_kind == "pink" and colors in PINK_NUMBER_PALETTE:
+        return "pink"
+    if week_kind == "patriotic" and colors in PATRIOTIC_NUMBER_PALETTE:
+        return "patriotic"
+    if row.get("number_colors_alt"):
+        return "alt"
+    return "main"
+
+
+def _scheme_race_label(race):
+    name = race.get("race_name") or ""
+    if name in CROWN_JEWEL_RACES:
+        return name
+    return race.get("track") or name or "?"
+
+
+def paint_schemes(series, year):
+    """[{driver, team, starts, number, schemes: [{number, number_colors,
+    kind, label, races, note}]}] sorted by car number."""
+    drivers_ = {}
+    for race, rows in _season_races_for(series, year):
+        where = _scheme_race_label(race)
+        week_kind = _scheme_week(rows)
+        for row in rows:
+            name = row.get("driver")
+            colors = row.get("number_colors")
+            if not name or not colors or not has_car_number(row.get("number")):
+                continue
+            d = drivers_.setdefault(name, {"driver": name, "team": None, "starts": 0, "schemes": {}})
+            d["starts"] += 1
+            if row.get("team"):
+                d["team"] = row["team"]
+            kind = _scheme_kind(row, week_kind)
+            key = (str(row.get("number")), tuple(sorted(colors.items())), kind)
+            order = d.setdefault("_n", 0)
+            d["_n"] = order + 1
+            sch = d["schemes"].setdefault(key, {"number": str(row.get("number")), "number_colors": colors,
+                                                "kind": kind, "races": [], "throwback": row.get("throwback_info"),
+                                                "first": order})
+            sch["races"].append(where)
+    # The Prelude to the Dream's team colors, for drivers in this series' list.
+    prelude = ((special_event_results or {}).get("prelude") or {}).get(str(year))
+    if prelude:
+        for r in prelude.get("results") or []:
+            d = drivers_.get(r.get("driver"))
+            if d and r.get("number_colors"):
+                key = (str(r.get("number")), tuple(sorted(r["number_colors"].items())), "charity")
+                d["schemes"].setdefault(key, {"number": str(r.get("number")), "number_colors": r["number_colors"],
+                                             "kind": "charity", "label": r.get("charity_team") or "Charity",
+                                             "races": ["Prelude to the Dream"], "first": 10 ** 6})
+    out = []
+    for d in drivers_.values():
+        schemes = list(d["schemes"].values())
+        regular = sorted([x for x in schemes if x["kind"] == "main"], key=lambda x: -len(x["races"]))
+        mains = regular[:1]
+        # Their usual look in another car: an alternate (same number) or
+        # another ride (a different number).
+        for x in regular[1:]:
+            x["kind"] = "alt" if mains and x["number"] == mains[0]["number"] else "ride"
+        others = sorted([x for x in schemes if x["kind"] != "main" or x in regular[1:]],
+                        key=lambda x: x["first"]) if schemes else []
+        for x in mains:
+            x["label"] = "Main"
+            n = len(x["races"])
+            x["note"] = f"{n} race{'s' if n != 1 else ''}"
+        for x in others:
+            x.setdefault("label", PAINT_SCHEME_LABELS.get(x["kind"], x["kind"].title()))
+            seen = list(dict.fromkeys(x["races"]))
+            note = ", ".join(seen[:3]) + (f" +{len(seen) - 3}" if len(seen) > 3 else "")
+            info = x.get("throwback") or {}
+            if x["kind"] == "throwback" and info.get("year"):
+                note += f" ({info['year']} {info.get('driver') or ''})".rstrip(" )") + ")"
+            x["note"] = note
+            x["all_races"] = seen
+        main = mains[0] if mains else (schemes[0] if schemes else None)
+        if not main:
+            continue
+        out.append({"driver": d["driver"], "team": d["team"], "starts": d["starts"], "number": main["number"],
+                    "schemes": mains + others})
+
+    def num_key(e):
+        n = str(e["number"])
+        return (0, int(n), len(n), e["driver"]) if n.isdigit() else (1, 0, 0, n + e["driver"])
+    out.sort(key=num_key)
+    for e in out:
+        for x in e["schemes"]:
+            x.pop("throwback", None)
+            x.pop("first", None)
+            x["races"] = len(x["races"])
+    return out
+
+
+def paint_scheme_seasons():
+    """{year: [series keys with races that year]}, newest first."""
+    years = {}
+    for y in sorted(set(race_winner_history.keys()) | {current_year}, reverse=True):
+        keys = []
+        if _season_races_for("cup", y):
+            keys.append("cup")
+        for k in ALL_LOWER_SERIES_KEYS:
+            if _season_races_for(k, y):
+                keys.append(k)
+        if keys:
+            years[y] = keys
+    return years

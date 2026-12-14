@@ -1305,6 +1305,8 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
   const [busy, setBusy] = useState(false);
   const [rounds, setRounds] = useState([]);
   const [weeks, setWeeks] = useState([]);
+  // Lengths set for single races: {track: [its 1st race of the season, 2nd, ...]}.
+  const [lengths, setLengths] = useState({});
   const [settings, setSettings] = useState({});
   const [newTrack, setNewTrack] = useState({ mode: 'new', name: '', type: 'short_track', track_length: 0.5, existing: '' });
   const [addAt, setAddAt] = useState('');
@@ -1313,6 +1315,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
     setDetail(d);
     setRounds(d.rounds || []);
     setWeeks(d.weeks || []);
+    setLengths(d.race_lengths || {});
     setSettings({
       races_per_weekend: d.races_per_weekend, race_miles: d.race_miles, short_track_laps: d.short_track_laps,
       ft_low: (d.full_time_range || [15, 20])[0], ft_high: (d.full_time_range || [15, 20])[1], countries: d.countries || [],
@@ -1347,6 +1350,24 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
     return next;
   });
   const per = settings.races_per_weekend || 1;
+  // Which of its track's races this is (0 = the track's first that season).
+  const visitOf = (list, i) => list.slice(0, i).filter((n) => n === list[i]).length;
+  const lengthOf = (track, v) => (lengths[track] || [])[v] ?? '';
+  const setLength = (track, v, value) => setLengths((p) => {
+    const arr = [...(p[track] || [])];
+    while (arr.length <= v) arr.push(null);
+    arr[v] = value === '' ? null : value;
+    return { ...p, [track]: arr };
+  });
+  // A plain function (not a component), so typing keeps the box focused.
+  const lengthInput = (track, v, placeholder, unit) => (
+    <span style={{ whiteSpace: 'nowrap' }}>
+      <input type="number" min={10} max={1000} value={lengthOf(track, v)} placeholder={String(placeholder ?? '')}
+        style={{ width: '4.5rem' }} aria-label={`${track} race length`}
+        onChange={(e) => setLength(track, v, e.target.value === '' ? '' : parseInt(e.target.value, 10) || '')} />
+      <span className="muted"> {unit}</span>
+    </span>
+  );
 
   return (
     <div className="box" style={{ marginBottom: '1rem' }}>
@@ -1362,10 +1383,10 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
               <option value={1}>One</option><option value={2}>Two</option>
             </select></label>
         )}
-        <label style={{ fontSize: '0.9rem' }}>Race length (miles):<br />
+        <label style={{ fontSize: '0.9rem' }}>Default race length (miles):<br />
           <input type="number" min={25} max={600} value={settings.race_miles ?? ''} style={{ width: '100%' }}
             onChange={(e) => setSettings((p) => ({ ...p, race_miles: parseInt(e.target.value, 10) || '' }))} /></label>
-        <label style={{ fontSize: '0.9rem' }}>Short track laps:<br />
+        <label style={{ fontSize: '0.9rem' }}>Default short track laps:<br />
           <input type="number" min={25} max={600} value={settings.short_track_laps ?? ''} style={{ width: '100%' }}
             onChange={(e) => setSettings((p) => ({ ...p, short_track_laps: parseInt(e.target.value, 10) || '' }))} /></label>
         <label style={{ fontSize: '0.9rem' }}>Full-time drivers (fewest):<br />
@@ -1444,17 +1465,22 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
           <div className="section-heading">SCHEDULE</div>
           <p className="muted" style={{ marginTop: 0 }}>
             Races in order{per > 1 ? `, paired into race weekends (${per} races each)` : ''}. In its first season its race
-            weekends are spread evenly across the Cup season; after that some of them move a few weeks each year.
+            weekends are spread evenly across the Cup season; after that some of them move a few weeks each year. Leave a race's length blank to use the default from Settings.
           </p>
           <div className="table-scroll">
             <table>
-              <thead><tr><th>#</th><th>Track</th><th /></tr></thead>
+              <thead><tr><th>#</th><th>Track</th><th>Length</th><th /></tr></thead>
               <tbody>
-                {rounds.length === 0 && <tr><td colSpan={3} className="muted">No races yet.</td></tr>}
+                {rounds.length === 0 && <tr><td colSpan={4} className="muted">No races yet.</td></tr>}
                 {rounds.map((name, i) => (
                   <tr key={`${i}-${name}`}>
                     <td className="pos-num">{i + 1}{per > 1 && <span className="muted"> (wknd {Math.floor(i / per) + 1})</span>}</td>
                     <td>{name}</td>
+                    <td>
+                      {lengthInput(name, visitOf(rounds, i),
+                        (detail.track_defaults?.[name] || [])[Math.min(visitOf(rounds, i), 5)],
+                        detail.track_units?.[name] || 'miles')}
+                    </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       <button className="nav-btn" onClick={() => move(i, -1)} disabled={i === 0}>▲</button>
                       <button className="nav-btn" onClick={() => move(i, 1)} disabled={i === rounds.length - 1}>▼</button>
@@ -1470,7 +1496,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
               {detail.tracks.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
             </select>
             <button className="cta secondary" disabled={!addAt} onClick={() => setRounds((r) => [...r, addAt])}>ADD RACE</button>
-            <button className="cta" disabled={busy} onClick={() => call('update', { rounds }, 'Schedule saved.')}>SAVE SCHEDULE</button>
+            <button className="cta" disabled={busy} onClick={() => call('update', { rounds, race_lengths: lengths }, 'Schedule saved.')}>SAVE SCHEDULE</button>
           </div>
         </>
       ) : (
@@ -1486,8 +1512,32 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
               </label>
             ))}
           </div>
+          {weeks.length > 0 && (
+            <>
+              <div className="section-heading">RACE LENGTHS</div>
+              <p className="muted" style={{ marginTop: 0 }}>Leave a race blank to use the default length from Settings.</p>
+              <div className="table-scroll">
+                <table>
+                  <thead><tr><th>Week</th><th>Track</th><th>Length</th></tr></thead>
+                  <tbody>
+                    {(() => {
+                      const picked = weeks.map((w) => detail.cup_weeks.find((c) => c.week === w)).filter(Boolean);
+                      const names = picked.map((c) => c.track);
+                      return picked.map((c, i) => (
+                        <tr key={c.week}>
+                          <td className="pos-num">{c.week}</td>
+                          <td>{c.track}</td>
+                          <td>{lengthInput(c.track, visitOf(names, i), c.default_length, c.unit)}</td>
+                        </tr>
+                      ));
+                    })()}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
           <div className="cta-row" style={{ marginTop: '0.5rem' }}>
-            <button className="cta" disabled={busy} onClick={() => call('update', { weeks }, 'Race weekends saved.')}>SAVE RACE WEEKENDS</button>
+            <button className="cta" disabled={busy} onClick={() => call('update', { weeks, race_lengths: lengths }, 'Race weekends saved.')}>SAVE RACE WEEKENDS</button>
           </div>
         </>
       )}

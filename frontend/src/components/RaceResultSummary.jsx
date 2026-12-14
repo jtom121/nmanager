@@ -217,7 +217,7 @@ function ChampionshipBoard({ champ, mode, byDriver }) {
   );
 }
 
-export function RaceEventsModal({ title, events, rows, onClose, scheduledLaps, trackType }) {
+export function RaceEventsModal({ title, events, rows, onClose, scheduledLaps, trackType, timed = false }) {
   // During the Chase its drivers' names are yellow here too.
   const chaseDrivers = useContext(ChaseDriversContext);
   const [filter, setFilter] = useState('all');
@@ -279,7 +279,8 @@ export function RaceEventsModal({ title, events, rows, onClose, scheduledLaps, t
     else if (distance && current.lap > distance) lapText = `LAP ${current.lap} - OVERTIME`;
     else if (distance && current.lap === distance) lapText = `LAP ${current.lap} - FINAL LAP`;
     // Counting the lap being run (lap 91 of 100: 10 to go).
-    else lapText = distance ? `LAP ${current.lap} - ${distance - current.lap + 1} TO GO` : `LAP ${current.lap}`;
+    // A timed race (the 6 Hours of NASCAR) has no laps-to-go count.
+    else lapText = distance && !timed ? `LAP ${current.lap} - ${distance - current.lap + 1} TO GO` : `LAP ${current.lap}`;
   }
   const topCars = running ? running.top.map((driver, i) => ({ driver, pos: i + 1 })) : [];
   const userCars = running ? (running.user || []).map(([pos, driver]) => ({ driver, pos })) : [];

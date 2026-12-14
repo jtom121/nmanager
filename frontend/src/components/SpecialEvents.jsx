@@ -112,7 +112,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
       </div>
       {showEvents && (
         <RaceEventsModal title={title} events={result.race_events} rows={result.results}
-          scheduledLaps={result.laps} trackType={result.track_type} onClose={() => setShowEvents(false)} />
+          scheduledLaps={result.laps} trackType={result.track_type} timed={key === 'six_hours'} onClose={() => setShowEvents(false)} />
       )}
       {key === 'prelude' && (
         <>

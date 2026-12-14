@@ -1797,6 +1797,25 @@ def history_series_moves(year: int):
         return api.api_series_moves(year)
 
 
+@app.get("/api/paint-schemes/seasons")
+def paint_scheme_seasons():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_paint_scheme_seasons()
+
+
+@app.get("/api/paint-schemes/{year}/{series}")
+def paint_schemes(year: int, series: str):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_paint_schemes(year, series)
+        if error:
+            raise HTTPException(status_code=404, detail=error)
+        return result
+
+
 @app.get("/api/rumor-tracker")
 def rumor_tracker():
     require_active_game()
