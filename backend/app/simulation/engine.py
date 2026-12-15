@@ -22551,8 +22551,19 @@ def maybe_assign_brothers(chance=50, max_brother_age_gap=20):
     father (the father link got attached to just one side by an unrelated
     pairing instead of the shared parent).
     """
+    # Every active driver, in the Cup Series or any other series (the
+    # prospect pool) -- a National Series driver can be a Cup driver's
+    # brother, or two Truck Series drivers brothers.
+    records = {}
+    for d in list(drivers) + list(prospects):
+        if isinstance(d, dict) and d.get("name") and d["name"] not in records:
+            records[d["name"]] = d
+
+    def get_driver_data(nm):
+        return records.get(nm)
+
     by_last_name = {}
-    for d in drivers:
+    for d in records.values():
         name = d.get("name", "")
         last_name = get_family_last_name(name)
         if not last_name:
@@ -22601,6 +22612,10 @@ def maybe_assign_brothers(chance=50, max_brother_age_gap=20):
                 # established line just don't get modeled; that's a much
                 # safer default than bolting on a conflicting one.
                 if family_root(pair[0]) is not None or family_root(pair[1]) is not None:
+                    continue
+                # Drivers from different countries (an International Series
+                # Garcia and an American one) aren't family.
+                if get_driver_country(pair[0]) != get_driver_country(pair[1]):
                     continue
 
                 if random.randint(1, 100) > chance:
@@ -22793,7 +22808,9 @@ def maybe_generate_driver_sons(chance=6, jr_chance=5, min_year=None):
     # collide with someone who'd already retired.
     all_names = get_all_known_driver_names()
 
-    for father in list(drivers):
+    # Every active driver -- the Cup Series' and every other series' (the
+    # prospect pool) -- can have a son, not just Cup drivers.
+    for father in list(drivers) + list(prospects):
         if father.get("age", 0) < 37:
             continue
         father_name = father.get("name", "")
@@ -36755,6 +36772,7 @@ def offseason():
     if silly_season_enabled:
         maybe_generate_driver_sons()
         maybe_assign_brothers()
+        normalize_family_links()
 
     while len(prospects) < 20:
         add_unique_generated_prospect(generate_prospects())
@@ -46907,6 +46925,7 @@ def pack_season_archives():
     pack_past_finish_logs(current_year)
     pack_past_special_events(current_year)
     compact_past_seasons(current_year)
+    trim_old_replays(current_year)
 
 
 def pack_past_race_events(before_year):
@@ -48831,3 +48850,34 @@ def _slim_past_cup_rows(before_year):
                 if isinstance(rows, list):
                     race[key] = [_slim_row(r) for r in rows]
         _SLIMMED_YEARS.add((year, id(races)))
+
+
+
+# Settings > Memory: how many past seasons of non-Cup races keep their
+# lap-by-lap Race Events replay (0 = all). Set by the app setting
+# "replay_keep_seasons" (device-wide); older replays are deleted for good.
+REPLAY_KEEP_SEASONS = 0
+_TRIMMED_REPLAY_YEARS = set()
+
+
+def trim_old_replays(before_year):
+    keep = int(REPLAY_KEEP_SEASONS or 0)
+    if keep <= 0:
+        return 0
+    cutoff = before_year - keep
+    dropped = 0
+    for year, by_series in (lower_series_race_archive or {}).items():
+        if not isinstance(year, int) or year >= cutoff:
+            continue
+        tag = (year, id(by_series), keep)
+        if tag in _TRIMMED_REPLAY_YEARS:
+            continue
+        for races in (by_series or {}).values():
+            for race in races or []:
+                if isinstance(race, dict):
+                    if race.pop("race_events_z", None) is not None:
+                        dropped += 1
+                        race["replay_removed"] = True
+                    race.pop("race_events", None)
+        _TRIMMED_REPLAY_YEARS.add(tag)
+    return dropped

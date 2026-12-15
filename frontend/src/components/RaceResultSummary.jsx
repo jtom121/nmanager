@@ -464,7 +464,9 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
       </div>
       {showEvents && !(data.race_events?.length > 0) && (
         <p className="muted" style={{ marginTop: 0 }}>
-          No race events were recorded for this race -- it was run before the game started keeping them.
+          {data.replay_removed
+            ? 'This race’s Race Events replay was deleted to save memory (Settings > Memory).'
+            : 'No race events were recorded for this race -- it was run before the game started keeping them.'}
         </p>
       )}
 

@@ -78,6 +78,61 @@ function DisplayCountryPanel() {
   );
 }
 
+const REPLAY_CHOICES = [[0, 'All seasons'], [25, 'Last 25'], [10, 'Last 10'], [5, 'Last 5']];
+
+function ReplayMemoryPanel() {
+  const [settings, setSettings] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    api.appSettings().then(setSettings).catch(setError);
+  }, []);
+
+  const choose = async (value) => {
+    const current = settings?.replay_keep_seasons || 0;
+    if (value === current) return;
+    if (value && (!current || value < current)
+        && !window.confirm(`Delete the Race Events replays of every non-Cup race more than ${value} seasons old? This can't be undone, and it applies to any league you play on this device.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setSettings(await api.updateAppSettings({ replay_keep_seasons: value }));
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const keep = settings?.replay_keep_seasons || 0;
+  return (
+    <div className="box">
+      <div className="section-heading">MEMORY</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Very long leagues with every series turned on can run out of memory on phones. This deletes the lap-by-lap
+        Race Events replays of older races outside the Cup Series (lower, international and custom series) --
+        roughly a tenth of a 50-season league’s memory. Their results, standings, stats and NASCAR Classics
+        entries stay; only the replay goes, permanently. Cup Series and exhibition replays are always kept.
+      </p>
+      <ErrorBox error={error} />
+      <div className="cta-row">
+        {REPLAY_CHOICES.map(([value, label]) => (
+          <button key={value} className={keep === value ? 'nav-btn active' : 'nav-btn'} disabled={busy || !settings}
+            onClick={() => choose(value)}>{label}</button>
+        ))}
+      </div>
+      {settings && (
+        <p className="muted" style={{ fontSize: '0.9rem', marginBottom: 0 }}>
+          {keep
+            ? `Currently: replays are kept for the last ${keep} seasons; older ones are deleted as seasons finish.`
+            : 'Currently: every replay is kept.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function AutosavePanel() {
   const [settings, setSettings] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -310,6 +365,7 @@ export default function SettingsPage() {
       <WatchRacesPanel />
       <DisplayCountryPanel />
       <AutosavePanel />
+      <ReplayMemoryPanel />
 
       <ExportLeaguePanel />
     </div>

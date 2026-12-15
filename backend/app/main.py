@@ -153,17 +153,37 @@ def maybe_autosave_after_seasons(year_before: int, result):
 
 class AppSettingsRequest(BaseModel):
     autosave_enabled: Optional[bool] = None
+    replay_keep_seasons: Optional[int] = None
+
+
+REPLAY_KEEP_CHOICES = (0, 25, 10, 5)
+
+
+def apply_replay_setting():
+    """Settings > Memory: hand the device's choice to the engine."""
+    try:
+        value = int(db.get_app_setting("replay_keep_seasons", 0) or 0)
+    except Exception:
+        value = 0
+    engine.REPLAY_KEEP_SEASONS = value if value in REPLAY_KEEP_CHOICES else 0
+    return engine.REPLAY_KEEP_SEASONS
 
 
 @app.get("/api/app-settings")
 def get_app_settings():
-    return {"autosave_enabled": is_autosave_enabled(), "autosave_slot_name": get_autosave_slot_name() if CURRENT_STATE else None}
+    return {"autosave_enabled": is_autosave_enabled(), "autosave_slot_name": get_autosave_slot_name() if CURRENT_STATE else None,
+            "replay_keep_seasons": apply_replay_setting()}
 
 
 @app.post("/api/app-settings")
 def update_app_settings(req: AppSettingsRequest):
     if req.autosave_enabled is not None:
         db.set_app_setting("autosave_enabled", bool(req.autosave_enabled))
+    if req.replay_keep_seasons is not None and int(req.replay_keep_seasons) in REPLAY_KEEP_CHOICES:
+        db.set_app_setting("replay_keep_seasons", int(req.replay_keep_seasons))
+        apply_replay_setting()
+        if CURRENT_STATE is not None:
+            engine.trim_old_replays(engine.current_year)
     return get_app_settings()
 
 

@@ -208,6 +208,10 @@ def start(data_dir, quiet=True):
     _main = main
     main.RESTORE_AFTER_FAILURE = _restore_after_failure
     main.on_startup()
+    try:
+        main.apply_replay_setting()
+    except Exception:
+        pass
     _routes.clear()
     for method, path, fn in main.app.route_list:
         if not path.startswith("/api/"):
