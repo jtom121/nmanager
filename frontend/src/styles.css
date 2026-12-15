@@ -2,9 +2,10 @@
    Bundled with the game (src/fonts, open licenses included there) instead of
    loaded from Google Fonts, so the game looks the same offline. Same
    families and weights the app always used. */
-@font-face{ font-family: 'Inter'; font-style: normal; font-weight: 400; font-display: swap; src: url('./fonts/Inter-Regular.woff2') format('woff2'); }
-@font-face{ font-family: 'Inter'; font-style: normal; font-weight: 500; font-display: swap; src: url('./fonts/Inter-Medium.woff2') format('woff2'); }
-@font-face{ font-family: 'Inter'; font-style: normal; font-weight: 600; font-display: swap; src: url('./fonts/Inter-SemiBold.woff2') format('woff2'); }
+/* Inter Tight, medium: ordinary (400) text uses the medium cut too. */
+@font-face{ font-family: 'Inter Tight'; font-style: normal; font-weight: 400; font-display: swap; src: url('./fonts/InterTight-Medium.woff2') format('woff2'); }
+@font-face{ font-family: 'Inter Tight'; font-style: normal; font-weight: 500; font-display: swap; src: url('./fonts/InterTight-Medium.woff2') format('woff2'); }
+@font-face{ font-family: 'Inter Tight'; font-style: normal; font-weight: 600; font-display: swap; src: url('./fonts/InterTight-SemiBold.woff2') format('woff2'); }
 @font-face{ font-family: 'Saira Condensed'; font-style: normal; font-weight: 600; font-display: swap; src: url('./fonts/SairaCondensed-SemiBold.woff') format('woff'); }
 @font-face{ font-family: 'Saira Condensed'; font-style: normal; font-weight: 700; font-display: swap; src: url('./fonts/SairaCondensed-Bold.woff') format('woff'); }
 
@@ -42,7 +43,7 @@
   --bg-base: #17171a;
 
   --font-pixel: 'Saira Condensed', sans-serif;
-  --font-body: 'Inter', sans-serif;
+  --font-body: 'Inter Tight', sans-serif;
 }
 
 *{ box-sizing: border-box; }
@@ -699,7 +700,7 @@ button:focus-visible, a:focus-visible{
   border: 0;
   border-radius: 0;
   padding: 0;
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Tight', sans-serif;
   line-height: 1.55;
 }
 
@@ -711,7 +712,7 @@ button:focus-visible, a:focus-visible{
 }
 
 .np-edition {
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Tight', sans-serif;
   font-size: 0.8rem;
   letter-spacing: 0.08em;
   color: var(--blue-text);
@@ -730,7 +731,7 @@ button:focus-visible, a:focus-visible{
 }
 
 .np-subhead {
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Tight', sans-serif;
   font-size: 0.9rem;
   color: var(--blue-text);
 }
@@ -782,7 +783,7 @@ button:focus-visible, a:focus-visible{
 }
 
 .np-category {
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Tight', sans-serif;
   font-weight: 600;
   font-size: 0.75rem;
   letter-spacing: 0.08em;
@@ -838,7 +839,7 @@ button:focus-visible, a:focus-visible{
 
 .np-footer {
   text-align: left;
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Tight', sans-serif;
   font-size: 0.8rem;
   color: var(--blue-text);
   padding: 0.75rem 0 0;
