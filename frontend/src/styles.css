@@ -936,6 +936,21 @@ table.schedule-table td:nth-child(3){ white-space: nowrap; }
   margin: 0;
   overflow-wrap: anywhere;
 }
+/* Driver page sections (NMBeta 0.0.14.0): summary line, tabs, career tiles. */
+.driver-summary-line{ color: var(--blue-text); font-size: 0.95rem; margin: 0.5rem 0 0.1rem; }
+.driver-tabs{ display: flex; gap: 1.1rem; border-bottom: 1px solid var(--panel-light); margin: 0.5rem 0 0.9rem; overflow-x: auto; }
+.driver-tabs button{
+  background: none; border: none; padding: 0.4rem 0; cursor: pointer; white-space: nowrap;
+  font-family: var(--font-pixel); font-weight: 600; font-size: 1.1rem; letter-spacing: 0.02em; color: var(--white);
+}
+.driver-tabs button:hover{ color: var(--gold); }
+.driver-tabs button.active{ color: var(--gold); box-shadow: inset 0 -2px 0 var(--gold); }
+.driver-tabs button small{ color: var(--blue-text); font-size: 0.8rem; margin-left: 0.25rem; }
+.driver-tiles-label{ font-size: 0.75rem; letter-spacing: 0.06em; color: var(--blue-text); margin: 0 0 0.35rem; }
+.driver-tiles{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.45rem; margin: 0 0 0.75rem; max-width: 32rem; }
+.driver-tile{ background: rgba(0, 0, 0, 0.25); border-radius: 6px; padding: 0.5rem 0.2rem; text-align: center; }
+.driver-tile b{ display: block; font-family: var(--font-pixel); font-weight: 700; font-size: 1.45rem; line-height: 1.1; color: var(--gold); }
+.driver-tile i{ font-style: normal; font-size: 0.72rem; letter-spacing: 0.05em; color: var(--blue-text); }
 .driver-profile-grid{
   display: grid;
   grid-template-columns: 1fr 1fr;

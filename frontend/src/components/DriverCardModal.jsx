@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../api/client';
-import { useApiData } from '../api/useApiData';
+import { useApiData, useSeriesInfo } from '../api/useApiData';
 import { Loading, ErrorBox } from './Common';
 import NumberBadge from './NumberBadge';
 import LowerSeriesStatsSections from './LowerSeriesStatsSections';
@@ -70,7 +70,7 @@ function carText(number, status) {
  * (team, manufacturer, car, series, born, home, family) beside Ratings.
  * Retired drivers have no ratings, so their biography runs full width.
  */
-export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver }) {
+export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, belowHeader = null, hideDetails = false }) {
   const bio = driver.bio || {};
   const card = driver.card || {};
   const showRatings = !bio.is_retired && driver.ratings;
@@ -115,7 +115,8 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver }) {
         )}
         <h2 className={bio.is_retired ? 'driver-profile-name inactive' : 'driver-profile-name'}>{driver.name}</h2>
       </div>
-      <div className={showRatings ? 'driver-profile-grid' : 'driver-profile-grid single'}>
+      {belowHeader}
+      {!hideDetails && <div className={showRatings ? 'driver-profile-grid' : 'driver-profile-grid single'}>
         <div className="driver-profile-col">
           <div className="driver-profile-heading">BIOGRAPHY</div>
           {rows.map(([label, value]) => (
@@ -133,7 +134,148 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver }) {
             ))}
           </div>
         )}
+      </div>}
+    </div>
+  );
+}
+
+const DRIVER_TABS = [['overview', 'Overview'], ['stats', 'Stats'], ['wins', 'Wins'], ['history', 'History']];
+
+function winLists(driver) {
+  return Object.keys(driver).filter((k) => k.endsWith('_series_wins') && Array.isArray(driver[k]));
+}
+
+/**
+ * A driver's page / pop-up, in sections picked by the tabs under the name:
+ * Overview (biography, ratings, accomplishments), Stats, Wins and History.
+ * `cupStats` is the Cup Series stats section (the pop-up and the History
+ * page's lookup lay its table out a little differently).
+ */
+export function DriverSections({ driver, onOpenTeam, onOpenDriver, cupStats }) {
+  const seriesInfo = useSeriesInfo();
+  const [tab, setTab] = useState('overview');
+  const [shownFor, setShownFor] = useState(driver.name);
+  if (shownFor !== driver.name) { setShownFor(driver.name); setTab('overview'); }
+
+  const bio = driver.bio || {};
+  const card = driver.card || {};
+  const winCount = (driver.career_wins || []).length + (driver.other_wins || []).length
+    + winLists(driver).reduce((n, k) => n + driver[k].length, 0);
+  const historyCount = (driver.history_events || []).length;
+
+  // One line under the name: team, car, manufacturer, age.
+  const team = bio.team && !['Free Agent', 'None', 'N/A', 'Unsigned', 'Retired'].includes(bio.team) ? bio.team : null;
+  const hasCar = card.car_number !== null && card.car_number !== undefined && card.car_number !== '';
+  const summary = (bio.is_retired
+    ? [bio.retired_year ? `Retired ${bio.retired_year}` : 'Retired', bio.age != null ? `Age ${bio.age}` : null]
+    : [team || (bio.team === 'Free Agent' ? 'Free Agent' : null), hasCar ? `#${card.car_number}` : null,
+      bio.manufacturer && bio.manufacturer !== 'Unknown' ? bio.manufacturer : null,
+      card.series && card.series !== 'NASCAR Cup Series' ? card.series : null,
+      bio.age != null ? `Age ${bio.age}` : null]).filter(Boolean).join(' \u00b7 ');
+
+  // Career tiles: the Cup Series, or (never in Cup) his busiest series.
+  let tiles = null;
+  let tilesLabel = 'CUP SERIES CAREER';
+  if ((driver.career_totals?.starts || 0) > 0) {
+    tiles = driver.career_totals;
+  } else {
+    const others = Object.entries(driver.other_series_career_totals || {}).filter(([, t]) => (t?.starts || 0) > 0);
+    others.sort((a, b) => (b[1].starts || 0) - (a[1].starts || 0));
+    if (others.length) {
+      tiles = others[0][1];
+      tilesLabel = `${seriesInfo.name(others[0][0]).toUpperCase()} CAREER`;
+    }
+  }
+
+  const tabs = (
+    <>
+      {summary && <div className="driver-summary-line">{summary}</div>}
+      <div className="driver-tabs" role="tablist">
+        {DRIVER_TABS.map(([key, label]) => {
+          const count = key === 'wins' ? winCount : key === 'history' ? historyCount : 0;
+          return (
+            <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>
+              {label}{count > 0 && <small>{count}</small>}
+            </button>
+          );
+        })}
       </div>
+      {tab === 'overview' && tiles && (
+        <>
+          <div className="driver-tiles-label">{tilesLabel}</div>
+          <div className="driver-tiles">
+            {[['STARTS', tiles.starts], ['WINS', tiles.wins], ['TOP 10S', tiles.top10], ['TITLES', tiles.championships]].map(([l, v]) => (
+              <div key={l} className="driver-tile"><b>{v || 0}</b><i>{l}</i></div>
+            ))}
+          </div>
+        </>
+      )}
+    </>
+  );
+
+  return (
+    <div>
+      <DriverProfileTop driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver}
+        belowHeader={tabs} hideDetails={tab !== 'overview'} />
+
+      {tab === 'overview' && (driver.accomplishments || []).length > 0 && (
+        <div>
+          <div className="section-heading">ACCOMPLISHMENTS</div>
+          <ul className="list-clean">
+            {driver.accomplishments.map((a, idx) => <li key={idx}>{a}</li>)}
+          </ul>
+        </div>
+      )}
+
+      {tab === 'stats' && (
+        <>
+          {cupStats}
+          <LowerSeriesStatsSections rows={driver.other_series_yearly_stats} totals={driver.other_series_career_totals} />
+          {!cupStats && !(driver.other_series_yearly_stats || []).length && <p className="muted">No starts yet.</p>}
+        </>
+      )}
+
+      {tab === 'wins' && (
+        <>
+          {(driver.career_wins || []).length > 0 && (
+            <div>
+              <div className="section-heading">CUP SERIES WINS ({driver.career_wins.length})</div>
+              <ul className="list-clean">
+                {driver.career_wins.map((w, idx) => (
+                  <li key={idx}>{w.year} — {w.race_name || w.track}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {(driver.other_wins || []).length > 0 && (
+            <div>
+              <div className="section-heading">EXHIBITION WINS ({driver.other_wins.length})</div>
+              <ul className="list-clean">
+                {driver.other_wins.map((w, idx) => (
+                  <li key={idx}>{w.year} — {w.event}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <LowerSeriesWinsSections driver={driver} />
+          {winCount === 0 && <p className="muted">No wins yet.</p>}
+        </>
+      )}
+
+      {tab === 'history' && (
+        historyCount > 0 ? (
+          <div>
+            <div className="section-heading">DRIVER HISTORY</div>
+            <ul className="list-clean">
+              {driver.history_events.map((e, idx) => (
+                <li key={idx}>
+                  {e.year}{e.race_number ? ` (Race ${e.race_number})` : ''} — {e.text}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : <p className="muted">Nothing here yet.</p>
+      )}
     </div>
   );
 }
@@ -363,9 +505,8 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
 
         {driver && !editing && (
           <div>
-            <DriverProfileTop driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver} />
-
-            {(driver.yearly_stats.length > 0 || (driver.career_totals?.starts || 0) > 0) && (
+            <DriverSections driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver}
+              cupStats={(driver.yearly_stats.length > 0 || (driver.career_totals?.starts || 0) > 0) ? ((
               <div>
                 <div className="section-heading">CUP SERIES STATS</div>
                 <CareerTotalsLine totals={driver.career_totals} />
@@ -402,57 +543,7 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
                 </div>
                 )}
               </div>
-            )}
-
-            <LowerSeriesStatsSections rows={driver.other_series_yearly_stats} totals={driver.other_series_career_totals} />
-
-            {(driver.accomplishments.length > 0 || driver.career_wins.length > 0) && (
-              <div>
-                <div className="section-heading">ACCOMPLISHMENTS</div>
-                {driver.accomplishments.length > 0 && (
-                  <ul className="list-clean">
-                    {driver.accomplishments.map((a, idx) => <li key={idx}>{a}</li>)}
-                  </ul>
-                )}
-
-                {driver.career_wins.length > 0 && (
-                  <div>
-                    <div className="section-heading" style={{ fontSize: '1.1rem' }}>CUP SERIES WINS ({driver.career_wins.length})</div>
-                    <ul className="list-clean">
-                      {driver.career_wins.map((w, idx) => (
-                        <li key={idx}>{w.year} — {w.race_name || w.track}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {driver.other_wins && driver.other_wins.length > 0 && (
-              <div>
-                <div className="section-heading">EXHIBITION WINS ({driver.other_wins.length})</div>
-                <ul className="list-clean">
-                  {driver.other_wins.map((w, idx) => (
-                    <li key={idx}>{w.year} — {w.event}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            <LowerSeriesWinsSections driver={driver} />
-
-            {driver.history_events && driver.history_events.length > 0 && (
-              <div>
-                <div className="section-heading">DRIVER HISTORY</div>
-                <ul className="list-clean">
-                  {driver.history_events.map((e, idx) => (
-                    <li key={idx}>
-                      {e.year}{e.race_number ? ` (Race ${e.race_number})` : ''} — {e.text}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            )) : null} />
           </div>
         )}
 

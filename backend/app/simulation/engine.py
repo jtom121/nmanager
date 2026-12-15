@@ -22985,6 +22985,15 @@ def get_driver_data(driver_name):
     return next((d for d in drivers if d["name"] == driver_name), None)
 
 
+# Driver History lines with nowhere else to come from (a comeback).
+driver_timeline_notes = {}
+
+
+def add_driver_timeline_note(name, text, kind="note", year=None, order=-4):
+    driver_timeline_notes.setdefault(name, []).append(
+        {"year": current_year if year is None else year, "type": kind, "text": text, "order": order})
+
+
 def unretire_driver(driver_name):
     """Bring a retired driver back as an active free agent. Restores
     ratings/gender/family from their retired-driver record when available
@@ -23037,6 +23046,12 @@ def unretire_driver(driver_name):
         free_agents.append(driver_name)
     if record.get("stats"):
         career_stats[driver_name] = record["stats"]
+    if isinstance(record.get("retired_year"), int):
+        reason = record.get("reason") or "Retired"
+        add_driver_timeline_note(driver_name, {"Stepped away from racing": "Stepped away from racing.",
+                                               "Unsigned retirement": "Retired after going unsigned."}.get(reason, "Retired."),
+                                 "retirement", year=record["retired_year"], order=1000)
+    add_driver_timeline_note(driver_name, "Came out of retirement.", "unretired")
     return new_driver
 
 
@@ -31260,7 +31275,7 @@ def get_driver_history_events(driver_name):
             "year": change["year"],
             "race_number": None,
             "type": "team_change",
-            "text": f"Joined {change['team']}.",
+            "text": f"Joined {change['team'].rstrip('.')}.",
         })
 
     for item in suspension_history:

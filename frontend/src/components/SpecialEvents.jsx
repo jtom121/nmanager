@@ -140,14 +140,13 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>CLASS WINNERS</div>
           <div className="table-scroll" style={{ marginBottom: '1rem' }}>
             <table>
-              <thead><tr><th>Class</th><th>Car</th><th>Winner</th></tr></thead>
+              <thead><tr><th>Class</th><th>Winner</th></tr></thead>
               <tbody>
                 {(result.classes || []).map((c) => {
                   const r = (result.results || []).find((x) => x.driver === c.winner) || { driver: c.winner };
                   return (
                     <tr key={c.key}>
                       <td>{c.class}</td>
-                      <td className="muted">{c.car_rating} rating · {c.entries} cars</td>
                       <td><Badge r={r} /> <DriverNameLink name={c.winner} onOpen={openDriver} /></td>
                     </tr>
                   );

@@ -3,12 +3,10 @@ import { api } from '../../api/client';
 import { Loading, ErrorBox, EmptyState, LookupIndex } from '../../components/Common';
 import { useApiData } from '../../api/useApiData';
 import { TeamNameLink } from '../../components/TeamCardModal';
-import { DriverProfileTop } from '../../components/DriverCardModal';
+import { DriverSections } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import NumberBadge from '../../components/NumberBadge';
-import LowerSeriesStatsSections from '../../components/LowerSeriesStatsSections';
 import CareerTotalsLine from '../../components/CareerTotalsLine';
-import LowerSeriesWinsSections from '../../components/LowerSeriesWinsSections';
 
 export default function DriverLookup() {
   const [query, setQuery] = useState('');
@@ -91,9 +89,8 @@ export default function DriverLookup() {
           <div className="cta-row" style={{ marginTop: '0.5rem' }}>
             <button className="cta secondary" onClick={() => { setDriver(null); setQuery(''); }}>ALL DRIVERS</button>
           </div>
-          <DriverProfileTop driver={driver} onOpenTeam={openTeam} onOpenDriver={loadDriver} />
-
-          {(driver.yearly_stats.length > 0 || (driver.career_totals?.starts || 0) > 0) && (
+          <DriverSections driver={driver} onOpenTeam={openTeam} onOpenDriver={loadDriver}
+            cupStats={(driver.yearly_stats.length > 0 || (driver.career_totals?.starts || 0) > 0) ? ((
             <div>
               <div className="section-heading">CUP SERIES STATS</div>
               <CareerTotalsLine totals={driver.career_totals} />
@@ -130,57 +127,7 @@ export default function DriverLookup() {
               </div>
               )}
             </div>
-          )}
-
-          <LowerSeriesStatsSections rows={driver.other_series_yearly_stats} totals={driver.other_series_career_totals} />
-
-          {(driver.accomplishments.length > 0 || driver.career_wins.length > 0) && (
-            <div>
-              <div className="section-heading">ACCOMPLISHMENTS</div>
-              {driver.accomplishments.length > 0 && (
-                <ul className="list-clean">
-                  {driver.accomplishments.map((a, idx) => <li key={idx}>{a}</li>)}
-                </ul>
-              )}
-
-              {driver.career_wins.length > 0 && (
-                <div>
-                  <div className="section-heading" style={{ fontSize: '1.1rem' }}>CUP SERIES WINS ({driver.career_wins.length})</div>
-                  <ul className="list-clean">
-                    {driver.career_wins.map((w, idx) => (
-                      <li key={idx}>{w.year} — {w.race_name || w.track}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
-
-          {driver.other_wins && driver.other_wins.length > 0 && (
-            <div>
-              <div className="section-heading">EXHIBITION WINS ({driver.other_wins.length})</div>
-              <ul className="list-clean">
-                {driver.other_wins.map((w, idx) => (
-                  <li key={idx}>{w.year} — {w.event}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <LowerSeriesWinsSections driver={driver} />
-
-          {driver.history_events && driver.history_events.length > 0 && (
-            <div>
-              <div className="section-heading">DRIVER HISTORY</div>
-              <ul className="list-clean">
-                {driver.history_events.map((e, idx) => (
-                  <li key={idx}>
-                    {e.year}{e.race_number ? ` (Race ${e.race_number})` : ''} — {e.text}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          )) : null} />
 
           <Modals />
         </div>

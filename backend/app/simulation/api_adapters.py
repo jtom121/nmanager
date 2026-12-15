@@ -4519,7 +4519,7 @@ def api_driver_lookup(driver_name: str):
         "ev_series_wins": engine.get_driver_lower_series_wins(driver_name, "ev"),
         "junior_series_wins": engine.get_driver_lower_series_wins(driver_name, "junior"),
         **{f"{key}_series_wins": engine.get_driver_lower_series_wins(driver_name, key) for key in engine.EXTRA_SERIES_KEYS},
-        "history_events": engine.get_driver_history_events(driver_name),
+        "history_events": driver_history_events(driver_name),
         "accomplishments": accomplishments,
         "scouting_report": scouting_report,
         "ratings": ratings,
@@ -13676,3 +13676,285 @@ def api_paint_schemes(year, series):
     if series != "cup" and series not in engine.ALL_LOWER_SERIES_KEYS:
         return None, "Unknown series."
     return {"year": int(year), "series": series, "drivers": engine.paint_schemes(series, int(year))}, None
+
+
+
+# --- Driver History: career moves, debuts, retirements, fights ------------
+
+def _history_series_keys():
+    """Every series a driver can have a career in (not Cup, tournaments or
+    IROC-style invitationals), on or off."""
+    keys = []
+    for k in tuple(engine.ALL_LOWER_SERIES_KEYS) + tuple(engine.EXTRA_SERIES_KEYS):
+        if k in keys or engine.is_tournament(k) or engine.extra_series_roster(k) == "iroc" or engine.is_olympics(k):
+            continue
+        keys.append(k)
+    return keys
+
+
+def _series_label(key):
+    return "Cup Series" if key == "cup" else engine.get_series_name(key)
+
+
+def _cup_full_time(name, year, bridge=True):
+    if year == engine.current_year:
+        team, seat = engine.find_team_and_seat(name)
+        if team and seat and engine.is_full_time_seat(seat):
+            return True
+        if not engine.race_history:
+            return False
+        races = [r for r in engine.race_history if r]
+    else:
+        races = [r for r in engine.race_winner_history.get(year) or [] if r]
+    if not races:
+        return False
+    starts = sum(1 for race in races if any(r.get("driver") == name for r in race.get("results") or []))
+    # Races he sat out hurt or suspended still count as his.
+    for item in list(engine.injury_history or []) + list(engine.suspension_history or []):
+        if item.get("driver") == name and item.get("year") == year and not item.get("career_ending"):
+            missed = item.get("races_missed", item.get("races", 0))
+            starts += missed if isinstance(missed, int) else 0
+    if starts >= max(1, round(len(races) * 0.6)):
+        return True
+    # A long absence (benched, sidelined) in the middle of the same ride
+    # isn't a lost ride: same team the years before and after.
+    yearly = engine.driver_yearly_stats.get(name) or {}
+    team = (yearly.get(year) or {}).get("team")
+    if starts and team and team not in ("Free Agent", "N/A"):
+        before, after = (yearly.get(year - 1) or {}).get("team"), (yearly.get(year + 1) or {}).get("team")
+        if after is None and year + 1 == engine.current_year:
+            after = engine.get_driver_team_name(name)
+        return (bridge and before == team and after == team
+                and _cup_full_time(name, year - 1, False) and _cup_full_time(name, year + 1, False))
+    return False
+
+
+def _main_series(name, year, keys):
+    """The series a driver raced full-time in `year` (Cup first, then the
+    highest series on the ladder), or None."""
+    if _cup_full_time(name, year):
+        return "cup"
+    best = None
+    for k in keys:
+        row = (engine.lower_series_standings_dict(k).get(year) or {}).get(name)
+        full = None
+        if isinstance(row, dict) and row.get("starts"):
+            full = bool(row.get("full_time", True))
+        elif year == engine.current_year and not (engine.lower_series_standings_dict(k).get(year) or {}):
+            full = name in _series_full_timers(k, year)   # before its season starts
+        if full:
+            rank = (_ladder_rank(k), -((row or {}).get("starts") or 0))
+            if best is None or rank < best[0]:
+                best = (rank, k)
+    return best[1] if best else None
+
+
+def _move_text(name, old, new):
+    if new == "cup" or (old in SERIES_LADDER_RANK and new in SERIES_LADDER_RANK):
+        verb = "Moved up to" if _ladder_rank(new) < _ladder_rank(old) else "Moved down to"
+    elif new in SERIES_LADDER_RANK:
+        verb = "Moved up to"
+    else:
+        verb = "Moved to"
+    return f"{verb} the {_series_label(new)} full-time"
+
+
+def _names_event(ev, name):
+    driver = ev.get("driver")
+    if driver:
+        return driver == name
+    text = ev.get("text") or ""
+    return bool(re.match(re.escape(name) + r"(?![\w.'-]| Jr\.| Sr\.| I)", text))
+
+
+_RETIRE_REASON_TEXT = {
+    "Stepped away from racing": "Stepped away from racing.",
+    "Unsigned retirement": "Retired after going unsigned.",
+    "Retired": "Retired.",
+    "Career-ending injury": "Retired after a career-ending injury.",
+}
+
+
+def driver_history_events(name):
+    """Driver History: the engine's feed (team changes, suspensions,
+    injuries, flips, photo finishes, DQs, Hall of Fame) plus series debuts,
+    contract extensions, series moves, lost rides, retirements and comebacks,
+    farewell seasons, team ownership and post-race fights."""
+    events = list(engine.get_driver_history_events(name))
+    his = engine.get_pronoun(name, "possessive")
+    real = name in getattr(engine, "REAL_LIFE_DRIVER_NAMES", set())
+    start = getattr(engine, "league_start_year", 2027)
+    keys = _history_series_keys()
+
+    def add(year, kind, text, race_number=None, order=None):
+        if year is None:
+            return
+        events.append({"year": year, "race_number": race_number, "type": kind, "text": text,
+                       "order": order if order is not None else (race_number or 0)})
+
+    # Series debuts.
+    for item in engine.get_completed_race_stream():
+        row = next((r for r in (item["race"].get("results") or []) if r.get("driver") == name), None)
+        if row:
+            if not (real and item["year"] == start):
+                race = item["race"].get("race_name") or item["race"].get("track") or "a race"
+                add(item["year"], "debut", f"Made {his} Cup Series debut in the {race} (finished {engine.ordinal(row.get('position') or 0)}).",
+                    item["race_number"])
+            break
+    # A real-life driver's career began before the league: no "debut" in a
+    # series at or below the highest one he raced in its first season
+    # (Corey Heim, a Cup driver in 2027, had long since raced Trucks).
+    start_rank = None
+    if real:
+        if any(r.get("driver") == name for race in engine.race_winner_history.get(start) or [] if race
+               for r in race.get("results") or []):
+            start_rank = 0
+        for k in keys:
+            if k in SERIES_LADDER_RANK and ((engine.lower_series_standings_dict(k).get(start) or {}).get(name) or {}).get("starts"):
+                start_rank = min(start_rank if start_rank is not None else 9, SERIES_LADDER_RANK[k])
+    for k in keys:
+        if start_rank is not None and k in SERIES_LADDER_RANK and SERIES_LADDER_RANK[k] >= start_rank:
+            continue
+        st = engine.lower_series_standings_dict(k) or {}
+        years = sorted(y for y, rows in st.items() if isinstance(y, int) and isinstance((rows or {}).get(name), dict)
+                       and (rows or {}).get(name).get("starts"))
+        if not years or (real and years[0] == start):
+            continue
+        y = years[0]
+        log = st[y][name].get("finish_log") or (engine.archived_finish_logs(k, y) or {}).get(name) or []
+        where, number = "", None
+        if log:
+            idx, fin = log[0][0], log[0][1]
+            races = ((engine.lower_series_race_archive.get(y) or {}).get(k) or [])
+            if not races and y == engine.current_year:
+                try:
+                    races = engine.lower_series_results_history_list(k) or []
+                except Exception:
+                    races = []
+            race = races[idx] if 0 <= idx < len(races) and races[idx] else {}
+            track = race.get("race_name") or race.get("track")
+            pos = fin.get("p") if isinstance(fin, dict) else fin
+            if track:
+                where = f" at {track}" + (f" (finished {engine.ordinal(pos)})" if isinstance(pos, int) else "")
+            number = idx + 1
+        add(y, "debut", f"Made {his} {_series_label(k)} debut{where}.", None, order=number or 0)
+
+    # Offseason moves from the silly season log (year = the offseason after
+    # that season; shown at the start of the season it was for).
+    freed = {}
+    retired_years = set()
+    for year, evs in sorted((engine.silly_season_history or {}).items()):
+        for ev in evs or []:
+            if not isinstance(ev, dict) or not _names_event(ev, name):
+                continue
+            cat, text = ev.get("category"), ev.get("text") or ""
+            if cat == "extension":
+                m = re.search(r"for (\d+) years?", text)
+                length = f" for {m.group(1)} more year{'s' if m.group(1) != '1' else ''}" if m else ""
+                car = f" in the #{ev['number']} car" if ev.get("number") else ""
+                add(year + 1, "contract", f"Re-signed with {ev.get('team') or 'the team'}{car}{length}.", order=-2)
+            elif cat == "free_agent" and "becomes a free agent" in text:
+                rest = text.split("becomes a free agent", 1)[1].strip().rstrip(".")
+                freed[year] = f"Became a free agent{(' ' + rest) if rest else ''}."
+            elif cat == "retirement" and "announces" in text and "final season" in text:
+                m = re.search(r"announces (\d{4})", text)
+                if m:
+                    add(year + 1, "farewell", f"Announced {m.group(1)} would be {his} final season.", order=-3)
+            elif cat in ("retirement", "prospect_retirement") and "has retired" in text:
+                retired_years.add(year)
+                add(year, "retirement", "Retired after going unsigned." if "unsigned" in text
+                    else f"Retired after {his} announced final season." if "final season" in text else "Retired.", order=1000)
+
+    # Retirement record (also catches mid-season and lower-series exits).
+    record = next((r for r in engine.retired_drivers_history if r.get("name") == name), None)
+    if record and isinstance(record.get("retired_year"), int) and record["retired_year"] not in retired_years:
+        retired_years.add(record["retired_year"])
+        reason = record.get("reason") or "Retired"
+        text = _RETIRE_REASON_TEXT.get(reason) or (
+            f"Retired after {his} announced final season." if "announced" in reason else "Retired.")
+        add(record["retired_year"], "retirement", text, order=1000)
+    for note in (engine.driver_timeline_notes or {}).get(name) or []:
+        if note.get("type") == "retirement":
+            if note.get("year") in retired_years:
+                continue
+            retired_years.add(note.get("year"))
+        add(note.get("year"), note.get("type") or "note", note.get("text") or "", order=note.get("order", -4))
+
+    # Year by year: series moves, lost rides, part-time farewell seasons.
+    years = set()
+    for y in (engine.driver_yearly_stats.get(name) or {}):
+        years.add(y)
+    for k in keys:
+        for y, rows in (engine.lower_series_standings_dict(k) or {}).items():
+            if isinstance(y, int) and name in (rows or {}):
+                years.add(y)
+    if engine.get_driver_data(name) or engine.get_lower_series_source(name):
+        years.add(engine.current_year)
+    years = sorted(y for y in years if isinstance(y, int) and y <= engine.current_year)
+    # (The Senior Series is for retired drivers: not a career move.)
+    career_keys = [k for k in keys if engine.extra_series_roster(k) != "senior"]
+    main = {y: _main_series(name, y, career_keys) for y in years}
+    source = engine.get_driver_data(name) or engine.get_lower_series_source(name) or record or {}
+    age_now = source.get("age")
+    for y in years:
+        if y + 1 not in main:
+            continue
+        old, new = main[y], main[y + 1]
+        if old and new and old != new:
+            text = _move_text(name, old, new)
+            if old == "cup" and y in freed:
+                text = f"After losing {his} Cup ride, {text[0].lower()}{text[1:]}"
+                freed.pop(y)
+            add(y + 1, "series_move", text + ".", order=-1)
+        elif old and not new and y not in retired_years:
+            aged = (old == "junior" and isinstance(age_now, int)
+                    and age_now - (engine.current_year - (y + 1)) > engine.JUNIOR_SERIES_MAX_AGE)
+            if y in freed:
+                add(y + 1, "free_agent", freed.pop(y), order=-1)
+            elif aged:
+                add(y + 1, "series_move", f"Aged out of the {_series_label(old)}.", order=-1)
+            else:
+                add(y + 1, "lost_ride", f"Lost {his} full-time {_series_label(old)} ride.", order=-1)
+        elif new and not old and any(main.get(p) == new for p in years if p < y):
+            add(y + 1, "series_move", f"Returned to a full-time ride in the {_series_label(new)}.", order=-1)
+    for y, text in freed.items():
+        add(y + 1, "free_agent", text, order=-1)
+    for y in retired_years:
+        if main.get(y) is None and main.get(y - 1):
+            prev = main[y - 1]
+            ran = (y in (engine.driver_yearly_stats.get(name) or {}) and prev == "cup") or any(
+                ((engine.lower_series_standings_dict(k).get(y) or {}).get(name) or {}).get("starts") for k in keys)
+            if ran:
+                add(y, "farewell", f"Ran a part-time final season.", order=999)
+
+    # Team ownership.
+    own = (engine.driver_team_ownership_history or {}).get(name)
+    if isinstance(own, dict) and own.get("team"):
+        add(own.get("year"), "ownership", f"Founded {own['team']}." if own.get("how") == "founded"
+            else f"Bought a stake in {own['team']} and became a driver-owner.", order=-2)
+
+    # Post-race fights.
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        fights = race.get("fight_events") if race.get("race_events_z") else \
+            [ev for ev in race.get("race_events") or [] if ev.get("tag") == "Fight"]
+        for ev in fights or []:
+            names = ev.get("drivers") or ([ev["driver"]] if ev.get("driver") else [])
+            if name in names:
+                others = [n for n in names if n != name]
+                race_name = race.get("race_name") or race.get("track") or "the race"
+                add(item["year"], "fight", (f"Got into a fight with {' and '.join(others)}" if others else "Got into a fight")
+                    + f" after the {race_name}.", item["race_number"], order=(item["race_number"] or 0) + 0.5)
+    for year, key, idx, race in _lower_series_saved_races():
+        for fight in race.get("fights") or []:
+            names = fight.get("drivers") or []
+            if name in names:
+                others = [n for n in names if n != name]
+                where = f"the {_series_label(key)} race at {race.get('track') or race.get('race_name') or 'the track'}"
+                add(year, "fight", (f"Got into a fight with {' and '.join(others)}" if others else "Got into a fight")
+                    + f" after {where}.", None, order=idx + 1.5)
+
+    events.sort(key=lambda e: (e.get("year") or 0, e.get("order", e.get("race_number") or 0)))
+    for e in events:
+        e.pop("order", None)
+    return events
