@@ -7636,6 +7636,25 @@ def count_caution_events(events):
     return sum(1 for ev in events or [] if ev.get("tag") == "Caution")
 
 
+def _z_text(blob):
+    """The JSON text of a packed blob: zlib bytes (as kept now), or the
+    base64 text older saves and JSON saves hold."""
+    if isinstance(blob, str):
+        blob = base64.b64decode(blob)
+    return zlib.decompress(blob).decode("utf-8")
+
+
+def _z_as_bytes(obj, key):
+    """A packed blob still held as base64 text, as bytes (a quarter
+    smaller)."""
+    blob = obj.get(key)
+    if isinstance(blob, str):
+        try:
+            obj[key] = base64.b64decode(blob)
+        except Exception:
+            pass
+
+
 def pack_archived_race_events(result):
     """A finished season's International/W/Senior/IROC/player-made race for
     the archive: its race_events as compressed JSON text (race_events_z,
@@ -7648,8 +7667,7 @@ def pack_archived_race_events(result):
         # Read by NASCAR Classics and Misc. Stats without unpacking.
         out["overtime_finish"] = any(ev.get("tag") == "Overtime" for ev in events)
         out["fight_events"] = [ev for ev in events if ev.get("tag") == "Fight"]
-        out["race_events_z"] = base64.b64encode(
-            zlib.compress(json.dumps(events, separators=(",", ":"), default=str).encode("utf-8"), 6)).decode("ascii")
+        out["race_events_z"] = zlib.compress(json.dumps(events, separators=(",", ":"), default=str).encode("utf-8"), 6)
     return out
 
 
@@ -7662,13 +7680,13 @@ def unpack_race_events(result):
     out = {k: v for k, v in result.items() if k not in ("race_events_z", "rows_z")}
     if result.get("race_events_z") and not result.get("race_events"):
         try:
-            events = json.loads(zlib.decompress(base64.b64decode(result["race_events_z"])).decode("utf-8"))
+            events = json.loads(_z_text(result["race_events_z"]))
         except Exception:
             events = []
         out["race_events"] = events if isinstance(events, list) else []
     if result.get("rows_z"):
         try:
-            out.update(json.loads(zlib.decompress(base64.b64decode(result["rows_z"])).decode("utf-8")))
+            out.update(json.loads(_z_text(result["rows_z"])))
         except Exception:
             pass
     return out
@@ -7692,8 +7710,7 @@ def pack_archived_race_rows(result, keys, keep_top=0):
     if not packed:
         return result
     out = {k: v for k, v in result.items() if k not in packed}
-    out["rows_z"] = base64.b64encode(
-        zlib.compress(json.dumps(packed, separators=(",", ":"), default=str).encode("utf-8"), 6)).decode("ascii")
+    out["rows_z"] = zlib.compress(json.dumps(packed, separators=(",", ":"), default=str).encode("utf-8"), 6)
     if keep_top and packed.get("results"):
         out["results"] = packed["results"][:keep_top]
     return out
@@ -8020,7 +8037,9 @@ def finish_lower_series_events(session, final_order, stage_winners, fastest_lap_
     if full:
         maybe_generate_photo_finish(session)
     build_race_lead_timeline(session)
-    session.setdefault("finish_order_on_track", list(final_order))
+    # Where they crossed the line: after a last-lap crash (which reorders
+    # race_results) the crashed cars come home behind the rest.
+    session.setdefault("finish_order_on_track", [r["driver"] for r in session["race_results"]])
     if fastest_lap_driver and fastest_lap_driver in by_name:
         row = by_name[fastest_lap_driver]
         last = (row["dnf_lap"] - 1) if _result_is_dnf(row) else race_laps
@@ -46885,6 +46904,9 @@ def pack_season_archives():
         if isinstance(value, SeasonArchive):
             globals()[name] = {k: v for k, v in value.items_transient()}
     pack_past_race_events(current_year)
+    pack_past_finish_logs(current_year)
+    pack_past_special_events(current_year)
+    compact_past_seasons(current_year)
 
 
 def pack_past_race_events(before_year):
@@ -46919,6 +46941,20 @@ def _rename_in_packed_events(old_name, new_name):
     for by_series in (lower_series_race_archive or {}).values():
         for races in (by_series or {}).values():
             walk(races, False)
+    # Packed finish logs (keyed by driver name) and past exhibition events.
+    for store in (finish_log_archive or {}).values():
+        for y, blob in list(store.items()):
+            logs = _unpack_json(blob)
+            if old_name in logs:
+                logs[new_name] = logs.pop(old_name)
+                store[y] = _pack_json(logs)
+    for by_year in (special_event_results or {}).values():
+        for y, res in list((by_year or {}).items()):
+            if res and res.get("race_events_z"):
+                full = unpack_race_events(res)
+                text = json.dumps(full, default=str)
+                if old_name in text:
+                    by_year[y] = pack_archived_race_events(json.loads(text.replace(old_name, new_name)))
 
 
 def pack_season_archives_before(year):
@@ -48384,8 +48420,6 @@ def special_event_wins(driver_name):
                 team = next((t for t in r.get("teams") or [] if t.get("position") == 1), None)
                 if r.get("winner") == driver_name:
                     wins.append({"year": year, "event": "Prelude to the Dream"})
-                if team and driver_name in team.get("drivers", []):
-                    wins.append({"year": year, "event": f"Prelude to the Dream winning team ({team['team']}, {team['charity']})"})
             elif key == "six_hours":
                 for c in r.get("classes") or []:
                     if c.get("winner") == driver_name:
@@ -48481,7 +48515,15 @@ def _season_races_for(series, year):
         season = ((lower_series_race_archive or {}).get(year) or {}).get(series) or []
     for race in season or []:
         if race:
-            out.append((race, race.get("full_results") or race.get("results") or []))
+            # A finished season's tables are packed (rows_z): unpack this
+            # race's for the moment it's read.
+            full = race
+            if race.get("rows_z"):
+                try:
+                    full = json.loads(_z_text(race["rows_z"]))
+                except Exception:
+                    full = race
+            out.append((race, full.get("full_results") or full.get("results") or []))
     return out
 
 
@@ -48608,3 +48650,184 @@ def paint_scheme_seasons():
         if keys:
             years[y] = keys
     return years
+
+
+
+# --- Long leagues on phones (NMBeta 0.0.13.6) ---------------------------------
+# A finished season's race-by-race finish logs (each standings row's
+# finish_log, read only by that season's standings grid) are kept as one
+# compressed blob per series and year: {series: {year: base64 zlib JSON
+# {driver: log}}}. With every series on they were about a quarter of a
+# 50-season league's memory.
+finish_log_archive = {}
+
+
+def _pack_json(value):
+    return zlib.compress(json.dumps(value, separators=(",", ":"), default=str).encode("utf-8"), 6)
+
+
+def _unpack_json(blob):
+    return json.loads(_z_text(blob))
+
+
+def pack_past_finish_logs(before_year):
+    """Move every finished season's finish logs into finish_log_archive.
+    Idempotent (a season already packed has no finish_log left)."""
+    for series in ALL_LOWER_SERIES_KEYS:
+        try:
+            standings_dict = lower_series_standings_dict(series)
+        except Exception:
+            continue
+        for year, season in list((standings_dict or {}).items()):
+            if not isinstance(year, int) or year >= before_year or not isinstance(season, dict):
+                continue
+            logs = {name: row.pop("finish_log") for name, row in season.items()
+                    if isinstance(row, dict) and row.get("finish_log")}
+            if not logs:
+                continue
+            store = finish_log_archive.setdefault(series, {})
+            old = store.get(str(year))
+            if old:
+                merged = _unpack_json(old)
+                merged.update(logs)
+                logs = merged
+            store[str(year)] = _pack_json(logs)
+
+
+def archived_finish_logs(series, year):
+    """{driver: finish_log} of a packed season, or {}."""
+    blob = (finish_log_archive.get(series) or {}).get(str(year))
+    if not blob:
+        return {}
+    try:
+        return _unpack_json(blob)
+    except Exception:
+        return {}
+
+
+def pack_past_special_events(before_year):
+    """The exhibition events' lap-by-lap Race Events of past seasons, packed
+    like a past race's (race_events_z)."""
+    for key, by_year in (special_event_results or {}).items():
+        for y, result in list((by_year or {}).items()):
+            if str(y).isdigit() and int(y) < before_year and result and result.get("race_events"):
+                by_year[y] = pack_archived_race_events(result)
+
+
+
+# Past seasons repeat the same small values thousands of times: each result
+# row's number colors ({"bg", "border", "text"}) and short text (track,
+# series, team, status). After a save is loaded every copy is its own
+# object. compact_past_seasons() makes equal ones share a single object --
+# nothing changes for anything reading them (these are never edited in
+# place). About a quarter of a long league's archive.
+_SHARED_COLORS = {}
+_SHARED_TEXT = {}
+
+
+def _shared_colors(colors):
+    try:
+        key = (colors.get("bg"), colors.get("border"), colors.get("text"), len(colors))
+    except Exception:
+        return colors
+    if key[3] != 3:
+        return colors
+    found = _SHARED_COLORS.get(key)
+    if found is None:
+        _SHARED_COLORS[key] = colors
+        return colors
+    return found
+
+
+def _compact(obj, depth=0):
+    if depth > 12:
+        return obj
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, dict):
+                if "bg" in v and "text" in v and len(v) == 3:
+                    obj[k] = _shared_colors(v)
+                else:
+                    _compact(v, depth + 1)
+            elif isinstance(v, list):
+                _compact(v, depth + 1)
+            elif isinstance(v, str):
+                if len(v) <= 48:
+                    obj[k] = _SHARED_TEXT.setdefault(v, v)
+                elif k.endswith("_z"):
+                    _z_as_bytes(obj, k)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            if isinstance(v, (dict, list)):
+                _compact(v, depth + 1)
+            elif isinstance(v, str) and len(v) <= 48:
+                obj[i] = _SHARED_TEXT.setdefault(v, v)
+    return obj
+
+
+_COMPACTED_YEARS = set()
+
+
+def compact_past_seasons(before_year):
+    """Share equal colors and short text across every finished season's
+    archive and standings (once per season per session; cheap after)."""
+    if len(_SHARED_TEXT) > 400000:
+        _SHARED_TEXT.clear()
+    stores = [race_winner_history, lower_series_race_archive, special_event_results]
+    for k in ALL_LOWER_SERIES_KEYS:
+        try:
+            stores.append(lower_series_standings_dict(k))
+        except Exception:
+            pass
+    for name in ("clash_result_cache_history", "allstar_result_cache_history", "duel_result_cache_history"):
+        if isinstance(globals().get(name), dict):
+            stores.append(globals()[name])
+    for by_year in (finish_log_archive or {}).values():
+        for year in list((by_year or {}).keys()):
+            if isinstance(by_year[year], str):
+                try:
+                    by_year[year] = base64.b64decode(by_year[year])
+                except Exception:
+                    pass
+    _slim_past_cup_rows(before_year - 1)
+    for store in stores:
+        for year, season in list((store or {}).items()):
+            y = int(year) if str(year).isdigit() else None
+            if y is None or y >= before_year:
+                continue
+            tag = (id(store), y, id(season))
+            if tag in _COMPACTED_YEARS:
+                continue
+            _compact(season)
+            _COMPACTED_YEARS.add(tag)
+
+
+
+# Flags an older Cup result row leaves out when they're off: every reader
+# uses .get(), so a missing one reads the same as False/"". A row with ten
+# keys or fewer takes about 40% less memory (Python's small-dict size).
+_SLIM_ROW_FLAGS = ("rookie", "open_full_time", "status", "number_colors_alt",
+                   "number_colors_throwback", "fastest_lap")
+_SLIMMED_YEARS = set()
+
+
+def _slim_row(row):
+    if not isinstance(row, dict) or not any(k in row and not row[k] for k in _SLIM_ROW_FLAGS):
+        return row
+    return {k: v for k, v in row.items() if v or k not in _SLIM_ROW_FLAGS}
+
+
+def _slim_past_cup_rows(before_year):
+    """Cup seasons before `before_year`: result and stage rows without the
+    flags that are off (rebuilt, since a dict never shrinks in place)."""
+    for year, races in (race_winner_history or {}).items():
+        if not isinstance(year, int) or year >= before_year or (year, id(races)) in _SLIMMED_YEARS:
+            continue
+        for race in races or []:
+            if not isinstance(race, dict):
+                continue
+            for key in ("results", "stage_1_results", "stage_2_results", "stage_3_results", "dnq_results"):
+                rows = race.get(key)
+                if isinstance(rows, list):
+                    race[key] = [_slim_row(r) for r in rows]
+        _SLIMMED_YEARS.add((year, id(races)))

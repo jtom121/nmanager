@@ -1908,6 +1908,11 @@ def _lower_race_grid(series, year=None):
                     finishes.setdefault(row["driver"], [None] * len(weeks))[col] = cell
         return {"races": columns, "finishes": finishes}
     season = engine.lower_series_standings_dict(series).get(year) or {}
+    packed = {} if any((entry or {}).get("finish_log") for entry in season.values()) \
+        else engine.archived_finish_logs(series, year)
+    if packed:
+        # A finished season's logs are packed: read them back for this page.
+        season = {name: dict(entry or {}, finish_log=packed.get(name)) for name, entry in season.items()}
     if not any((entry or {}).get("finish_log") for entry in season.values()):
         return None
     wins = sorted((w for w in engine.lower_series_win_history.get(year) or [] if w.get("series") == series),
@@ -13580,7 +13585,7 @@ def api_special_event_results(key, year):
     res = engine.special_event_result(key, int(year))
     if not res:
         return None, "No results for that year."
-    return res, None
+    return engine.unpack_race_events(res), None
 
 
 def api_special_event_history(key):

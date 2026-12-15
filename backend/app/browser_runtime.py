@@ -226,6 +226,8 @@ def _json_default(obj):
         return obj.model_dump()
     if isinstance(obj, (set, frozenset, tuple)):
         return list(obj)
+    if isinstance(obj, (bytes, bytearray)):
+        return None   # a packed blob; never meant for the page
     return str(obj)
 
 

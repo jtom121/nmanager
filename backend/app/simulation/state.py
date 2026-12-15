@@ -111,6 +111,7 @@ STATE_VARS = [
     "exhibition_weeks",
     "special_event_results",
     "special_event_progress",
+    "finish_log_archive",
     "minor_signings_history",
     "charter_system_enabled",
     "silly_season_enabled",
@@ -1018,6 +1019,10 @@ def _convert_sets_recursive(value):
         return [_convert_sets_recursive(v) for v in value]
     if isinstance(value, tuple):
         return tuple(_convert_sets_recursive(v) for v in value)
+    if isinstance(value, (bytes, bytearray)):
+        # Packed past-race blobs (engine._z_text reads either form).
+        import base64
+        return base64.b64encode(value).decode("ascii")
     return value
 
 
@@ -1073,6 +1078,30 @@ def deserialize_from_json(state: dict, copy: bool = True) -> dict:
                 except (TypeError, ValueError):
                     converted[k] = v
             out[name] = converted
+
+    # Packed past-race blobs: base64 text in JSON, zlib bytes in the game.
+    import base64 as _b64
+
+    def _blobs(node, depth, whole=False):
+        if depth > 5:
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(v, str) and (whole or (isinstance(k, str) and k.endswith("_z"))) and len(v) > 16:
+                    try:
+                        node[k] = _b64.b64decode(v, validate=True)
+                    except Exception:
+                        pass
+                elif isinstance(v, (dict, list)):
+                    _blobs(v, depth + 1, whole)
+        elif isinstance(node, list):
+            for v in node:
+                if isinstance(v, (dict, list)):
+                    _blobs(v, depth + 1, whole)
+    for name in ("race_winner_history", "lower_series_race_archive", "special_event_results"):
+        _blobs(out.get(name), 0)
+    for by_year in (out.get("finish_log_archive") or {}).values():
+        _blobs(by_year, 0, whole=True)
 
     # team_history[team]["drivers"][driver]["numbers"/"years"] are sets in
     # engine.py (mutated with .add() in record_team_history_from_completed_season),
