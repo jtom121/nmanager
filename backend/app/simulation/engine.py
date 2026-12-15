@@ -2968,10 +2968,17 @@ def get_alt_number_colors(driver_name, seed_key):
     race, seeded so it's stable across repeated views of the same race
     but varies race to race. Never returns the driver's normal colors."""
     base = get_number_colors_for_driver(driver_name)
-    rng = random.Random(f"{seed_key}:{driver_name}")
     base_key = _colors_key(base)
-    candidates = [c for c in LEGACY_NUMBER_BADGE_PALETTE if _colors_key(c) != base_key]
-    return dict(rng.choice(candidates or LEGACY_NUMBER_BADGE_PALETTE))
+    candidates = [c for c in LEGACY_NUMBER_BADGE_PALETTE if _colors_key(c) != base_key] or list(LEGACY_NUMBER_BADGE_PALETTE)
+    # A car has 1-6 alternates a season (NMBeta 0.0.13.4) that it repeats,
+    # rather than a new look every time: the set is picked per driver and
+    # season, then each race uses one of them.
+    year = str(seed_key).split("-")[0]
+    set_rng = random.Random(f"{league_salt()}alt-set:{year}:{driver_name}")
+    count = min(len(candidates), set_rng.randint(1, 6))
+    season_set = set_rng.sample(sorted(candidates, key=_colors_key), count)
+    rng = random.Random(f"{seed_key}:{driver_name}")
+    return dict(rng.choice(season_set))
 
 
 def race_uses_alt_number_colors(driver_name, seed_key, chance_denominator=3):
@@ -6995,6 +7002,36 @@ def build_ev_series_field():
     return field
 
 
+def stable_guest_number(name, source, series, unavailable):
+    """The number a driver runs in another series' race when their usual
+    one is taken there: the same one all season in that series (saved on
+    their record). A new one -- also kept, and tried next time -- only when
+    all of theirs are taken in this race. Picked clear of every National,
+    Truck and ARCA regular's season number, so other guests rarely clash."""
+    key = f"{current_year}:{series}"
+    store = source.setdefault("guest_numbers", {}) if isinstance(source, dict) else {}
+    for k in [k for k in store if not k.startswith(f"{current_year}:")]:
+        store.pop(k, None)
+    saved = store.get(key) or []
+    if isinstance(saved, str):
+        saved = [saved]
+    for number in saved:
+        if has_car_number(number) and number not in unavailable:
+            return number
+    avoid = set(unavailable)
+    for k in LOWER_SERIES_KEYS:
+        try:
+            avoid |= set(get_taken_lower_series_numbers(k, current_year))
+        except Exception:
+            pass
+    number = pick_lower_series_number(name, source, [], avoid)
+    if not has_car_number(number) or number in unavailable:
+        number = pick_lower_series_number(name, source, [], unavailable)
+    if len(saved) < 3:
+        store[key] = saved + [number]
+    return number
+
+
 def build_lower_series_field(series):
     """series: 'national' or 'truck'. This week's entry list: every
     prospect/free agent whose rating-based series (get_lower_series_name())
@@ -7245,7 +7282,7 @@ def build_lower_series_field(series):
             else:
                 number = None
         if not has_car_number(number) or number in assigned_numbers:
-            number = pick_lower_series_number(name, source, [], assigned_numbers | season_taken | all_dev_numbers)
+            number = stable_guest_number(name, source, series_key, assigned_numbers | season_taken | all_dev_numbers)
             colors = get_lower_series_fallback_colors(number, name)
         number_by_name[name] = number
         colors_by_name[name] = colors
@@ -7288,9 +7325,7 @@ def build_lower_series_field(series):
                 ))
         chosen = next(((c, colorer) for c, colorer in candidates if c not in assigned_numbers), None)
         if chosen is None:
-            number = pick_lower_series_number(
-                name, source, [], assigned_numbers | season_taken | all_dev_numbers,
-            )
+            number = stable_guest_number(name, source, series_key, assigned_numbers | season_taken | all_dev_numbers)
             colors = get_lower_series_fallback_colors(number, name)
         else:
             number, colorer = chosen
