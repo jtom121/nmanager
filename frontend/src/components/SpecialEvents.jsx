@@ -126,7 +126,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                 {(result.teams || []).map((t) => (
                   <tr key={t.team} className={t.position === 1 ? 'lead-row' : ''}>
                     <td className="pos-num">{t.position}</td>
-                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em' }} />{t.team}</td>
+                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} />{t.team}</td>
                     <td>{t.charity}</td>
                     <td>{t.points != null ? t.points : t.average_finish}</td>
                     <td>${(t.donation || 0).toLocaleString()}</td>
@@ -147,7 +147,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                 {(result.teams || []).map((t) => (
                   <tr key={t.team} className={t.position === 1 ? 'lead-row' : ''}>
                     <td className="pos-num">{t.position}</td>
-                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em' }} />{t.team}</td>
+                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} />{t.team}</td>
                     <td>{t.points}</td>
                     <td>{t.best}</td>
                   </tr>

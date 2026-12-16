@@ -13682,12 +13682,35 @@ def api_exhibition_settings():
                      "week_locked": bool(locked), "has_history": bool((engine.special_event_results or {}).get(k))
                      if k in engine.SPECIAL_EVENT_KEYS else True})
     return {"events": rows, "min_week": low, "max_week": max(low, len(engine.schedule)), "allstar_max_week": high,
-            "classes": [{"key": c["key"], "label": engine.six_hours_class_label(c), "rating": c["rating"]} for c in engine.SIX_HOURS_CLASSES]}
+            "classes": [{"key": c["key"], "label": engine.six_hours_class_label(c), "rating": c["rating"]} for c in engine.SIX_HOURS_CLASSES],
+            "make_colors": _make_color_rows()}
+
+
+def _make_color_rows():
+    """Manufacturers Challenge colors: every make the game knows (the active
+    Cup makes first), with the user's color if they set one."""
+    active = [m for m in engine.get_active_manufacturers() if m and m != "Unknown"]
+    known = [m for m, *_ in engine.MANUFACTURER_INFO]
+    makes = active + [m for m in known if m not in active]
+    return [{"make": m, "color": engine.make_team_color(m), "default": engine.MAKE_TEAM_COLORS.get(m),
+             "active": m in active, "custom": bool((engine.manufacturer_color_overrides or {}).get(m))} for m in makes]
 
 
 def api_set_exhibition_settings(data):
     data = data or {}
     changed = []
+    for make, color in (data.get("make_colors") or {}).items():
+        if color in (None, ""):
+            if engine.manufacturer_color_overrides.pop(make, None):
+                changed.append(f"{make}'s Manufacturers Challenge color reset")
+            continue
+        color = str(color).strip()
+        if not re.fullmatch(r"#?[0-9A-Fa-f]{6}", color):
+            return None, f"{color} isn't a hex color (like #CD9834)."
+        color = "#" + color.lstrip("#").upper()
+        if color != engine.make_team_color(make):
+            engine.manufacturer_color_overrides[make] = color
+            changed.append(f"{make}'s Manufacturers Challenge color set to {color}")
     for k, v in (data.get("enabled") or {}).items():
         if k in engine.EXHIBITION_DEFAULTS and bool(v) != engine.exhibition_enabled(k):
             engine.exhibition_settings[k] = bool(v)

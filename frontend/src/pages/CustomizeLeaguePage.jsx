@@ -10,7 +10,7 @@ import { numberOr } from '../format';
 const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
 
 const TABS = ['Settings', 'Teams', 'Drivers', 'Schedule', 'Points & Chase'];
-const MANUFACTURERS = ['Chevrolet', 'Ford', 'Toyota', 'Honda', 'Nissan', 'Subaru', 'Dodge', 'BMW', 'Audi', 'Kia', 'Mazda', 'Volkswagen', 'Acura', 'Volvo', 'Hyundai'];
+const MANUFACTURERS = ['Chevrolet', 'Ford', 'Toyota', 'Honda', 'Nissan', 'Subaru', 'Dodge', 'BMW', 'Audi', 'Kia', 'Mazda', 'Volkswagen', 'Acura', 'Volvo', 'Hyundai', 'Cadillac', 'Lexus', 'Porsche', 'Mercedes-Benz', 'Genesis', 'Infiniti', 'Alfa Romeo', 'Aston Martin', 'Jaguar', 'Geely', 'Mahindra'];
 const SCHEDULE_LENGTHS = [26, 32, 36];
 
 let _tmpId = 0;

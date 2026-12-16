@@ -115,6 +115,7 @@ STATE_VARS = [
     "driver_timeline_notes",
     "track_location_overrides",
     "manufacturers_challenge_tracks",
+    "manufacturer_color_overrides",
     "minor_signings_history",
     "charter_system_enabled",
     "silly_season_enabled",

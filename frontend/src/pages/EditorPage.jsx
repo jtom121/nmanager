@@ -11,7 +11,7 @@ import ThrowbackLab from './ThrowbackLab';
 const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
 
 const TABS = ['Drivers', 'Teams', 'Schedule', 'Tracks', 'Silly Season', 'Throwback Lab'];
-const MANUFACTURERS = ['Chevrolet', 'Ford', 'Toyota', 'Honda', 'Nissan', 'Subaru', 'Dodge', 'BMW', 'Audi', 'Kia', 'Mazda', 'Volkswagen', 'Acura', 'Volvo', 'Hyundai'];
+const MANUFACTURERS = ['Chevrolet', 'Ford', 'Toyota', 'Honda', 'Nissan', 'Subaru', 'Dodge', 'BMW', 'Audi', 'Kia', 'Mazda', 'Volkswagen', 'Acura', 'Volvo', 'Hyundai', 'Cadillac', 'Lexus', 'Porsche', 'Mercedes-Benz', 'Genesis', 'Infiniti', 'Alfa Romeo', 'Aston Martin', 'Jaguar', 'Geely', 'Mahindra'];
 
 export const DRIVER_STATS = [
   { key: 'skill', label: 'Skill', min: 40, max: 99 },

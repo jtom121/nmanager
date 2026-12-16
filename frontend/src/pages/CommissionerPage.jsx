@@ -1589,6 +1589,49 @@ const EXHIBITION_NOTES = {
   manufacturers: "Identical cars, an equal number from each Cup make (20-25 in all); the make with the most points (IROC system) wins. Michigan first, then the defending winner's home state or country.",
 };
 
+function MakeColor({ row, busy, save }) {
+  const [text, setText] = useState(row.color);
+  useEffect(() => setText(row.color), [row.color]);
+  const commit = (value) => {
+    const v = String(value || '').trim();
+    if (/^#?[0-9a-fA-F]{6}$/.test(v) && ('#' + v.replace('#', '')).toUpperCase() !== String(row.color).toUpperCase()) {
+      save({ make_colors: { [row.make]: v } });
+    } else setText(row.color);
+  };
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.2rem 0' }}>
+      <input type="color" value={row.color} disabled={busy} aria-label={`${row.make} color`}
+        style={{ width: '2.2rem', height: '1.7rem', padding: 0, border: '1px solid var(--panel-light)', background: 'none' }}
+        onChange={(e) => setText(e.target.value)} onBlur={(e) => commit(e.target.value)} />
+      <span style={{ flex: 1 }} className={row.active ? '' : 'muted'}>{row.make}</span>
+      <input value={text} disabled={busy} maxLength={7} style={{ width: '7rem', fontFamily: 'monospace' }}
+        onChange={(e) => setText(e.target.value)} onBlur={(e) => commit(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+      <button className="nav-btn" style={{ visibility: row.custom ? 'visible' : 'hidden', padding: '0.15rem 0.5rem' }} disabled={busy}
+        onClick={() => save({ make_colors: { [row.make]: null } })}>Reset</button>
+    </div>
+  );
+}
+
+function MakeColors({ rows, busy, save }) {
+  const [open, setOpen] = useState(false);
+  const active = rows.filter((r) => r.active);
+  const others = rows.filter((r) => !r.active);
+  return (
+    <div style={{ margin: '0.25rem 0 0.5rem' }}>
+      <button className="nav-btn" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Edit'} Manufacturer Colors</button>
+      {open && (
+        <div style={{ marginTop: '0.5rem', maxWidth: '26rem' }}>
+          <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 0.4rem' }}>Each make's car color in the Manufacturers Challenge (from the next race on).</p>
+          {active.map((r) => <MakeColor key={r.make} row={r} busy={busy} save={save} />)}
+          {others.length > 0 && <div className="muted" style={{ fontSize: '0.85rem', margin: '0.6rem 0 0.2rem' }}>Not in the Cup Series right now:</div>}
+          {others.map((r) => <MakeColor key={r.make} row={r} busy={busy} save={save} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ExhibitionsPanel() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -1618,6 +1661,7 @@ function ExhibitionsPanel() {
                 disabled={busy || ev.week_locked} onCommit={(v) => save({ weeks: { [ev.key]: v } })} />
             </SettingRow>
           )}
+          {ev.key === 'manufacturers' && <MakeColors rows={data.make_colors || []} busy={busy} save={save} />}
         </div>
       ))}
     </div>

@@ -34191,26 +34191,59 @@ def run_final_offseason_roster_validation(allow_ai_signings=True):
 
 # MANUFACTURER / TEAM HISTORY OFFSEASON SYSTEM
 #======================================================
-AVAILABLE_NEW_MANUFACTURERS = [
-    "Honda", "Nissan", "Subaru",
-    "BMW", "Audi", "Kia", "Mazda", "Volkswagen", "Acura", "Volvo", "Hyundai"
+# Every make the game knows (NMBeta 0.0.14.4, the user's list): its
+# Manufacturers Challenge color, headquarters, and the factory team (and its
+# first number) it brings when it joins -- or returns to -- NASCAR.
+MANUFACTURER_INFO = [
+    # make, color, headquarters, factory team, number
+    ("Chevrolet", "#CD9834", "Michigan, USA", "Team Chevy", 25),
+    ("Ford", "#00095B", "Michigan, USA", "Ford Performance", 30),
+    ("Toyota", "#EB0A1E", "Japan", "Toyota GR", 18),
+    ("Dodge", "#D50000", "Michigan, USA", "Dodge SRT Racing", 50),
+    ("Honda", "#CC0000", "Japan", "Honda Racing Corporation", 27),
+    ("Nissan", "#C3002F", "Japan", "NISMO Racing", 72),
+    ("Subaru", "#013C74", "Japan", "Subaru Motorsports USA", 90),
+    ("BMW", "#0166B1", "Germany", "BMW M Motorsports", 46),
+    ("Audi", "#F50537", "Germany", "Audi Sport NA", 94),
+    ("Kia", "#EA0029", "South Korea", "Kia Racing", 53),
+    ("Mazda", "#0080C5", "Japan", "Mazda Motorsports", 55),
+    ("Volkswagen", "#001E50", "Germany", "VW Motorsport USA", 61),
+    ("Acura", "#000000", "Japan", "Acura Performance", 63),
+    ("Volvo", "#182871", "Sweden", "Volvo Motorsports", 69),
+    ("Hyundai", "#00287A", "South Korea", "Hyundai Motorsport", 82),
+    ("Cadillac", "#DBA229", "Michigan, USA", "Cadillac Racing", 31),
+    ("Lexus", "#DFE1E0", "Japan", "Lexus Racing", 39),
+    ("Porsche", "#EBD698", "Germany", "Porsche Motorsport", 91),
+    ("Mercedes-Benz", "#2978BD", "Germany", "Mercedes-AMG Motorsport", 49),
+    ("Genesis", "#AD8B73", "South Korea", "Genesis Magma Racing", 57),
+    ("Infiniti", "#020B24", "Japan", "Infiniti Racing", 58),
+    ("Alfa Romeo", "#981E32", "Italy", "Alfa Romeo Racing", 59),
+    ("Aston Martin", "#00665E", "England", "Aston Martin Racing", 64),
+    ("Jaguar", "#BFBFBF", "England", "Team Jaguar", 65),
+    ("Geely", "#3A7FF8", "China", "Geely Cyan Racing", 68),
+    ("Mahindra", "#E5223E", "India", "Mahindra Racing", 74),
+]
+ORIGINAL_MANUFACTURERS = ("Chevrolet", "Ford", "Toyota", "Dodge")
+AVAILABLE_NEW_MANUFACTURERS = [m for m, *_ in MANUFACTURER_INFO if m not in ORIGINAL_MANUFACTURERS]
+# The factory teams makes joining before NMBeta 0.0.14.4 brought (still
+# protected under their old names in existing leagues).
+LEGACY_FACTORY_TEAMS = [
+    {"name": "Andretti Global", "manufacturer": "Honda"},
+    {"name": "BMW M Motorsport", "manufacturer": "BMW"},
+    {"name": "Audi Sport North America", "manufacturer": "Audi"},
+    {"name": "Volkswagen Motorsport USA", "manufacturer": "Volkswagen"},
+    {"name": "Acura Performance Racing", "manufacturer": "Acura"},
+    {"name": "Volvo Polestar Racing", "manufacturer": "Volvo"},
+    {"name": "Hyundai N Racing USA", "manufacturer": "Hyundai"},
 ]
 NEW_MANUFACTURER_TEAMS = [
-    {"name": "Andretti Global", "manufacturer": "Honda", "car_rating": 75, "number": 27},
-    {"name": "NISMO Racing", "manufacturer": "Nissan", "car_rating": 75, "number": 72},
-    {"name": "Subaru Motorsports USA", "manufacturer": "Subaru", "car_rating": 75, "number": 90},
-    {"name": "BMW M Motorsport", "manufacturer": "BMW", "car_rating": 75, "number": 46},
-    {"name": "Audi Sport North America", "manufacturer": "Audi", "car_rating": 75, "number": 94},
-    {"name": "Kia Racing", "manufacturer": "Kia", "car_rating": 75, "number": 53},
-    {"name": "Mazda Motorsports", "manufacturer": "Mazda", "car_rating": 75, "number": 55},
-    {"name": "Volkswagen Motorsport USA", "manufacturer": "Volkswagen", "car_rating": 75, "number": 61},
-    {"name": "Acura Performance Racing", "manufacturer": "Acura", "car_rating": 75, "number": 63},
-    {"name": "Volvo Polestar Racing", "manufacturer": "Volvo", "car_rating": 75, "number": 69},
-    {"name": "Hyundai N Racing USA", "manufacturer": "Hyundai", "car_rating": 75, "number": 82},
+    {"name": team, "manufacturer": make, "car_rating": 75, "number": number}
+    for make, _color, _hq, team, number in MANUFACTURER_INFO
 ]
 FACTORY_TEAM_MANUFACTURER_BY_NAME = {
     team["name"]: team["manufacturer"]
-    for team in NEW_MANUFACTURER_TEAMS
+    for team in NEW_MANUFACTURER_TEAMS + LEGACY_FACTORY_TEAMS
+    if team["manufacturer"] not in ORIGINAL_MANUFACTURERS
 }
 # Established teams (already fielding full rosters from league start, not
 # newly-created expansion entries) that are also the designated factory
@@ -34485,12 +34518,7 @@ TEAM_DEFAULT_HEADQUARTERS = "North Carolina, USA"
 # founder's home rather than North Carolina.
 TEAM_FOUNDER_HOME_HQ_CHANCE = 5
 # Real-life headquarters of every make that can race in the league.
-MANUFACTURER_HEADQUARTERS = {
-    "Chevrolet": "Michigan, USA", "Ford": "Michigan, USA", "Dodge": "Michigan, USA",
-    "Toyota": "Japan", "Honda": "Japan", "Nissan": "Japan", "Subaru": "Japan", "Mazda": "Japan",
-    "Acura": "California, USA", "BMW": "Germany", "Audi": "Germany", "Volkswagen": "Germany",
-    "Kia": "South Korea", "Hyundai": "South Korea", "Volvo": "Sweden",
-}
+MANUFACTURER_HEADQUARTERS = {make: hq for make, _c, hq, _t, _n in MANUFACTURER_INFO}
 # First Cup Series season for the makes already in NASCAR at league start.
 MANUFACTURER_FIRST_CUP_YEAR = {"Chevrolet": 1949, "Ford": 1949, "Dodge": 1953, "Toyota": 2007}
 
@@ -48548,16 +48576,16 @@ def _run_rally():
 # there or one built for it.
 MANUFACTURERS_HOME_FIRST = "Michigan"
 MANUFACTURERS_RACE_MILES = 150
-MAKE_TEAM_COLORS = {
-    "Chevrolet": "#b8860b", "Ford": "#1d4fd8", "Toyota": "#c8102e", "Dodge": "#64748b", "Honda": "#6b21a8",
-    "Nissan": "#57606a", "Mazda": "#0f766e", "Subaru": "#0c4a6e", "Acura": "#9a3412", "BMW": "#0284c7",
-    "Audi": "#4b5563", "Volkswagen": "#1e3a8a", "Kia": "#be123c", "Hyundai": "#0369a1", "Volvo": "#334155",
-}
+MAKE_TEAM_COLORS = {make: color for make, color, *_ in MANUFACTURER_INFO}
+# Commissioner > Exhibitions: the user's own color for a make ({make: "#RRGGBB"}).
+manufacturer_color_overrides = {}
 # Tracks built for a Manufacturers Challenge: {name: {name, type, track_length, location}}.
 manufacturers_challenge_tracks = {}
 
 
 def make_team_color(make):
+    if (manufacturer_color_overrides or {}).get(make):
+        return manufacturer_color_overrides[make]
     if make in MAKE_TEAM_COLORS:
         return MAKE_TEAM_COLORS[make]
     rng = random.Random(f"make-color:{make}")
@@ -48676,8 +48704,19 @@ def manufacturers_challenge_teams():
     return teams
 
 
+def _color_is_light(hex_color):
+    try:
+        h = str(hex_color).lstrip("#")
+        r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    except Exception:
+        return False
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 165
+
+
 def _make_badge(make):
-    return {"bg": make_team_color(make), "border": "#ffffff", "text": "#ffffff"}
+    color = make_team_color(make)
+    ink = "#111111" if _color_is_light(color) else "#ffffff"
+    return {"bg": color, "border": ink, "text": ink}
 
 
 def _run_manufacturers_challenge():

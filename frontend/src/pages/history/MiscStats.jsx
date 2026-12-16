@@ -1658,7 +1658,7 @@ function SpecialEventWinners({ eventKey }) {
                 ) : <td><W r={r} /></td>}
                 {eventKey === 'prelude' && (
                   <>
-                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: r.team_color, borderRadius: 2, marginRight: '0.4em' }} />{r.team} ({r.charity})</td>
+                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: r.team_color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} />{r.team} ({r.charity})</td>
                     <td>{(r.team_drivers || []).map((d, i) => <span key={d}>{i ? ', ' : ''}<DriverNameLink name={d} onOpen={openDriver} /></span>)}</td>
                   </>
                 )}
@@ -1666,7 +1666,7 @@ function SpecialEventWinners({ eventKey }) {
                 {eventKey === 'manufacturers' && (
                   <>
                     <td>{r.track}{r.location && <div className="muted" style={{ fontSize: '0.85em' }}>{r.location}</div>}</td>
-                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: r.team_color, borderRadius: 2, marginRight: '0.4em' }} />{r.team} ({r.team_points} pts)</td>
+                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: r.team_color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} />{r.team} ({r.team_points} pts)</td>
                     <td>{(r.team_drivers || []).map((d, i) => <span key={d}>{i ? ', ' : ''}<DriverNameLink name={d} onOpen={openDriver} /></span>)}</td>
                   </>
                 )}
