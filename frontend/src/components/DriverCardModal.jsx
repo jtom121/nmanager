@@ -139,7 +139,7 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, belowHeader
   );
 }
 
-const DRIVER_TABS = [['overview', 'Overview'], ['stats', 'Stats'], ['wins', 'Wins'], ['history', 'History']];
+const DRIVER_TABS = [['overview', 'Overview'], ['stats', 'Statistics'], ['wins', 'Wins'], ['history', 'History']];
 
 function winLists(driver) {
   return Object.keys(driver).filter((k) => k.endsWith('_series_wins') && Array.isArray(driver[k]));
@@ -192,7 +192,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, cupStats }) {
       {summary && <div className="driver-summary-line">{summary}</div>}
       <div className="driver-tabs" role="tablist">
         {DRIVER_TABS.map(([key, label]) => {
-          const count = key === 'wins' ? winCount : key === 'history' ? historyCount : 0;
+          const count = key === 'wins' ? winCount : 0;
           return (
             <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>
               {label}{count > 0 && <small>{count}</small>}
@@ -231,7 +231,27 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, cupStats }) {
         <>
           {cupStats}
           <LowerSeriesStatsSections rows={driver.other_series_yearly_stats} totals={driver.other_series_career_totals} />
-          {!cupStats && !(driver.other_series_yearly_stats || []).length && <p className="muted">No starts yet.</p>}
+          {(driver.exhibition_results || []).length > 0 && (
+            <div>
+              <div className="section-heading">EXHIBITION RESULTS</div>
+              <div className="table-scroll">
+                <table>
+                  <thead><tr><th>Year</th><th>#</th><th>Race</th><th>Finish</th></tr></thead>
+                  <tbody>
+                    {driver.exhibition_results.map((r, i) => (
+                      <tr key={i} className={r.finish === 1 ? 'lead-row' : ''}>
+                        <td>{r.year}</td>
+                        <td><NumberBadge number={r.number} colors={r.number_colors} size="sm" /></td>
+                        <td>{r.race}</td>
+                        <td>{r.finish}{r.status && !['Running', 'Finished'].includes(r.status) && <span className="muted" style={{ fontSize: '0.85em' }}> ({r.status})</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+          {!cupStats && !(driver.other_series_yearly_stats || []).length && !(driver.exhibition_results || []).length && <p className="muted">No starts yet.</p>}
         </>
       )}
 

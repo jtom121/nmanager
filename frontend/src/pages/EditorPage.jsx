@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
@@ -10,8 +10,20 @@ import ThrowbackLab from './ThrowbackLab';
 
 const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
 
-const TABS = ['Drivers', 'Teams', 'Schedule', 'Tracks', 'Silly Season', 'Throwback Lab'];
+const TABS = ['Drivers', 'Teams', 'Manufacturers', 'Schedule', 'Tracks', 'Silly Season', 'Throwback Lab'];
 const MANUFACTURERS = ['Chevrolet', 'Ford', 'Toyota', 'Honda', 'Nissan', 'Subaru', 'Dodge', 'BMW', 'Audi', 'Kia', 'Mazda', 'Volkswagen', 'Acura', 'Volvo', 'Hyundai', 'Cadillac', 'Lexus', 'Porsche', 'Mercedes-Benz', 'Genesis', 'Infiniti', 'Alfa Romeo', 'Aston Martin', 'Jaguar', 'Geely', 'Mahindra'];
+// The league's makes (Editor > Manufacturers can rename or add them).
+let makeNamesCache = MANUFACTURERS;
+function useMakeNames(current) {
+  const [names, setNames] = useState(makeNamesCache);
+  useEffect(() => {
+    api.editorManufacturers().then((d) => {
+      makeNamesCache = (d?.manufacturers || []).map((m) => m.name);
+      setNames(makeNamesCache);
+    }).catch(() => {});
+  }, []);
+  return current && !names.includes(current) ? [current, ...names] : names;
+}
 
 export const DRIVER_STATS = [
   { key: 'skill', label: 'Skill', min: 40, max: 99 },
@@ -391,22 +403,55 @@ function DriverRow({ driver, teams, nameLists, onRefresh }) {
   );
 }
 
+let lastDriverGroup = 'cup';
+
 function DriverEditor() {
   const { data: drivers, error, loading, refetch } = useApiData(() => api.editorDrivers(), []);
   const { data: teams } = useApiData(() => api.editorTeams(), []);
   const { data: nameLists } = useApiData(() => api.editorNameLists(), []);
   const [search, setSearch] = useState('');
+  const [group, setGroup] = useState(lastDriverGroup);
+  const seriesInfo = useSeriesInfo();
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
-  const filtered = (drivers || []).filter((d) =>
-    d.name.toLowerCase().includes(search.toLowerCase()) || d.team.toLowerCase().includes(search.toLowerCase())
-  );
+  // Split by series: the Cup Series, each other series (the game's order),
+  // free agents, prospects and retired drivers.
+  const counts = {};
+  (drivers || []).forEach((d) => { counts[d.group] = (counts[d.group] || 0) + 1; });
+  const seriesOrder = ['cup', ...((seriesInfo.info?.series || []).map((r) => r.key).filter((k) => k !== 'cup'))];
+  const groups = [
+    ...seriesOrder.filter((k) => counts[k]).map((k) => [k, seriesInfo.name(k)]),
+    ...Object.keys(counts).filter((k) => !seriesOrder.includes(k) && !['free_agents', 'prospects', 'retired'].includes(k)).map((k) => [k, seriesInfo.name(k)]),
+    ...[['free_agents', 'Free Agents'], ['prospects', 'Prospects'], ['retired', 'Retired']].filter(([k]) => counts[k]),
+  ];
+  const active = groups.some(([k]) => k === group) ? group : (groups[0]?.[0] || 'cup');
+  const q = search.trim().toLowerCase();
+  // A search looks through every group.
+  const filtered = (drivers || []).filter((d) => (q
+    ? d.name.toLowerCase().includes(q) || (d.team || '').toLowerCase().includes(q)
+    : d.group === active));
+  const label = Object.fromEntries(groups);
   return (
     <div className="box">
       <div className="box-title">DRIVER EDITOR</div>
-      <input type="text" placeholder="Search by name or team..." value={search}
+      <div className="nav-row" style={{ gap: '0.4rem', marginBottom: '0.6rem' }}>
+        {groups.map(([k, name]) => (
+          <button key={k} className={`nav-btn${!q && active === k ? ' active' : ''}`}
+            onClick={() => { lastDriverGroup = k; setGroup(k); setSearch(''); }}>
+            {name} <span className="muted" style={{ fontSize: '0.85em' }}>{counts[k]}</span>
+          </button>
+        ))}
+      </div>
+      <input type="text" placeholder="Search every driver by name or team..." value={search}
         onChange={(e) => setSearch(e.target.value)} style={{ width: '100%', marginBottom: '0.75rem' }} />
-      {filtered.map((d) => <DriverRow key={d.name} driver={d} teams={teams || []} nameLists={nameLists} onRefresh={refetch} />)}
+      {q && <p className="muted" style={{ marginTop: 0 }}>{filtered.length} match{filtered.length === 1 ? '' : 'es'} in every series.</p>}
+      {filtered.map((d) => (
+        <div key={d.name}>
+          {q && <div className="muted" style={{ fontSize: '0.8rem' }}>{label[d.group] || ''}</div>}
+          <DriverRow driver={d} teams={teams || []} nameLists={nameLists} onRefresh={refetch} />
+        </div>
+      ))}
+      {!filtered.length && <p className="muted">No drivers here.</p>}
     </div>
   );
 }
@@ -613,6 +658,7 @@ function OneOffEditor({ team, edits, setEdits, allTeams }) {
 }
 
 export function TeamEditFields({ team, edits, setEdits, charterSystemEnabled = true, onRemoveCar, allTeams }) {
+  const makeNames = useMakeNames(team.manufacturer);
   const conflicts = carNumberConflicts(team, edits, allTeams);
   return (
     <div>
@@ -629,7 +675,7 @@ export function TeamEditFields({ team, edits, setEdits, charterSystemEnabled = t
         <label style={{ fontSize: '1.0rem' }}>Manufacturer:<br />
           <select defaultValue={team.manufacturer} style={{ width: '100%' }}
             onChange={(e) => setEdits((p) => ({ ...p, manufacturer: e.target.value }))}>
-            {MANUFACTURERS.map((m) => <option key={m} value={m}>{m}</option>)}
+            {makeNames.map((m) => <option key={m} value={m}>{m}</option>)}
           </select></label>
       </div>
       <TeamOwnersEditor team={team} edits={edits} setEdits={setEdits} />
@@ -809,6 +855,7 @@ function TeamRow({ team, charterSystemEnabled, onRefresh, allTeams }) {
 
 function CreateTeamForm({ onRefresh }) {
   const [team, setTeam] = useState({ name: '', manufacturer: 'Chevrolet', car_rating: 75 });
+  const makeNames = useMakeNames();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -834,7 +881,7 @@ function CreateTeamForm({ onRefresh }) {
         <label style={{ fontSize: '0.95rem' }}>Manufacturer:<br />
           <select value={team.manufacturer} style={{ width: '100%' }}
             onChange={(e) => setTeam((p) => ({ ...p, manufacturer: e.target.value }))}>
-            {MANUFACTURERS.map((m) => <option key={m} value={m}>{m}</option>)}
+            {makeNames.map((m) => <option key={m} value={m}>{m}</option>)}
           </select></label>
         <label style={{ fontSize: '0.95rem' }}>Car Rating:<br />
           <input type="number" min={40} max={99} value={team.car_rating} style={{ width: '100%' }}
@@ -864,6 +911,143 @@ function TeamEditor() {
       {filtered.map((t) => <TeamRow key={t.name} team={t} charterSystemEnabled={charterSystemEnabled} onRefresh={refetch} allTeams={teams} />)}
       <div className="section-heading" style={{ fontSize: '1.1rem' }}>START A NEW TEAM</div>
       <CreateTeamForm onRefresh={refetch} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Manufacturers tab (NMBeta 0.0.14.5).
+// ---------------------------------------------------------------------------
+
+function MakeFields({ make, edits, setEdits }) {
+  const merged = { ...make, ...edits };
+  const field = (key, label, props = {}) => (
+    <label style={{ fontSize: '1.0rem' }}>{label}<br />
+      <input type="text" value={merged[key] ?? ''} style={{ width: '100%' }} {...props}
+        onChange={(e) => setEdits((p) => ({ ...p, [key]: e.target.value }))} /></label>
+  );
+  return (
+    <>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.375rem', marginBottom: '0.5rem' }}>
+        {field('name', 'Name:', { maxLength: 30 })}
+        <label style={{ fontSize: '1.0rem' }}>Color:<br />
+          <span style={{ display: 'flex', gap: '0.375rem', alignItems: 'center' }}>
+            <input type="color" value={/^#[0-9a-fA-F]{6}$/.test(merged.color || '') ? merged.color : '#888888'}
+              style={{ width: '2.4rem', height: '2rem', padding: 0, border: '1px solid var(--panel-light)', background: 'none' }}
+              onChange={(e) => setEdits((p) => ({ ...p, color: e.target.value.toUpperCase() }))} />
+            <input type="text" value={merged.color || ''} maxLength={7} style={{ width: '100%', fontFamily: 'monospace' }}
+              onChange={(e) => setEdits((p) => ({ ...p, color: e.target.value }))} />
+          </span></label>
+        {field('factory_team', 'Factory Team:', { maxLength: 40 })}
+        {field('number', 'Factory Team #:', { maxLength: 3, inputMode: 'numeric' })}
+      </div>
+      <div style={{ fontSize: '1.0rem' }}>Headquarters:</div>
+      <HomeField key={make.name + ':' + make.hq} initialValue={merged.hq} setEdits={setEdits} field="hq" title={null}
+        placeholder="Country (e.g. Japan)" />
+    </>
+  );
+}
+
+function ManufacturerRow({ make, onSaved }) {
+  const [expanded, setExpanded] = useState(false);
+  const [edits, setEdits] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [success, setSuccess] = useState(null);
+  const act = async (fn, after) => {
+    setBusy(true); setError(null); setSuccess(null);
+    try { onSaved(await fn()); after?.(); }
+    catch (e) { setError(errText(e)); }
+    finally { setBusy(false); }
+  };
+  const status = make.active ? `Cup Series · ${make.teams.length} team${make.teams.length === 1 ? '' : 's'}`
+    : make.left ? 'Left NASCAR' : make.can_join ? 'Not in NASCAR · can join' : 'Not in NASCAR · won\u2019t join';
+  return (
+    <div style={{ borderBottom: '1px solid var(--panel-light)', paddingBottom: '0.5rem', marginBottom: '0.5rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer' }} onClick={() => setExpanded(!expanded)}>
+        <span style={{ width: '0.9rem', height: '0.9rem', borderRadius: 3, background: make.color, boxShadow: '0 0 0 1px rgba(255,255,255,0.35)', flex: 'none' }} />
+        <span style={{ flex: 1 }}>
+          <strong>{make.name}</strong> <span className="muted">{make.hq} · {status}</span>
+        </span>
+        <span className="nav-btn" style={{ padding: '2px 8px', fontSize: '1.2rem' }}>{expanded ? '▲' : '▼'}</span>
+      </div>
+      {expanded && (
+        <div style={{ marginTop: '0.625rem', padding: '0 8px' }}>
+          {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+          {success && <p style={{ color: 'var(--green)', margin: '4px 0' }}>{success}</p>}
+          {make.renamed_from && <p className="muted" style={{ marginTop: 0 }}>Formerly {make.renamed_from}.</p>}
+          <MakeFields make={make} edits={edits} setEdits={setEdits} />
+          <p className="muted" style={{ fontSize: '0.85rem' }}>
+            {make.active ? `Teams: ${make.teams.join(', ')}. ` : ''}
+            The factory team and number are what {make.name} brings when it {make.active ? 'returns to' : 'joins'} NASCAR;
+            the color is its cars' in the Manufacturers Challenge. Renaming changes every team and driver running {make.name}s.
+          </p>
+          {!make.active && !make.original && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.5rem' }}>
+              <input type="checkbox" checked={edits.can_join ?? make.can_join}
+                onChange={(e) => setEdits((p) => ({ ...p, can_join: e.target.checked }))} />
+              Can join NASCAR in an offseason
+            </label>
+          )}
+          <div className="cta-row" style={{ marginBottom: '0.5rem' }}>
+            <button className="cta secondary" disabled={busy || !Object.keys(edits).length}
+              onClick={() => act(() => api.editorUpdateManufacturer(make.name, edits), () => { setEdits({}); setSuccess('Saved.'); })}>
+              SAVE CHANGES</button>
+            {!make.active && (
+              <button className="cta danger" disabled={busy}
+                onClick={() => window.confirm(`Delete ${make.name}? It won't be able to join NASCAR.`)
+                  && act(() => api.editorDeleteManufacturer(make.name))}>DELETE</button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CreateManufacturerForm({ onSaved }) {
+  const blank = { name: '', color: '#888888', hq: 'Michigan, USA', factory_team: '', number: '' };
+  const [edits, setEdits] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const create = async () => {
+    setBusy(true); setError(null);
+    try {
+      const data = { ...edits };
+      if (!data.factory_team.trim()) delete data.factory_team;
+      if (!String(data.number).trim()) delete data.number;
+      onSaved(await api.editorCreateManufacturer(data));
+      setEdits(blank);
+    } catch (e) { setError(errText(e)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div style={{ marginTop: '0.5rem' }}>
+      <MakeFields make={{ name: '', hq: 'Michigan, USA', color: '#888888' }} edits={edits} setEdits={setEdits} />
+      <p className="muted" style={{ fontSize: '0.85rem' }}>It can join NASCAR in a future offseason, with its factory team (blank: "[Name] Racing").</p>
+      {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+      <button className="cta secondary" disabled={busy || !edits.name.trim()} onClick={create}>
+        {busy ? 'CREATING...' : 'CREATE MANUFACTURER'}</button>
+    </div>
+  );
+}
+
+function ManufacturerEditor() {
+  const { data, error, loading, refetch } = useApiData(() => api.editorManufacturers(), []);
+  const [rows, setRows] = useState(null);
+  const [search, setSearch] = useState('');
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  const list = (rows || data?.manufacturers || []).filter((m) => m.name.toLowerCase().includes(search.toLowerCase()));
+  const onSaved = (d) => { if (d?.manufacturers) { setRows(d.manufacturers); makeNamesCache = d.manufacturers.map((m) => m.name); } window.dispatchEvent(new Event('nm-data-changed')); };
+  return (
+    <div className="box">
+      <div className="box-title">MANUFACTURER EDITOR</div>
+      <input type="text" placeholder="Search manufacturers..." value={search}
+        onChange={(e) => setSearch(e.target.value)} style={{ width: '100%', marginBottom: '0.75rem' }} />
+      {list.map((m) => <ManufacturerRow key={m.name} make={m} onSaved={onSaved} />)}
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>ADD A MANUFACTURER</div>
+      <CreateManufacturerForm onSaved={onSaved} />
     </div>
   );
 }
@@ -1578,6 +1762,7 @@ export default function EditorPage() {
       </div>
       {tab === 'Drivers' && <DriverEditor />}
       {tab === 'Teams' && <TeamEditor />}
+      {tab === 'Manufacturers' && <ManufacturerEditor />}
       {tab === 'Schedule' && <ScheduleEditor />}
       {tab === 'Tracks' && <TracksEditor />}
       {tab === 'Silly Season' && <SillySeasonEditor />}

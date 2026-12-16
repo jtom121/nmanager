@@ -4521,6 +4521,7 @@ def api_driver_lookup(driver_name: str):
         "junior_series_wins": engine.get_driver_lower_series_wins(driver_name, "junior"),
         **{f"{key}_series_wins": engine.get_driver_lower_series_wins(driver_name, key) for key in engine.EXTRA_SERIES_KEYS},
         "history_events": driver_history_events(driver_name),
+        "exhibition_results": engine.get_driver_exhibition_results(driver_name),
         "accomplishments": accomplishments,
         "scouting_report": scouting_report,
         "ratings": ratings,
@@ -10096,6 +10097,18 @@ def api_editor_get_drivers():
             "brothers": r.get("brothers", []),
             "sons": sons,
         })
+    # Driver Editor groups: the Cup Series, each other series, free agents,
+    # prospects (in no series yet) and retired drivers.
+    for r in rows:
+        key = r.get("series_key")
+        if r.get("is_retired"):
+            r["group"] = "retired"
+        elif key:
+            r["group"] = key
+        elif r.get("team") == "Free Agent" and not r.get("is_prospect"):
+            r["group"] = "free_agents"
+        else:
+            r["group"] = "prospects"
     rows.sort(key=lambda r: (r["team"] or "", r["name"]))
     return rows
 
@@ -13579,6 +13592,22 @@ def api_special_event_card(key):
 
 
 def api_special_event_field(key):
+    """The entry list, by car number like a points race's (the 6 Hours: by
+    class, then car number)."""
+    out = _special_event_field_unsorted(key)
+    entries = out.get("entries") or []
+    if key == "six_hours":
+        order = {}
+        for r in entries:
+            order.setdefault(r.get("class"), len(order))
+        entries.sort(key=lambda r: (order.get(r.get("class"), 99), _car_number_sort_key(r.get("number")), r.get("driver") or ""))
+    else:
+        entries.sort(key=lambda r: (_car_number_sort_key(r.get("number")), r.get("driver") or ""))
+    out["entries"] = entries
+    return out
+
+
+def _special_event_field_unsorted(key):
     """Who's in it: the field that ran, or (before it runs) who'll race."""
     res = engine.special_event_result(key)
     if res:
@@ -13690,7 +13719,7 @@ def _make_color_rows():
     """Manufacturers Challenge colors: every make the game knows (the active
     Cup makes first), with the user's color if they set one."""
     active = [m for m in engine.get_active_manufacturers() if m and m != "Unknown"]
-    known = [m for m, *_ in engine.MANUFACTURER_INFO]
+    known = engine.manufacturer_names()
     makes = active + [m for m in known if m not in active]
     return [{"make": m, "color": engine.make_team_color(m), "default": engine.MAKE_TEAM_COLORS.get(m),
              "active": m in active, "custom": bool((engine.manufacturer_color_overrides or {}).get(m))} for m in makes]
@@ -14051,3 +14080,115 @@ def driver_history_events(name):
     for e in events:
         e.pop("order", None)
     return events
+
+
+
+# --- Editor > Manufacturers (NMBeta 0.0.14.5) --------------------------------
+
+def api_editor_manufacturers():
+    active = set(m for m in engine.get_active_manufacturers() if m)
+    left = set(engine.manufacturers_left_nascar or [])
+    rows = []
+    for make in engine.manufacturer_names():
+        rec = engine.manufacturer_record(make)
+        team_list = [t["name"] for t in engine.teams if t.get("manufacturer") == make and not t.get("closed")]
+        rows.append({
+            "name": make, "color": engine.make_team_color(make),
+            "default_color": engine.MAKE_TEAM_COLORS.get(rec.get("renamed_from") or make),
+            "hq": rec.get("hq") or "", "factory_team": rec.get("team") or f"{make} Factory Team",
+            "number": str(rec.get("number") or ""), "can_join": bool(rec.get("can_join", True)),
+            "original": make in engine.ORIGINAL_MANUFACTURERS or rec.get("renamed_from") in engine.ORIGINAL_MANUFACTURERS,
+            "active": make in active, "left": make in left, "teams": team_list,
+            "custom": bool(rec.get("custom")) or make not in engine._MANUFACTURER_BASE,
+            "renamed_from": rec.get("renamed_from"),
+        })
+    rows.sort(key=lambda r: (not r["active"], r["name"].lower()))
+    return {"manufacturers": rows}
+
+
+def _clean_make_fields(make, data):
+    """Validates the editable fields; returns (changes, error)."""
+    out = {}
+    if "hq" in data:
+        hq = ", ".join(p.strip() for p in str(data.get("hq") or "").split(",") if p.strip())[:60]
+        if not hq:
+            return None, "Give the manufacturer a headquarters."
+        out["hq"] = hq
+    if "factory_team" in data:
+        team = " ".join(str(data.get("factory_team") or "").split())[:40]
+        if not team:
+            return None, "Give the factory team a name."
+        out["team"] = team
+    if "number" in data:
+        number = str(data.get("number") or "").strip()
+        if not re.fullmatch(r"\d{1,3}", number):
+            return None, "The factory team's number is 1-3 digits."
+        out["number"] = int(number) if not number.startswith("0") or number == "0" else number
+    if "can_join" in data:
+        out["can_join"] = bool(data.get("can_join"))
+    if "color" in data and data.get("color"):
+        color = str(data["color"]).strip()
+        if not re.fullmatch(r"#?[0-9A-Fa-f]{6}", color):
+            return None, f"{color} isn't a hex color (like #CD9834)."
+        out["color"] = "#" + color.lstrip("#").upper()
+    return out, None
+
+
+def _apply_make_fields(make, fields):
+    color = fields.pop("color", None)
+    if color:
+        if color.upper() == str(engine.MAKE_TEAM_COLORS.get(make) or "").upper():
+            engine.manufacturer_color_overrides.pop(make, None)
+        else:
+            engine.manufacturer_color_overrides[make] = color
+    if fields:
+        engine.manufacturer_records.setdefault(make, {}).update(fields)
+
+
+def api_editor_update_manufacturer(make, data):
+    data = dict(data or {})
+    if make not in engine.manufacturer_names():
+        return None, f"No manufacturer called {make}."
+    fields, error = _clean_make_fields(make, data)
+    if error:
+        return None, error
+    new_name = data.get("name")
+    if new_name is not None and " ".join(str(new_name).split()) != make:
+        error = engine.rename_manufacturer(make, new_name)
+        if error:
+            return None, error
+        make = " ".join(str(new_name).split())[:30]
+    _apply_make_fields(make, fields)
+    return api_editor_manufacturers(), None
+
+
+def api_editor_create_manufacturer(data):
+    data = dict(data or {})
+    name = " ".join(str(data.get("name") or "").split())[:30]
+    if not name:
+        return None, "Give the manufacturer a name."
+    if name.lower() in {m.lower() for m in engine.manufacturer_names()} or name.lower() == "unknown":
+        return None, f"There's already a manufacturer called {name}."
+    data.setdefault("factory_team", f"{name} Racing")
+    data.setdefault("number", str(random.randint(60, 99)))
+    data.setdefault("hq", "Michigan, USA")
+    data.setdefault("color", "#888888")
+    fields, error = _clean_make_fields(name, data)
+    if error:
+        return None, error
+    engine.manufacturer_records[name] = {"custom": True, "can_join": True}
+    _apply_make_fields(name, fields)
+    return api_editor_manufacturers(), None
+
+
+def api_editor_delete_manufacturer(make):
+    if make not in engine.manufacturer_names():
+        return None, f"No manufacturer called {make}."
+    if any(t.get("manufacturer") == make and not t.get("closed") for t in engine.teams):
+        return None, f"Teams still run {make}s; switch them to another make first."
+    if make in engine._MANUFACTURER_BASE:
+        engine.manufacturer_records[make] = {"hidden": True}
+    else:
+        engine.manufacturer_records.pop(make, None)
+    engine.manufacturer_color_overrides.pop(make, None)
+    return api_editor_manufacturers(), None

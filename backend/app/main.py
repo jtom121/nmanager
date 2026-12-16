@@ -2610,6 +2610,45 @@ class CreateEditorTeamRequest(BaseModel):
     team: dict
 
 
+class ManufacturerEditRequest(BaseModel):
+    data: Optional[dict] = None
+
+
+@app.get("/api/editor/manufacturers")
+def editor_manufacturers():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_editor_manufacturers()
+
+
+def _editor_make_change(fn, *args):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = fn(*args)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+    return result
+
+
+@app.post("/api/editor/manufacturers/create")
+def editor_create_manufacturer(req: ManufacturerEditRequest):
+    return _editor_make_change(api.api_editor_create_manufacturer, req.data or {})
+
+
+@app.post("/api/editor/manufacturers/update/{make}")
+def editor_update_manufacturer(make: str, req: ManufacturerEditRequest):
+    return _editor_make_change(api.api_editor_update_manufacturer, make, req.data or {})
+
+
+@app.post("/api/editor/manufacturers/delete/{make}")
+def editor_delete_manufacturer(make: str):
+    return _editor_make_change(api.api_editor_delete_manufacturer, make)
+
+
 @app.post("/api/editor/teams/create")
 def editor_create_team(req: CreateEditorTeamRequest):
     global CURRENT_STATE

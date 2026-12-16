@@ -1613,6 +1613,52 @@ const ALL_SERIES_TABS = ['Photo Finishes', 'Flips', 'Injuries', 'Suspensions', '
 // The optional exhibitions' tabs show once they're on (or have been run).
 const SPECIAL_TABS = { 'NASCAR Rally': 'rally', 'Prelude to the Dream': 'prelude', '6 Hours of NASCAR': 'six_hours', 'Manufacturers Challenge': 'manufacturers' };
 
+// Manufacturers Challenge: wins by make, and the drivers who've won the race.
+function MakeChallengeLeaders({ data, openDriver }) {
+  const makes = {};
+  const drivers = {};
+  data.forEach((r) => {
+    if (r.team) {
+      const m = makes[r.team] || (makes[r.team] = { make: r.team, color: r.team_color, wins: 0, years: [] });
+      m.wins += 1; m.years.push(r.year); m.color = r.team_color || m.color;
+    }
+    if (r.winner) {
+      const d = drivers[r.winner] || (drivers[r.winner] = { driver: r.winner, wins: 0, years: [] });
+      d.wins += 1; d.years.push(r.year);
+    }
+  });
+  const byWins = (a, b) => b.wins - a.wins || Math.max(...b.years) - Math.max(...a.years);
+  const swatch = (color) => <span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} />;
+  const years = (ys) => [...ys].sort((a, b) => a - b).join(', ');
+  return (
+    <div style={{ marginBottom: '1rem' }}>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>WINS BY MANUFACTURER</div>
+      <div className="table-scroll" style={{ marginBottom: '0.75rem' }}>
+        <table>
+          <thead><tr><th>Manufacturer</th><th>Wins</th><th>Years</th></tr></thead>
+          <tbody>
+            {Object.values(makes).sort(byWins).map((m) => (
+              <tr key={m.make}><td>{swatch(m.color)}{m.make}</td><td>{m.wins}</td><td className="muted">{years(m.years)}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>RACE WINNERS</div>
+      <div className="table-scroll" style={{ marginBottom: '0.75rem' }}>
+        <table>
+          <thead><tr><th>Driver</th><th>Wins</th><th>Years</th></tr></thead>
+          <tbody>
+            {Object.values(drivers).sort(byWins).map((d) => (
+              <tr key={d.driver}><td><DriverNameLink name={d.driver} onOpen={openDriver} /></td><td>{d.wins}</td><td className="muted">{years(d.years)}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>BY YEAR</div>
+    </div>
+  );
+}
+
 function SpecialEventWinners({ eventKey }) {
   const { data, error, loading, refetch } = useApiData(() => api.historySpecialEvent(eventKey), [eventKey]);
   const [dir, setDir] = useYearSort();
@@ -1620,12 +1666,13 @@ function SpecialEventWinners({ eventKey }) {
   const [resultsYear, setResultsYear] = useState(null);
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
-  if (!data || data.length === 0) return <EmptyState>Not run yet.</EmptyState>;
+  if (!data || data.length === 0) return <EmptyState>{eventKey === 'manufacturers' ? 'No Manufacturers Challenge has been run yet. Turn it on in Commissioner > Exhibitions.' : 'Not run yet.'}</EmptyState>;
   const W = ({ r }) => r.winner ? (
     <><NumberBadge number={r.number} colors={r.number_colors} driverName={r.winner} size="sm" />{' '}<DriverNameLink name={r.winner} onOpen={openDriver} /></>
   ) : '—';
   return (
     <div>
+      {eventKey === 'manufacturers' && <MakeChallengeLeaders data={data} openDriver={openDriver} />}
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
         <table className="freeze-year">
@@ -1635,7 +1682,7 @@ function SpecialEventWinners({ eventKey }) {
               {eventKey === 'six_hours' ? <><th>Track</th><th>Class Winners</th></> : <th>Winner</th>}
               {eventKey === 'prelude' && <><th>Winning Team</th><th>Team Drivers</th></>}
               {eventKey === 'rally' && <><th>Location</th><th>Time</th></>}
-              {eventKey === 'manufacturers' && <><th>Track</th><th>Winning Make</th><th>Make's Drivers</th></>}
+              {eventKey === 'manufacturers' && <><th>Track</th><th>Winning Make</th></>}
             </tr>
           </thead>
           <tbody>
@@ -1666,8 +1713,12 @@ function SpecialEventWinners({ eventKey }) {
                 {eventKey === 'manufacturers' && (
                   <>
                     <td>{r.track}{r.location && <div className="muted" style={{ fontSize: '0.85em' }}>{r.location}</div>}</td>
-                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: r.team_color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} />{r.team} ({r.team_points} pts)</td>
-                    <td>{(r.team_drivers || []).map((d, i) => <span key={d}>{i ? ', ' : ''}<DriverNameLink name={d} onOpen={openDriver} /></span>)}</td>
+                    <td>
+                      <span style={{ whiteSpace: 'nowrap' }}><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: r.team_color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} />{r.team} ({r.team_points} pts)</span>
+                      <div className="muted" style={{ fontSize: '0.85em' }}>
+                        {(r.team_drivers || []).map((d, i) => <span key={d}>{i ? ', ' : ''}<DriverNameLink name={d} onOpen={openDriver} /></span>)}
+                      </div>
+                    </td>
                   </>
                 )}
               </tr>
@@ -1690,7 +1741,7 @@ export default function MiscStats() {
       setShownSpecial(on);
     }).catch(() => {});
   }, []);
-  const tabs = MISC_TABS.filter((t) => !SPECIAL_TABS[t] || shownSpecial[SPECIAL_TABS[t]]);
+  const tabs = MISC_TABS.filter((t) => !SPECIAL_TABS[t] || t === 'Manufacturers Challenge' || shownSpecial[SPECIAL_TABS[t]]);
   const [tab, setTab] = useState(MISC_TABS[0]);
   const [allSeries, setAllSeries] = useState(false);
   const Component = MISC_COMPONENTS[tab];

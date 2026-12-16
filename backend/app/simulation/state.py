@@ -116,6 +116,7 @@ STATE_VARS = [
     "track_location_overrides",
     "manufacturers_challenge_tracks",
     "manufacturer_color_overrides",
+    "manufacturer_records",
     "minor_signings_history",
     "charter_system_enabled",
     "silly_season_enabled",

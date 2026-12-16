@@ -23,3 +23,14 @@ export function hasCarNumber(n) {
 export function numberOr(n, fallback) {
   return hasCarNumber(n) ? n : fallback;
 }
+
+// Car-number order (0, 00, 1, 2 ... 99; no number last), like the backend's.
+export function carNumberKey(number) {
+  const text = number === null || number === undefined || number === '?' ? '' : String(number);
+  if (/^\d+$/.test(text)) return [0, parseInt(text, 10), text.length];
+  return text ? [0, 999, text.length] : [1, 0, 0];
+}
+export function compareCarNumbers(a, b) {
+  const x = carNumberKey(a); const y = carNumberKey(b);
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+}

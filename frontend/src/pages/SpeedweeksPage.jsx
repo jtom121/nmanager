@@ -3,6 +3,7 @@ import { api } from '../api/client';
 import { Loading, ErrorBox, OpenCarDot } from '../components/Common';
 import { DriverNameLink } from '../components/DriverCardModal';
 import { TeamNameLink } from '../components/TeamCardModal';
+import { compareCarNumbers } from '../format';
 import NumberBadge from '../components/NumberBadge';
 import RaceResultSummary, { RaceEventsModal } from '../components/RaceResultSummary';
 import { RaceResultsView, EntryListView, QualifyingWatch, MultiEventCard } from './RaceWeekendPage';
@@ -160,7 +161,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
             <table>
               <thead><tr><th>#</th><th>Driver</th><th>Team</th></tr></thead>
               <tbody>
-                {panelData.clash_field.entries.map((e) => (
+                {[...panelData.clash_field.entries].sort((a, b) => compareCarNumbers(a.number, b.number)).map((e) => (
                   <tr key={e.driver}>
                     <td><NumberBadge number={e.number} colors={e.number_colors} driverName={e.driver} size="sm" /></td>
                     <td><DriverNameLink name={e.driver} onOpen={openDriver} /></td>

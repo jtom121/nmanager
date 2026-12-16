@@ -17772,8 +17772,8 @@ def get_news_all_manufacturers():
         make = prospect.get("manufacturer")
         if make:
             makes.add(make)
-    if 'AVAILABLE_NEW_MANUFACTURERS' in globals():
-        for make in AVAILABLE_NEW_MANUFACTURERS:
+    if 'available_new_manufacturers' in globals():
+        for make in available_new_manufacturers():
             makes.add(make)
     return sorted(makes)
 
@@ -31210,6 +31210,58 @@ def get_driver_career_race_wins(driver_name):
     return wins
 
 
+def get_driver_exhibition_results(driver_name):
+    """Every exhibition the driver raced, oldest first: the Clash, the Duels,
+    the Open, the All-Star Race, the NASCAR Rally, the Prelude to the Dream,
+    the 6 Hours of NASCAR and the Manufacturers Challenge.
+    [{year, race, number, number_colors, finish, status}]"""
+    out = []
+
+    def add(year, order, race, rows):
+        for r in rows or []:
+            if isinstance(r, dict) and r.get("driver") == driver_name:
+                out.append({"year": int(year), "order": order, "race": race, "number": r.get("number"),
+                            "number_colors": r.get("number_colors"), "finish": r.get("position"),
+                            "status": r.get("status") or "Running"})
+                return
+
+    def with_current(history, cache):
+        years = dict(history or {})
+        if cache and cache.get("year"):
+            years[cache["year"]] = cache
+        return years
+
+    for year, c in with_current(clash_result_cache_history, clash_result_cache).items():
+        add(year, 0, "The Clash", c.get("results"))
+    for year, c in with_current(duel_result_cache_history, duel_result_cache).items():
+        add(year, 1, "Duel 1", c.get("duel1_results"))
+        add(year, 2, "Duel 2", c.get("duel2_results"))
+    for year, c in with_current(allstar_result_cache_history, allstar_result_cache).items():
+        week = ALLSTAR_BEFORE_RACE_INDEX or 13
+        open_track = (c.get("open_track") or "").replace("The Open at ", "").strip()
+        star_track = (c.get("allstar_track") or "").replace("All-Star Race at ", "").strip()
+        add(year, week + 0.1, f"The Open at {open_track}" if open_track else "The Open", c.get("open_results"))
+        add(year, week + 0.2, f"All-Star Race at {star_track}" if star_track else "All-Star Race", c.get("allstar_results"))
+    for key, by_year in (special_event_results or {}).items():
+        for year, r in (by_year or {}).items():
+            name = SPECIAL_EVENT_NAMES.get(key, key)
+            week = r.get("week") or SPECIAL_EVENT_DEFAULT_WEEKS.get(key, 20)
+            rows = r.get("results")
+            if key == "six_hours":
+                row = next((x for x in rows or [] if x.get("driver") == driver_name), None)
+                if row and row.get("class"):
+                    name = f"{name} ({row['class']}, {ordinal(row.get('class_position') or 0)} in class)"
+            elif key == "rally" and r.get("state"):
+                name = f"{name} ({r['state']})"
+            elif key in ("manufacturers", "prelude") and r.get("track"):
+                name = f"{name} at {r['track']}"
+            add(year, week, name, rows)
+    out.sort(key=lambda x: (x["year"], x["order"]))
+    for x in out:
+        x.pop("order", None)
+    return out
+
+
 def get_driver_exhibition_wins(driver_name):
     """Clash, Duel, All-Star Race, and All-Star Open wins for a driver across every season
     -- these don't pay championship points, so they're not part of
@@ -34519,6 +34571,78 @@ TEAM_DEFAULT_HEADQUARTERS = "North Carolina, USA"
 TEAM_FOUNDER_HOME_HQ_CHANCE = 5
 # Real-life headquarters of every make that can race in the league.
 MANUFACTURER_HEADQUARTERS = {make: hq for make, _c, hq, _t, _n in MANUFACTURER_INFO}
+
+# Editor > Manufacturers (NMBeta 0.0.14.5): the user's changes to a make
+# ({make: {"hq", "team", "number", "can_join", "custom", "hidden"}}); colors
+# live in manufacturer_color_overrides. "custom": a make the user created;
+# "hidden": a built-in make the user renamed (it lives on under its new name).
+manufacturer_records = {}
+_MANUFACTURER_BASE = {m: {"color": c, "hq": hq, "team": t, "number": n} for m, c, hq, t, n in MANUFACTURER_INFO}
+
+
+def manufacturer_record(make):
+    rec = dict(_MANUFACTURER_BASE.get(make) or {})
+    rec.update({k: v for k, v in ((manufacturer_records or {}).get(make) or {}).items() if v is not None})
+    return rec
+
+
+def manufacturer_names():
+    """Every make the game knows: built-ins (unless renamed away), the
+    user's own, and any a team runs that's in neither."""
+    recs = manufacturer_records or {}
+    names = [m for m in _MANUFACTURER_BASE if not (recs.get(m) or {}).get("hidden")]
+    names += [m for m, r in recs.items() if m not in _MANUFACTURER_BASE and not (r or {}).get("hidden")]
+    for t in teams:
+        m = t.get("manufacturer")
+        if m and m != "Unknown" and m not in names:
+            names.append(m)
+    return names
+
+
+def available_new_manufacturers():
+    """Makes that can join NASCAR in an offseason (not the original four,
+    and not one the user switched off)."""
+    return [m for m in manufacturer_names()
+            if m not in ORIGINAL_MANUFACTURERS and manufacturer_record(m).get("can_join", True)]
+
+
+def rename_manufacturer(old, new):
+    """Every team and driver running `old` now runs `new` (history keeps the
+    old name). Returns an error or None."""
+    new = " ".join(str(new or "").split())[:30]
+    if not new:
+        return "Give the manufacturer a name."
+    if new == old:
+        return None
+    if new.lower() in {m.lower() for m in manufacturer_names() if m != old}:
+        return f"There's already a manufacturer called {new}."
+    rec = manufacturer_record(old)
+    rec.pop("hidden", None)
+    rec.pop("color", None)
+    rec["custom"] = old not in _MANUFACTURER_BASE or bool(rec.get("custom"))
+    rec["renamed_from"] = rec.get("renamed_from") or old
+    manufacturer_records[new] = rec
+    if old in _MANUFACTURER_BASE:
+        manufacturer_records[old] = {"hidden": True}
+    else:
+        manufacturer_records.pop(old, None)
+    if old in (manufacturer_color_overrides or {}):
+        manufacturer_color_overrides[new] = manufacturer_color_overrides.pop(old)
+    elif old in MAKE_TEAM_COLORS:
+        manufacturer_color_overrides[new] = MAKE_TEAM_COLORS[old]
+    for t in teams:
+        # A factory team known by name (Kaulig for Dodge) keeps that status.
+        if FACTORY_TEAM_MANUFACTURER_BY_NAME.get(t.get("name")) == old:
+            t["is_manufacturer_factory_team"] = True
+    for pool in (teams, drivers, prospects):
+        for item in pool:
+            if isinstance(item, dict) and item.get("manufacturer") == old:
+                item["manufacturer"] = new
+    for lst in (manufacturers_left_nascar, new_manufacturers_joined):
+        for i, m in enumerate(lst):
+            if m == old:
+                lst[i] = new
+    return None
 # First Cup Series season for the makes already in NASCAR at league start.
 MANUFACTURER_FIRST_CUP_YEAR = {"Chevrolet": 1949, "Ford": 1949, "Dodge": 1953, "Toyota": 2007}
 
@@ -34529,7 +34653,7 @@ def get_league_start_year():
 
 
 def get_manufacturer_headquarters(manufacturer):
-    return MANUFACTURER_HEADQUARTERS.get(manufacturer)
+    return manufacturer_record(manufacturer).get("hq") or MANUFACTURER_HEADQUARTERS.get(manufacturer)
 
 
 def get_team_headquarters(team_data):
@@ -34964,6 +35088,10 @@ def maybe_switch_team_manufacturer():
 
 
 def get_new_manufacturer_team_template(manufacturer):
+    rec = manufacturer_record(manufacturer)
+    if rec.get("team"):
+        return {"name": rec["team"], "manufacturer": manufacturer, "car_rating": 75,
+                "number": rec.get("number") or random.randint(61, 99)}
     matching = [dict(team) for team in NEW_MANUFACTURER_TEAMS if team.get("manufacturer") == manufacturer]
     if matching:
         return matching[0]
@@ -35041,7 +35169,7 @@ def maybe_new_manufacturer_enters():
     # MANUFACTURER_RETURN_MIN_SEASONS seasons ago (it can come back).
     active_makes = set(get_active_manufacturers())
     left = set(manufacturers_left_nascar)
-    possible = [m for m in AVAILABLE_NEW_MANUFACTURERS
+    possible = [m for m in available_new_manufacturers()
                 if m not in active_makes and m not in left and m not in new_manufacturers_joined]
     for m in sorted(left):
         left_year = get_manufacturer_left_year(m)

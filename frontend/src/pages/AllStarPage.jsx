@@ -7,6 +7,7 @@ import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
 import { RaceEventsModal } from '../components/RaceResultSummary';
 import { WeekendInfoBoard, MultiEventCard } from './RaceWeekendPage';
+import { compareCarNumbers } from '../format';
 import NumberBadge from '../components/NumberBadge';
 import { getSettings } from '../settings';
 
@@ -28,7 +29,7 @@ function FieldTable({ title, entries, openDriver, openTeam, note }) {
         <table>
           <thead><tr><th>#</th><th>Driver</th><th>Team</th></tr></thead>
           <tbody>
-            {(entries || []).map((e) => (
+            {[...(entries || [])].sort((a, b) => compareCarNumbers(entryNum(a), entryNum(b))).map((e) => (
               <tr key={entryName(e)}>
                 <td><NumberBadge number={entryNum(e)} colors={e.number_colors} driverName={entryName(e)} alt={e.number_colors_alt} size="sm" /></td>
                 <td><DriverNameLink name={entryName(e)} onOpen={openDriver} /></td>
