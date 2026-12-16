@@ -91,6 +91,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
   const watchOn = autoWatch && !!getSettings().watchRaces;
   const [showEvents, setShowEvents] = useState(watchOn && result?.key !== 'rally' && (result?.race_events || []).length > 0);
   const [watching, setWatching] = useState(watchOn && result?.key === 'rally');
+  const [byClass, setByClass] = useState(false);
   if (!result) return null;
   const key = result.key;
   const title = `${result.year} ${result.name}`.toUpperCase();
@@ -103,6 +104,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
       <p className="muted" style={{ marginTop: 0 }}>
         {key === 'six_hours' && `${result.laps} laps (${result.miles} miles), ${result.cautions} cautions.`}
         {key === 'prelude' && `Four heat races, then a ${result.laps}-lap main event.`}
+        {key === 'manufacturers' && `${result.laps} laps (${result.miles} miles)${result.location ? ` in ${result.location}` : ''}. Identical cars; the make with the most points wins.`}
         {key === 'rally' && `Time trial: one car at a time. Winning time ${result.winning_time}.`}
       </p>
       <div className="cta-row" style={{ marginTop: 0, marginBottom: '0.875rem' }}>
@@ -119,15 +121,35 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>TEAM STANDINGS</div>
           <div className="table-scroll" style={{ marginBottom: '1rem' }}>
             <table>
-              <thead><tr><th>Pos</th><th>Team</th><th>Charity</th><th>Avg. Finish</th><th>Donation</th></tr></thead>
+              <thead><tr><th>Pos</th><th>Team</th><th>Charity</th>{(result.teams || []).some((t) => t.points != null) ? <th>Points</th> : <th>Avg. Finish</th>}<th>Donation</th></tr></thead>
               <tbody>
                 {(result.teams || []).map((t) => (
                   <tr key={t.team} className={t.position === 1 ? 'lead-row' : ''}>
                     <td className="pos-num">{t.position}</td>
                     <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em' }} />{t.team}</td>
                     <td>{t.charity}</td>
-                    <td>{t.average_finish}</td>
+                    <td>{t.points != null ? t.points : t.average_finish}</td>
                     <td>${(t.donation || 0).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {key === 'manufacturers' && (
+        <>
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>MANUFACTURER STANDINGS</div>
+          <div className="table-scroll" style={{ marginBottom: '1rem' }}>
+            <table>
+              <thead><tr><th>Pos</th><th>Manufacturer</th><th>Points</th><th>Best Finish</th></tr></thead>
+              <tbody>
+                {(result.teams || []).map((t) => (
+                  <tr key={t.team} className={t.position === 1 ? 'lead-row' : ''}>
+                    <td className="pos-num">{t.position}</td>
+                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em' }} />{t.team}</td>
+                    <td>{t.points}</td>
+                    <td>{t.best}</td>
                   </tr>
                 ))}
               </tbody>
@@ -157,12 +179,44 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
         </>
       )}
       <div className="section-heading" style={{ fontSize: '1.1rem' }}>{key === 'prelude' ? 'MAIN EVENT' : 'RESULTS'}</div>
+      {key === 'six_hours' && (
+        <div className="cta-row" style={{ marginTop: 0, marginBottom: '0.75rem' }}>
+          <button className={byClass ? 'nav-btn' : 'nav-btn active'} onClick={() => setByClass(false)}>Full Results</button>
+          <button className={byClass ? 'nav-btn active' : 'nav-btn'} onClick={() => setByClass(true)}>By Class</button>
+        </div>
+      )}
+      {key === 'six_hours' && byClass ? (result.classes || []).map((c) => {
+        const rows = (result.results || []).filter((r) => r.class === c.class)
+          .sort((a, b) => (a.class_position || 99) - (b.class_position || 99));
+        return (
+          <div key={c.key} style={{ marginBottom: '1rem' }}>
+            <div className="section-heading" style={{ fontSize: '1rem' }}>{c.class.toUpperCase()}</div>
+            <div className="table-scroll">
+              <table>
+                <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Overall</th><th>Status</th></tr></thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.driver} className={r.class_position === 1 ? 'lead-row' : ''}>
+                      <td className="pos-num">{r.class_position}</td>
+                      <td><Badge r={r} /></td>
+                      <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                      <td>{r.position}</td>
+                      <td className={r.status && r.status !== 'Running' ? 'muted' : ''}>{r.status || 'Running'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      }) : (
       <div className="table-scroll">
         <table>
           <thead>
             <tr>
               <th>Pos</th><th>#</th><th>Driver</th>
               {key === 'six_hours' && <><th>Class</th><th>In Class</th></>}
+              {key === 'manufacturers' && <><th>Make</th><th>Pts</th></>}
               {key === 'rally' ? <th>Time</th> : <th>Status</th>}
             </tr>
           </thead>
@@ -173,6 +227,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                 <td><Badge r={r} /></td>
                 <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
                 {key === 'six_hours' && <><td>{r.class}</td><td>{r.class_position}</td></>}
+                {key === 'manufacturers' && <><td>{r.manufacturer}</td><td>{[21, 17, 14, 12, 10, 9, 8, 7, 6, 5, 4, 3][r.position - 1] || 0}</td></>}
                 {key === 'rally'
                   ? <td className={r.position === 1 ? '' : 'muted'}>{r.status === 'DNF' ? `DNF (${r.dnf})` : r.position === 1 ? r.time_text : fmtGap(r.gap)}</td>
                   : <td className={r.status && r.status !== 'Running' ? 'muted' : ''}>{r.status || 'Running'}</td>}
@@ -181,6 +236,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
           </tbody>
         </table>
       </div>
+      )}
       {key === 'prelude' && (result.heats || []).length > 0 && (
         <div style={{ marginTop: '1rem' }}><PreludeHeats heats={result.heats} openDriver={openDriver} /></div>
       )}
@@ -265,13 +321,14 @@ export function SpecialEventCard({ card, openDriver, onChanged, pageBusy }) {
             <div className="table-scroll">
               <p className="muted">{panel.data.entries.length} drivers</p>
               <table>
-                <thead><tr><th>#</th><th>Driver</th>{card.key === 'six_hours' && <><th>Class</th><th>From</th></>}</tr></thead>
+                <thead><tr><th>#</th><th>Driver</th>{card.key === 'six_hours' && <><th>Class</th><th>From</th></>}{card.key === 'manufacturers' && <th>Make</th>}</tr></thead>
                 <tbody>
                   {panel.data.entries.map((r) => (
                     <tr key={r.driver}>
                       <td><Badge r={r} /></td>
                       <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
                       {card.key === 'six_hours' && <><td>{r.class}</td><td className="muted">{r.series}</td></>}
+                      {card.key === 'manufacturers' && <td>{r.manufacturer}</td>}
                     </tr>
                   ))}
                 </tbody>

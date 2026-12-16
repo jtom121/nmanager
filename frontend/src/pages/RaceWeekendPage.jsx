@@ -703,7 +703,7 @@ function LowerLineupView({ data, title, openDriver }) {
           <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Make</th></tr></thead>
           <tbody>
             {data.lineup.map((r) => (
-              <tr key={r.driver}>
+              <tr key={r.driver} className={r.dnq ? 'muted' : ''}>
                 <td className="pos-num">{r.position}</td>
                 <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
                 <td>

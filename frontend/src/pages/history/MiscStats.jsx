@@ -51,6 +51,7 @@ const MISC_TABS = [
   'NASCAR Rally',
   'Prelude to the Dream',
   '6 Hours of NASCAR',
+  'Manufacturers Challenge',
   'Olympic Medals',
   // Last
   'Razzies',
@@ -1602,6 +1603,7 @@ const MISC_COMPONENTS = {
   'NASCAR Rally': () => <SpecialEventWinners eventKey="rally" />,
   'Prelude to the Dream': () => <SpecialEventWinners eventKey="prelude" />,
   '6 Hours of NASCAR': () => <SpecialEventWinners eventKey="six_hours" />,
+  'Manufacturers Challenge': () => <SpecialEventWinners eventKey="manufacturers" />,
   'Duel Winners': DuelWinners,
 };
 
@@ -1609,7 +1611,7 @@ const MISC_COMPONENTS = {
 const ALL_SERIES_TABS = ['Photo Finishes', 'Flips', 'Injuries', 'Suspensions', 'Disqualifications', 'Post-Race Fights'];
 
 // The optional exhibitions' tabs show once they're on (or have been run).
-const SPECIAL_TABS = { 'NASCAR Rally': 'rally', 'Prelude to the Dream': 'prelude', '6 Hours of NASCAR': 'six_hours' };
+const SPECIAL_TABS = { 'NASCAR Rally': 'rally', 'Prelude to the Dream': 'prelude', '6 Hours of NASCAR': 'six_hours', 'Manufacturers Challenge': 'manufacturers' };
 
 function SpecialEventWinners({ eventKey }) {
   const { data, error, loading, refetch } = useApiData(() => api.historySpecialEvent(eventKey), [eventKey]);
@@ -1633,6 +1635,7 @@ function SpecialEventWinners({ eventKey }) {
               {eventKey === 'six_hours' ? <><th>Track</th><th>Class Winners</th></> : <th>Winner</th>}
               {eventKey === 'prelude' && <><th>Winning Team</th><th>Team Drivers</th></>}
               {eventKey === 'rally' && <><th>Location</th><th>Time</th></>}
+              {eventKey === 'manufacturers' && <><th>Track</th><th>Winning Make</th><th>Make's Drivers</th></>}
             </tr>
           </thead>
           <tbody>
@@ -1660,6 +1663,13 @@ function SpecialEventWinners({ eventKey }) {
                   </>
                 )}
                 {eventKey === 'rally' && <><td>{r.state}</td><td>{r.time}</td></>}
+                {eventKey === 'manufacturers' && (
+                  <>
+                    <td>{r.track}{r.location && <div className="muted" style={{ fontSize: '0.85em' }}>{r.location}</div>}</td>
+                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: r.team_color, borderRadius: 2, marginRight: '0.4em' }} />{r.team} ({r.team_points} pts)</td>
+                    <td>{(r.team_drivers || []).map((d, i) => <span key={d}>{i ? ', ' : ''}<DriverNameLink name={d} onOpen={openDriver} /></span>)}</td>
+                  </>
+                )}
               </tr>
             ))}
           </tbody>

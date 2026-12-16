@@ -3193,6 +3193,20 @@ def get_throwback_pick(number, seed_key):
     return dict(colors), (dict(info) if info else None)
 
 
+def throwback_info_for(number, colors):
+    """{"year", "driver"} of the built-in or Throwback Lab scheme with this
+    number and these colors, or None (older saved results didn't keep it)."""
+    key = str(number) if number not in (None, "", "?") else None
+    if not key or not colors:
+        return None
+    look = tuple(str(colors.get(k, "")).lower() for k in ("bg", "border", "text"))
+    for item in list(get_custom_throwbacks(key)) + [b for b in BASE_THROWBACKS if str(b.get("number")) == key]:
+        c = item.get("colors") or {}
+        if item.get("year") and tuple(str(c.get(k, "")).lower() for k in ("bg", "border", "text")) == look:
+            return {"year": item.get("year"), "driver": item.get("driver")}
+    return None
+
+
 def get_throwback_number_colors(number, seed_key):
     """Just the colors of get_throwback_pick()."""
     return get_throwback_pick(number, seed_key)[0]
@@ -8138,7 +8152,9 @@ def apply_special_scheme_week(series, field):
             colors = get_patriotic_number_colors(name, seed_key)
         elif kind == "throwback" and race_uses_throwback_colors(name, seed_key):
             try:
-                colors, _info = get_throwback_pick(entry.get("number"), seed_key)
+                colors, info = get_throwback_pick(entry.get("number"), seed_key)
+                if colors and info:
+                    entry["throwback_info"] = info
             except Exception:
                 colors = None
         if colors:
@@ -8224,6 +8240,10 @@ def _run_lower_series_race(series):
     # QUALIFYING button already ran it): its order is the starting lineup.
     lineup = lower_series_lineup(series) or {}
     rained_out = bool(lineup.get("rained_out"))
+    if lineup.get("dnq"):
+        # Missed the main event through the heats.
+        dnq_set = set(lineup["dnq"])
+        field = [e for e in field if e["driver"] not in dnq_set] or field
     in_field = {e["driver"] for e in field}
     pole_sitter = next((n for n in lineup.get("order") or [] if n in in_field), points_order[0])
     scored = []
@@ -8448,6 +8468,7 @@ def _run_lower_series_race(series):
             "scores_points": bool(scores_points),
             # A Cup paint scheme weekend's look (Paint Schemes page).
             **({"special_scheme": entry["special_scheme"]} if entry.get("special_scheme") else {}),
+            **({"throwback_info": entry["throwback_info"]} if entry.get("throwback_info") else {}),
         })
         if name in dnfs:
             results[-1]["status"] = dnfs[name]["status"]
@@ -38549,7 +38570,9 @@ _BUILTIN_STANDALONE_SERIES_SPEC = {
     },
     "dirt": {
         "name": "Dirt Series", "race_miles": 150, "short_track_laps": 150, "laps_everywhere": True,
-        "full_time_range": [16, 16], "local_part_timers": [8, 12], "cup_star_guest_chance": 30,
+        "full_time_range": [16, 18], "local_part_timers": [10, 14], "cup_star_guest_chance": 30,
+        # Local racers show up most weeks: fields of 22-30.
+        "part_timer_entry_chance": 60, "part_timer_starts": [14, 24],
         "tracks": [("Las Vegas Dirt", 0.5, "dirt_track"), ("Central", 0.375, "dirt_track"),
                    ("Shelby County", 0.333, "dirt_track"), ("US-36", 0.375, "dirt_track"),
                    ("Wheatland", 0.375, "dirt_track"), ("West Burlington", 0.375, "dirt_track"),
@@ -38573,8 +38596,9 @@ _BUILTIN_STANDALONE_SERIES_SPEC = {
                    "Granite City", "Mansfield", "West Virginia", "Eldora", "Lernerville", "Bridgeport",
                    "Thunderbowl", "Calistoga", "Douglas County", "Skagit"],
         # Dirt racing sets its fields with heat races.
-        "settings": {"max_field_size": 22, "nationality_mix": {"USA": 100},
-                     "qualifying_format": "heats", "heat_races": 4},
+        # NMBeta 0.0.14.3: 22-30 entries, 20 make the main event.
+        "settings": {"max_field_size": 30, "nationality_mix": {"USA": 100},
+                     "qualifying_format": "heats", "heat_races": 4, "heat_main_cars": 20},
     },
     # NMBeta 0.0.11.7: ARCA's regional series (East and West on by
     # default, Midwest off). "pool": tracks that can join the schedule;
@@ -38681,6 +38705,8 @@ def builtin_extra_series_def(key):
             "local_part_timers": list(spec.get("local_part_timers") or EXTRA_SERIES_LOCAL_PART_TIMERS),
             "laps_everywhere": bool(spec.get("laps_everywhere")),
             "cup_star_guest_chance": int(spec.get("cup_star_guest_chance") or 0),
+            **({"part_timer_entry_chance": spec["part_timer_entry_chance"]} if spec.get("part_timer_entry_chance") else {}),
+            **({"part_timer_starts": list(spec["part_timer_starts"])} if spec.get("part_timer_starts") else {}),
             "order": 20 + list(_BUILTIN_STANDALONE_SERIES_SPEC).index(key),
         }
     spec = _BUILTIN_EXTRA_SERIES_SPEC[key]
@@ -38820,6 +38846,16 @@ def ensure_extra_series():
     dirt = extra_series_defs.get("dirt")
     if dirt and dirt.get("builtin") and dirt.get("name") == "NASCAR Dirt Series":
         dirt["name"] = "Dirt Series"  # renamed in NMBeta 0.0.5.4
+    if dirt and dirt.get("builtin") and not dirt.get("field_v2"):
+        # NMBeta 0.0.14.3: fields of 22-30, the heats put 20 in the main.
+        dirt["field_v2"] = True
+        if dirt.get("full_time_range") == [16, 16]:
+            dirt["full_time_range"] = [16, 18]
+        if dirt.get("local_part_timers") == [8, 12]:
+            dirt["local_part_timers"] = [10, 14]
+        dirt.setdefault("part_timer_entry_chance", 60)
+        dirt.setdefault("part_timer_starts", [14, 24])
+
     if mod and mod.get("builtin") and mod.get("name") == "NASCAR Modified Tour":
         mod["name"] = "Modified Tour"  # renamed in NMBeta 0.0.5.2
         if (series_settings.get("modified") or {}).get("name") == "NASCAR Modified Tour":
@@ -39808,7 +39844,8 @@ def remove_extra_series_driver(key, name):
 def _extra_part_timer_can_start(key, name):
     year_rows = lower_series_standings_dict(key).get(current_year) or {}
     starts = int((year_rows.get(name) or {}).get("starts", 0) or 0)
-    budget = random.Random(f"{league_salt()}{key}-part-time-budget:{current_year}:{name}").randint(*EXTRA_SERIES_PART_TIMER_STARTS)
+    span = (extra_series_defs.get(key) or {}).get("part_timer_starts") or EXTRA_SERIES_PART_TIMER_STARTS
+    budget = random.Random(f"{league_salt()}{key}-part-time-budget:{current_year}:{name}").randint(*span)
     return starts < budget
 
 
@@ -39884,7 +39921,8 @@ def build_extra_series_field(key):
             break  # invitation only
         if name in regulars or not can_race(name, source) or name in get_cup_seat_holder_names():
             continue
-        chance = SENIOR_PART_TIME_CHANCE if roster == "senior" else EXTRA_SERIES_PART_TIMER_ENTRY_CHANCE
+        chance = SENIOR_PART_TIME_CHANCE if roster == "senior" else int(
+            (extra_series_defs.get(key) or {}).get("part_timer_entry_chance") or EXTRA_SERIES_PART_TIMER_ENTRY_CHANCE)
         if _extra_part_timer_can_start(key, name) and random.randint(1, 100) <= chance:
             part_timers[name] = source
     if key in REGIONAL_SERIES_KEYS:
@@ -40900,6 +40938,9 @@ def series_setting_defaults(key):
         # "heats" (heat_races of them) or "none" (points order).
         "qualifying_format": "time_trials",
         "heat_races": 4,
+        # Cars that make the main event through the heats (the rest don't
+        # qualify); None: the whole entry list (up to the max field size).
+        "heat_main_cars": None,
         # Points for the heat finishes (heat_points_table; None: 10 to 1).
         "heat_points": False,
         "heat_points_table": None,
@@ -41070,13 +41111,32 @@ def playoff_round_bases(key):
     return base
 
 
+# The IROC points system (NMBeta 0.0.14.3): IROC's, the Olympics' and every
+# tournament's by default, and a pick for any series in Commissioner.
+IROC_POINTS_SYSTEM = [21, 17, 14, 12, 10, 9, 8, 7, 6, 5, 4, 3]
+
+
+def iroc_points_for(position):
+    return IROC_POINTS_SYSTEM[position - 1] if isinstance(position, int) and 1 <= position <= len(IROC_POINTS_SYSTEM) else 0
+
+
+def series_default_points_is_iroc(key):
+    try:
+        return key != "cup" and (extra_series_roster(key) == "iroc" or is_olympics(key) or is_tournament(key))
+    except Exception:
+        return False
+
+
 def series_points_table(key):
     """Finishing-position points for the series (a series without its own
-    table uses the Cup Series')."""
+    table uses the Cup Series', or IROC's for IROC, the Olympics and
+    tournaments)."""
     if key == "cup":
         return POINTS_SYSTEM
     own = get_series_setting(key, "points")
-    return own if isinstance(own, list) and own else POINTS_SYSTEM
+    if isinstance(own, list) and own:
+        return own
+    return IROC_POINTS_SYSTEM if series_default_points_is_iroc(key) else POINTS_SYSTEM
 
 
 def series_stage_points_table(key):
@@ -46562,9 +46622,22 @@ CLIMATE_BY_PLACE = {
 SEASON_OPENER_MONTH_DAY = (2, 15)   # the first week's race, roughly mid-February
 
 
+# Editor > Tracks: a location the user set for a track ("State, USA",
+# "Region, Country" or a country), by track name.
+track_location_overrides = {}
+
+
+def _climate_for_place(place):
+    return next((CLIMATE_BY_PLACE[p.strip()] for p in reversed(str(place).split(",")) if p.strip() in CLIMATE_BY_PLACE),
+                "carolinas")
+
+
 def track_location(track):
     """(display place, climate key) for a track dict or name."""
     name = track.get("name") if isinstance(track, dict) else track
+    override = (track_location_overrides or {}).get(name)
+    if override:
+        return override, _climate_for_place(override)
     if isinstance(track, dict) and track.get("location"):
         place = str(track["location"])
         climate = next((CLIMATE_BY_PLACE[p.strip()] for p in reversed(place.split(",")) if p.strip() in CLIMATE_BY_PLACE),
@@ -46690,12 +46763,27 @@ def lower_series_lineup(series, create=True):
                      + rng.uniform(-qual_variance, qual_variance))
             scored.append((score, entry["driver"]))
         order = [n for _s, n in sorted(scored, key=lambda t: (-t[0], t[1]))]
+    # Heat races: only the top heat_main_cars make the main event.
+    dnq = []
+    if fmt == "heats" or (rained_out and series_qualifying_format(series, track) == "heats"):
+        main_cars = series_heat_main_cars(series)
+        if main_cars and len(order) > main_cars:
+            dnq = order[main_cars:]
     if len(lower_series_qualifying_runs) > 400:
         for old in [k for k in lower_series_qualifying_runs if f"|{current_year}|" not in k]:
             lower_series_qualifying_runs.pop(old, None)
     lower_series_qualifying_runs[key] = {"order": order, "rained_out": rained_out,
-                                         "format": "time_trials" if rained_out else fmt, "heats": heats}
+                                         "format": "time_trials" if rained_out else fmt, "heats": heats, "dnq": dnq}
     return lower_series_qualifying_runs[key]
+
+
+def series_heat_main_cars(key):
+    """How many cars the heat races put in the main event (None: all)."""
+    try:
+        value = int(get_series_setting(key, "heat_main_cars") or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value or None
 
 
 def _lower_qualifying_score(series, entry, variance, rng):
@@ -47789,12 +47877,16 @@ def ringer_earns_no_cup_points(result):
 # Rally. Each runs the weekend of its week (before that week's Cup race);
 # NEXT WEEKEND / Skip Ahead / running the Cup race runs one still waiting.
 # =============================================================================
-EXHIBITION_DEFAULTS = {"clash": True, "allstar": True, "prelude": False, "six_hours": False, "rally": False}
-SPECIAL_EVENT_KEYS = ("rally", "prelude", "six_hours")
-SPECIAL_EVENT_DEFAULT_WEEKS = {"rally": 7, "prelude": 15, "six_hours": 25}
-SPECIAL_EVENT_NAMES = {"rally": "NASCAR Rally", "prelude": "Prelude to the Dream", "six_hours": "6 Hours of NASCAR"}
+EXHIBITION_DEFAULTS = {"clash": True, "allstar": True, "prelude": False, "six_hours": False, "rally": False,
+                       "manufacturers": False}
+SPECIAL_EVENT_KEYS = ("rally", "prelude", "six_hours", "manufacturers")
+# The Manufacturers Challenge's default is the Cup Series' Michigan week
+# (manufacturers_default_week()), week 30 without one.
+SPECIAL_EVENT_DEFAULT_WEEKS = {"rally": 7, "prelude": 15, "six_hours": 25, "manufacturers": 30}
+SPECIAL_EVENT_NAMES = {"rally": "NASCAR Rally", "prelude": "Prelude to the Dream", "six_hours": "6 Hours of NASCAR",
+                       "manufacturers": "Manufacturers Challenge"}
 exhibition_settings = dict(EXHIBITION_DEFAULTS)
-exhibition_weeks = dict(SPECIAL_EVENT_DEFAULT_WEEKS)
+exhibition_weeks = {k: v for k, v in SPECIAL_EVENT_DEFAULT_WEEKS.items() if k != "manufacturers"}
 # {event key: {"year": result}} -- year keys are strings (save round-trip).
 special_event_results = {}
 
@@ -47806,7 +47898,10 @@ def exhibition_enabled(key):
 def special_event_week(key):
     """The Cup race (1-based) this event's weekend comes before."""
     n = len(schedule) or 36
-    week = int((exhibition_weeks or {}).get(key) or SPECIAL_EVENT_DEFAULT_WEEKS[key])
+    week = (exhibition_weeks or {}).get(key)
+    if not week and key == "manufacturers":
+        week = manufacturers_default_week()
+    week = int(week or SPECIAL_EVENT_DEFAULT_WEEKS[key])
     return max(2, min(n, week))
 
 
@@ -47840,7 +47935,8 @@ def run_special_event(key):
     existing = special_event_result(key)
     if existing:
         return existing
-    result = {"rally": _run_rally, "prelude": _run_prelude, "six_hours": _run_six_hours}[key]()
+    result = {"rally": _run_rally, "prelude": _run_prelude, "six_hours": _run_six_hours,
+              "manufacturers": _run_manufacturers_challenge}[key]()
     result.update({"key": key, "year": current_year, "week": current_race, "name": SPECIAL_EVENT_NAMES[key]})
     special_event_results.setdefault(key, {})[str(current_year)] = result
     (special_event_progress or {}).pop(key, None)
@@ -48179,14 +48275,16 @@ def _run_prelude():
     events = build_exhibition_race_events(finish, track, PRELUDE_MAIN_LAPS)
     for r in finish:
         r["number_colors"] = _prelude_badge(team_of[r["driver"]])
-    # Team standings: best average finish wins.
+    # Team standings: the most points (the IROC system) wins; the better
+    # average finish breaks a tie.
     team_rows = []
     for team in PRELUDE_TEAMS:
         members = [r for r in finish if r["charity_team"] == team["name"]]
         avg = sum(r["position"] for r in members) / max(1, len(members))
-        team_rows.append({"team": team["name"], "charity": team["charity"], "color": team["color"],
+        pts = sum(iroc_points_for(r["position"]) for r in members)
+        team_rows.append({"team": team["name"], "charity": team["charity"], "color": team["color"], "points": pts,
                           "average_finish": round(avg, 2), "drivers": [r["driver"] for r in members]})
-    team_rows.sort(key=lambda t: (t["average_finish"], t["team"]))
+    team_rows.sort(key=lambda t: (-t["points"], t["average_finish"], t["team"]))
     for i, t in enumerate(team_rows):
         t["position"] = i + 1
         t["donation"] = PRELUDE_WIN_DONATION if i == 0 else PRELUDE_OTHER_DONATION
@@ -48442,6 +48540,193 @@ def _run_rally():
 
 
 # --- accomplishments, news ---------------------------------------------------
+# --- the Manufacturers Challenge (NMBeta 0.0.14.3) -----------------------------
+# 20-25 identical cars, an equal number from each Cup Series make (its top
+# drivers, lower series drivers in its cars filling in), teams scored with
+# the IROC points system. Michigan the first year; then the defending
+# winning make's home (its headquarters' state or country), at a track
+# there or one built for it.
+MANUFACTURERS_HOME_FIRST = "Michigan"
+MANUFACTURERS_RACE_MILES = 150
+MAKE_TEAM_COLORS = {
+    "Chevrolet": "#b8860b", "Ford": "#1d4fd8", "Toyota": "#c8102e", "Dodge": "#64748b", "Honda": "#6b21a8",
+    "Nissan": "#57606a", "Mazda": "#0f766e", "Subaru": "#0c4a6e", "Acura": "#9a3412", "BMW": "#0284c7",
+    "Audi": "#4b5563", "Volkswagen": "#1e3a8a", "Kia": "#be123c", "Hyundai": "#0369a1", "Volvo": "#334155",
+}
+# Tracks built for a Manufacturers Challenge: {name: {name, type, track_length, location}}.
+manufacturers_challenge_tracks = {}
+
+
+def make_team_color(make):
+    if make in MAKE_TEAM_COLORS:
+        return MAKE_TEAM_COLORS[make]
+    rng = random.Random(f"make-color:{make}")
+    return "#%02x%02x%02x" % (rng.randint(40, 170), rng.randint(40, 170), rng.randint(40, 170))
+
+
+def manufacturers_default_week():
+    """The Cup Series' race at Michigan this season (1-based), or 30."""
+    for i, race in enumerate(schedule or []):
+        if race.get("name") == "Michigan":
+            return i + 1
+    return 30
+
+
+def manufacturers_challenge_defending(year=None):
+    """The make that won the last Manufacturers Challenge before `year`."""
+    year = current_year if year is None else year
+    past = {int(y): r for y, r in (special_event_results.get("manufacturers") or {}).items() if int(y) < year}
+    return past[max(past)].get("winning_team") if past else None
+
+
+def _home_place(make):
+    """(place as tracks have it, short name): a make's headquarters."""
+    hq = get_manufacturer_headquarters(make) if make else None
+    if not hq:
+        return "Michigan, USA", "Michigan"
+    short = hq[:-5] if hq.endswith(", USA") else olympic_place_name(hq)
+    return hq, short
+
+
+def _track_dict(name):
+    for pool in (schedule, potential_races, street_courses):
+        for race in pool or []:
+            if race.get("name") == name:
+                return {"name": name, "type": race.get("type") or "intermediate",
+                        "track_length": float(race.get("track_length") or 1.5)}
+    for key, d in (extra_series_defs or {}).items():
+        if name in (d.get("tracks") or {}):
+            info = extra_track_info(key, name)
+            return {"name": name, "type": info.get("type") or "intermediate",
+                    "track_length": float(info.get("track_length") or 1.5)}
+    return None
+
+
+def manufacturers_challenge_track(year=None):
+    """Where it runs: Michigan the first year; then a track in the
+    defending winner's home state or country (an oval if there is one),
+    else a speedway built there for it."""
+    year = current_year if year is None else year
+    done = special_event_result("manufacturers", year)
+    if done and done.get("track_info"):
+        return dict(done["track_info"])
+    holder = manufacturers_challenge_defending(year)
+    place, short = _home_place(holder) if holder else ("Michigan, USA", MANUFACTURERS_HOME_FIRST)
+    if not holder and _track_dict(MANUFACTURERS_HOME_FIRST):
+        return dict(_track_dict(MANUFACTURERS_HOME_FIRST), location="Michigan, USA")
+    candidates = []
+    for name in sorted(all_track_names_everywhere() | set(manufacturers_challenge_tracks)):
+        loc = (track_location(manufacturers_challenge_tracks.get(name) or name)[0] or "")
+        country_match = "," not in place and (loc == place or loc.endswith(", " + place))
+        if loc == place or country_match:
+            t = manufacturers_challenge_tracks.get(name) or _track_dict(name)
+            if t and t.get("type") != "dirt_track":
+                candidates.append(dict(t, location=loc))
+    if candidates:
+        if any(t["name"] == short for t in candidates):
+            return next(t for t in candidates if t["name"] == short)
+        ovals = [t for t in candidates if t.get("type") in ("intermediate", "superspeedway")] or \
+                [t for t in candidates if t.get("type") != "road_course"] or candidates
+        return random.Random(f"{league_salt()}mfr-track:{year}").choice(ovals)
+    name = f"{short} Intermediate"
+    t = {"name": name, "type": "intermediate", "track_length": 1.5, "location": place}
+    manufacturers_challenge_tracks[name] = t
+    return dict(t)
+
+
+def _make_of_cup_driver(name):
+    team = get_team_by_name(get_driver_team_name(name))
+    return (team or {}).get("manufacturer")
+
+
+def manufacturers_challenge_teams():
+    """{make: [driver names]}: an equal number from each active Cup make
+    (20-25 cars), its best Cup drivers first, then the best lower series
+    drivers in its cars."""
+    makes = [m for m in get_active_manufacturers() if m and m != "Unknown"]
+    rng = random.Random(f"{league_salt()}mfr-size:{current_year}")
+    sizes = [n for n in range(1, 26) if 20 <= n * len(makes) <= 25]
+    per = rng.choice(sizes) if sizes else max(1, 25 // max(1, len(makes)))
+    cup_by_make = {}
+    for n in get_full_time_driver_names():
+        if _usable(n) and get_driver_data(n):
+            cup_by_make.setdefault(_make_of_cup_driver(n), []).append(n)
+    lower_by_make = {}
+    for key in ("national", "truck", "arca"):
+        try:
+            entries = get_lower_series_regular_entries(key)
+        except Exception:
+            entries = {}
+        for n, src in (entries or {}).items():
+            if _usable(n) and isinstance(src, dict):
+                make = get_lower_series_entry_make(n, src)
+                if make:
+                    lower_by_make.setdefault(make, []).append((["national", "truck", "arca"].index(key), -src.get("skill", 0), n))
+    taken, teams = set(), {}
+    for make in makes:
+        cup = sorted(cup_by_make.get(make, []), key=lambda n: (-standings.get(n, 0), -get_driver_data(n).get("skill", 0), n))
+        picks = [n for n in cup if n not in taken][:per]
+        for _lvl, _sk, n in sorted(lower_by_make.get(make, [])):
+            if len(picks) >= per:
+                break
+            if n not in taken and n not in picks:
+                picks.append(n)
+        taken.update(picks)
+        teams[make] = picks
+    return teams
+
+
+def _make_badge(make):
+    return {"bg": make_team_color(make), "border": "#ffffff", "text": "#ffffff"}
+
+
+def _run_manufacturers_challenge():
+    rng = random.Random(f"{league_salt()}mfr-race:{current_year}")
+    track = manufacturers_challenge_track()
+    teams = manufacturers_challenge_teams()
+    ttype = track.get("type") or "intermediate"
+    length = float(track.get("track_length") or 1.5)
+    laps = max(10, int(round(MANUFACTURERS_RACE_MILES / length)))
+    spread = 34 if ttype == "superspeedway" else 16
+    scored = []
+    for make, names in teams.items():
+        for n in names:
+            src = _special_source(n) or {}
+            # Identical cars: it's the driver.
+            perf = (src.get("skill", 70) * 0.6 + src.get(ttype, src.get("skill", 70)) * 0.6
+                    + (src.get("consistency", 75) - 75) * 0.05 + rng.uniform(-spread, spread))
+            scored.append((perf, n, make))
+    scored.sort(key=lambda x: -x[0])
+    finish = [_special_row(n, {"position": i, "status": "Running", "manufacturer": make, "team": make})
+              for i, (_p, n, make) in enumerate(scored, start=1)]
+    for r in finish:
+        r["number_colors"] = _make_badge(r["manufacturer"])
+    finish = apply_exhibition_dnfs(finish, ttype, laps)
+    race_track = dict(track, laps=laps, race_name="Manufacturers Challenge")
+    events = build_exhibition_race_events(finish, race_track, laps)
+    for r in finish:
+        r["number_colors"] = _make_badge(r["manufacturer"])
+        r["team"] = r["manufacturer"]
+    team_rows = []
+    for make in teams:
+        members = [r for r in finish if r.get("manufacturer") == make]
+        team_rows.append({"team": make, "color": make_team_color(make),
+                          "points": sum(iroc_points_for(r["position"]) for r in members),
+                          "best": min((r["position"] for r in members), default=99),
+                          "drivers": [r["driver"] for r in members]})
+    team_rows.sort(key=lambda t: (-t["points"], t["best"], t["team"]))
+    for i, t in enumerate(team_rows):
+        t["position"] = i + 1
+    winning = team_rows[0]["team"] if team_rows else None
+    return {
+        "track": track.get("name"), "track_info": track, "location": track.get("location") or track_location(track)[0],
+        "track_type": ttype, "laps": laps, "miles": round(laps * length, 1),
+        "results": finish, "race_events": events, "teams": team_rows,
+        "winner": finish[0]["driver"] if finish else None, "winning_team": winning,
+        "next_home": _home_place(winning)[1] if winning else None,
+    }
+
+
 def special_event_wins(driver_name):
     """The exhibition events' wins for a driver's Exhibition Wins list:
     Prelude winner (and the winning team's drivers), 6 Hours class winners,
@@ -48460,6 +48745,8 @@ def special_event_wins(driver_name):
                         wins.append({"year": year, "event": f"6 Hours of NASCAR at {r.get('track')} ({c['class']} class)"})
             elif key == "rally" and r.get("winner") == driver_name:
                 wins.append({"year": year, "event": f"NASCAR Rally ({r.get('state')})"})
+            elif key == "manufacturers" and r.get("winner") == driver_name:
+                wins.append({"year": year, "event": f"Manufacturers Challenge at {r.get('track')}"})
     return wins
 
 
@@ -48483,6 +48770,15 @@ def build_special_event_news():
                 f"The 6 Hours of NASCAR comes to {track.get('name')} this week with {len(classes)} classes on track.",
                 [f"Drivers from across NASCAR share the road course in a timed race: {_join_list([c['label'] for c in classes])}.",
                  f"The {current_car_class_name()} cars of the Cup Series' top 12 will fight for the overall win; every class crowns its own winner."])
+        if key == "manufacturers":
+            track = manufacturers_challenge_track()
+            makes = manufacturers_challenge_teams()
+            per = len(next(iter(makes.values()), []))
+            holder = manufacturers_challenge_defending()
+            return _news_story(
+                f"The Manufacturers Challenge comes to {track.get('name')} this week.",
+                [f"{_join_list(list(makes))} each bring their top {per} drivers for a race of identical cars; the make with the most points wins.",
+                 f"{holder} is the defending winner, so the race is on its home soil." if holder else ""])
         if key == "rally":
             return _news_story(
                 f"The NASCAR Rally heads to the {rally_state()} Rally Course this week.",
@@ -48498,7 +48794,8 @@ def build_special_event_news():
             return _news_story(
                 f"{winner} wins the Prelude to the Dream; {team.get('team')} earns ${PRELUDE_WIN_DONATION:,} for the {team.get('charity')}.",
                 [f"{winner} took the main event at Eldora after four heat races.",
-                 f"{team.get('team')} had the best average finish ({team.get('average_finish')}) and wins a ${PRELUDE_WIN_DONATION:,} donation for the {team.get('charity')}. The other three charities each receive ${PRELUDE_OTHER_DONATION:,}."])
+                 (f"{team.get('team')} scored the most points ({team.get('points')}) and wins" if team.get('points') is not None
+                  else f"{team.get('team')} had the best average finish ({team.get('average_finish')}) and wins") + f" a ${PRELUDE_WIN_DONATION:,} donation for the {team.get('charity')}. The other three charities each receive ${PRELUDE_OTHER_DONATION:,}."])
         if key == "six_hours":
             classes = r.get("classes") or []
             others = [f"{c['winner']} ({c['class']})" for c in classes[1:]]
@@ -48506,6 +48803,13 @@ def build_special_event_news():
                 f"{winner} wins the 6 Hours of NASCAR at {r.get('track')}.",
                 [f"{winner} took the overall win after {r.get('laps')} laps ({r.get('miles')} miles) and {r.get('cautions')} cautions.",
                  f"Class winners: {_join_list(others)}." if others else ""])
+        if key == "manufacturers":
+            team = next((t for t in r.get("teams") or [] if t.get("position") == 1), {})
+            return _news_story(
+                f"{team.get('team')} wins the Manufacturers Challenge at {r.get('track')}; {winner} takes the race.",
+                [f"{team.get('team')}'s drivers scored {team.get('points')} points to win the make's bragging rights"
+                 + (f", and next year's race goes to its home, {r.get('next_home')}." if r.get('next_home') else "."),
+                 f"{winner} took the checkered flag after {r.get('laps')} laps."])
         if key == "rally":
             return _news_story(
                 f"{winner} wins the NASCAR Rally in {r.get('state')} with a time of {r.get('winning_time')}.",
@@ -48595,7 +48899,7 @@ def _scheme_race_label(race):
     return race.get("track") or name or "?"
 
 
-def paint_schemes(series, year):
+def paint_schemes(series, year, honoree=None):
     """[{driver, team, starts, number, schemes: [{number, number_colors,
     kind, label, races, note}]}] sorted by car number."""
     drivers_ = {}
@@ -48649,8 +48953,13 @@ def paint_schemes(series, year):
             seen = list(dict.fromkeys(x["races"]))
             note = ", ".join(seen[:3]) + (f" +{len(seen) - 3}" if len(seen) > 3 else "")
             info = x.get("throwback") or {}
+            if x["kind"] == "throwback" and not info.get("year"):
+                info = throwback_info_for(x["number"], x["number_colors"]) or (
+                    honoree(x["number"], x["number_colors"]) if honoree else None) or {}
             if x["kind"] == "throwback" and info.get("year"):
                 note += f" ({info['year']} {info.get('driver') or ''})".rstrip(" )") + ")"
+            elif x["kind"] == "throwback":
+                note += f" (a past #{x['number']} look)"
             x["note"] = note
             x["all_races"] = seen
         main = mains[0] if mains else (schemes[0] if schemes else None)

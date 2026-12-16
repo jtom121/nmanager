@@ -542,6 +542,16 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
         </SettingRow>
       )}
       {st.qualifying_format === 'heats' && (
+        <SettingRow label="Cars in the Main Event"
+          note={isCup ? 'The same as the max field size: the rest of the cars don\u2019t qualify.'
+            : 'The best of the heats make the main event; the rest don\u2019t qualify.'}>
+          {isCup
+            ? <Stepper label="cars in the main event" value={st.max_field_size} min={20} max={43} onCommit={(v) => set({ max_field_size: v })} />
+            : <Stepper label="cars in the main event" value={Math.min(st.heat_main_cars || st.max_field_size, st.max_field_size)} min={4}
+                max={st.max_field_size} onCommit={(v) => set({ heat_main_cars: v >= st.max_field_size ? null : v })} />}
+        </SettingRow>
+      )}
+      {st.qualifying_format === 'heats' && (
         <SettingRow label="Heat Race Points" note={st.heat_points ? 'Added to drivers\u2019 and owners\u2019 points for the race, like stage points.' : null}>
           <ToggleSetting value={!!st.heat_points} onChange={(v) => set({ heat_points: v })} />
         </SettingRow>
@@ -624,9 +634,13 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
     <>
       <div className="setting-section">POINTS</div>
       <SettingRow label="Points System">
-        <OptionGroup options={[['default', 'Default'], ['custom', 'Custom']]} value={row.custom_points ? 'custom' : 'default'}
-          onChange={(v) => (v === 'default' ? set({ points: null }) : onPopup({ kind: 'points', field: 'points', row }))} />
-        {row.custom_points && <button type="button" className="link-btn" onClick={() => onPopup({ kind: 'points', field: 'points', row })}>Edit</button>}
+        <OptionGroup
+          options={row.default_points_iroc ? [['default', 'IROC'], ['custom', 'Custom']] : [['default', 'Default'], ['iroc', 'IROC'], ['custom', 'Custom']]}
+          value={row.default_points_iroc ? (row.custom_points && row.points_mode !== 'iroc' ? 'custom' : 'default') : (row.points_mode || (row.custom_points ? 'custom' : 'default'))}
+          onChange={(v) => (v === 'default' ? set({ points: null })
+            : v === 'iroc' ? set({ points: row.iroc_points || [21, 17, 14, 12, 10, 9, 8, 7, 6, 5, 4, 3] })
+            : onPopup({ kind: 'points', field: 'points', row }))} />
+        {row.custom_points && row.points_mode !== 'iroc' && <button type="button" className="link-btn" onClick={() => onPopup({ kind: 'points', field: 'points', row })}>Edit</button>}
       </SettingRow>
       {st.stages && (
         <SettingRow label="Stage Points">
@@ -1572,6 +1586,7 @@ const EXHIBITION_NOTES = {
   rally: 'A time trial on a rally course in a different state each year (North Carolina first).',
   prelude: "Charity race at Eldora: 4 heats and a main event, 28 drivers in four charity teams.",
   six_hours: "Multi-class timed race (500-600 miles) on an oval's road course (Daytona first), with drivers from every series.",
+  manufacturers: "Identical cars, an equal number from each Cup make (20-25 in all); the make with the most points (IROC system) wins. Michigan first, then the defending winner's home state or country.",
 };
 
 function ExhibitionsPanel() {

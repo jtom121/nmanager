@@ -113,6 +113,8 @@ STATE_VARS = [
     "special_event_progress",
     "finish_log_archive",
     "driver_timeline_notes",
+    "track_location_overrides",
+    "manufacturers_challenge_tracks",
     "minor_signings_history",
     "charter_system_enabled",
     "silly_season_enabled",

@@ -848,7 +848,7 @@ def _throwback_key(number, colors):
     return (str(number), colors.get("bg"), colors.get("border"), colors.get("text"))
 
 
-def _build_throwback_honoree_index():
+def _build_throwback_honoree_index(before_year=None):
     """{(number, colors): {"year", "driver"}} -- for every color scheme a
     car number has raced in a completed season, the most recent season it
     ran that scheme and the driver who drove it most that year. Southern
@@ -856,7 +856,8 @@ def _build_throwback_honoree_index():
     the scheme's own history). Built from saved race results, which keep
     each car's colors as they looked that day."""
     index = {}
-    for year in sorted((y for y in engine.race_winner_history if y < engine.current_year), reverse=True):
+    limit = engine.current_year if before_year is None else before_year
+    for year in sorted((y for y in engine.race_winner_history if isinstance(y, int) and y < limit), reverse=True):
         found_this_year = {}
         for race in engine.race_winner_history.get(year) or []:
             if not race or race.get("race_name") == "Southern 500":
@@ -9429,7 +9430,7 @@ SERIES_SETTING_LABELS = {
     "playoff_points": "playoff points", "po_per_win": "playoff points per win", "po_per_stage": "playoff points per stage",
     "genders": "driver genders", "nationalities": "nationalities", "foreign_share": "foreign driver share",
     "nationality_mix": "nationalities", "home_states": "home states",
-    "qualifying_format": "qualifying format", "heat_races": "heat races",
+    "qualifying_format": "qualifying format", "heat_races": "heat races", "heat_main_cars": "cars in the main event",
     "require_full_time": "require full-time", "road_course_ringers": "road course ringers",
     "one_offs": "one-offs", "one_off_race": "one-off race",
     "dq_points_single": "DQ points penalty (single car)", "dq_points_team": "DQ points penalty (team)",
@@ -9505,6 +9506,11 @@ def _series_settings_row(key):
         "postseason_running": _series_postseason_running(key),
         "trophy_default": engine.series_trophy_name(key) if not settings.get("trophy") else None,
         "custom_points": custom_points,
+        # "default" / "iroc" / "custom" (the IROC system, NMBeta 0.0.14.3).
+        "points_mode": "iroc" if list(engine.series_points_table(key)) == engine.IROC_POINTS_SYSTEM
+                       else ("custom" if custom_points else "default"),
+        "default_points_iroc": engine.series_default_points_is_iroc(key),
+        "iroc_points": list(engine.IROC_POINTS_SYSTEM),
         "custom_stage_points": custom_stage,
         "custom_chase_start_points": custom_chase_start,
         "custom_playoff_start_points": bool(engine.get_series_setting(key, "playoff_start_points")),
@@ -9784,7 +9790,9 @@ def api_update_series_settings(key, data):
                 else:
                     value = _int_list(value, SERIES_SETTING_LABELS[name].capitalize(), 0, 500, 1, 60)
                 set_(key, name, value)
-                changed.append(f"{SERIES_SETTING_LABELS[name]} {'reset to default' if value is None or value == list(default) else 'customized'}")
+                changed.append(f"{SERIES_SETTING_LABELS[name]} "
+                               + ("set to IROC" if name == "points" and value == engine.IROC_POINTS_SYSTEM
+                                  else "reset to default" if value is None or value == list(default) else "customized"))
         if "trophy" in data:
             value = " ".join(str(data.pop("trophy") or "").split())[:60]
             set_(key, "trophy", value)
@@ -9886,6 +9894,12 @@ def api_update_series_settings(key, data):
             if fmt != engine.series_qualifying_format(key):
                 set_(key, "qualifying_format", fmt)
                 changed.append(f"qualifying format {engine.QUALIFYING_FORMAT_LABELS[fmt]}")
+        if "heat_main_cars" in data:
+            raw = data.pop("heat_main_cars")
+            value = None if raw in (None, "", 0) else _int_in(raw, 4, 50, "Cars in the main event")
+            if value != engine.series_heat_main_cars(key):
+                set_(key, "heat_main_cars", value)
+                changed.append(f"{value} cars in the main event" if value else "every entry makes the main event")
         if "heat_races" in data:
             value = _int_in(data.pop("heat_races"), 2, 8, "Heat races")
             if value != int(engine.get_series_setting(key, "heat_races") or 4):
@@ -11378,6 +11392,8 @@ def _track_catalog_rows():
                              "street": False, "races": [], "road_course": None, "ev_race_name": None,
                              "junior_race_name": None, "on_schedule": [], "in_pool": False,
                              "series_only": True, "series": raced_by.get(tname, [])}
+    for track in tracks.values():
+        track["location"] = engine.track_location(track["name"])[0] or ""
     return sorted(tracks.values(), key=lambda t: (t["name"] or "").lower())
 
 
@@ -11407,6 +11423,31 @@ def _all_race_copies(predicate):
 
 
 def api_editor_update_track_info(track_name, updates):
+    """Track info edits, plus its location (any track; NMBeta 0.0.14.3)."""
+    updates = dict(updates or {})
+    location = updates.pop("location", None)
+    if location is not None:
+        location = ", ".join(p.strip() for p in str(location).split(",") if p.strip())[:60]
+        if not location:
+            return None, "Give the track a location."
+    result, error = (_api_editor_update_track_info(track_name, updates) if updates
+                     else (api_editor_get_track_catalog(), None))
+    if error:
+        return result, error
+    new_name = " ".join(str(updates.get("name", track_name) or "").split())[:40] or track_name
+    overrides = engine.track_location_overrides
+    if new_name != track_name and track_name in overrides:
+        overrides[new_name] = overrides.pop(track_name)
+    if location is not None:
+        overrides.pop(new_name, None)
+        if location != (engine.track_location(new_name)[0] or ""):
+            overrides[new_name] = location
+    if location is not None or new_name != track_name:
+        result = api_editor_get_track_catalog()
+    return result, None
+
+
+def _api_editor_update_track_info(track_name, updates):
     """Any track: a Cup track (and the series that share it), or a track
     only standalone/International series race (NMBeta 0.0.5.1)."""
     has_cup = any(True for _ in _all_race_copies(lambda r: r.get("name") == track_name))
@@ -12993,10 +13034,11 @@ def api_lower_series_qualify(series, slot=None):
             return None
         field = {e["driver"]: e for e in engine.get_lower_series_entry_list(series) or []}
         rows = []
+        dnq = set(lineup.get("dnq") or [])
         for pos, name in enumerate(lineup["order"], start=1):
             e = field.get(name) or {}
-            rows.append({"position": pos, "number": e.get("number"), "number_colors": e.get("number_colors"),
-                         "driver": name, "make": e.get("make"),
+            rows.append({"position": "DNQ" if name in dnq else pos, "number": e.get("number"), "number_colors": e.get("number_colors"),
+                         "driver": name, "make": e.get("make"), "dnq": name in dnq,
                          "status": "Full-time" if e.get("full_time") else ("Part-time" if e.get("scores_points") else "Guest")})
         return {"series": series, "rained_out": lineup["rained_out"], "lineup": rows,
                 "qualifying_format": lineup.get("format") or "time_trials", "heats": _heat_rows(lineup.get("heats")),
@@ -13502,6 +13544,8 @@ def _special_event_place(key):
         return "Eldora"
     if key == "six_hours":
         return engine.six_hours_track().get("name")
+    if key == "manufacturers":
+        return engine.manufacturers_challenge_track().get("name")
     return f"{engine.rally_state()} Rally Course"
 
 
@@ -13514,6 +13558,11 @@ def _special_event_subs(key):
         return [f"{place} - {laps} laps, {round(laps * length):g} miles"]
     if key == "six_hours":
         return [f"{place} - 6:00:00"]
+    if key == "manufacturers":
+        track = engine.manufacturers_challenge_track()
+        length = float(track.get("track_length") or 1.5)
+        laps = max(10, int(round(engine.MANUFACTURERS_RACE_MILES / length)))
+        return [f"{place} - {laps} laps, {round(laps * length):g} miles"]
     return [place]
 
 
@@ -13539,12 +13588,18 @@ def api_special_event_field(key):
             if key == "six_hours":
                 order = {c["key"]: i for i, c in enumerate(engine.SIX_HOURS_CLASSES)}
                 rows.sort(key=lambda r: (order.get(r.get("class_key"), 99), r.get("driver")))
-        return {"key": key, "entries": [{k: r.get(k) for k in ("driver", "number", "number_colors", "class", "series", "charity_team")}
+            if key == "manufacturers":
+                rows.sort(key=lambda r: (r.get("manufacturer") or "", r.get("driver")))
+        return {"key": key, "entries": [{k: r.get(k) for k in ("driver", "number", "number_colors", "class", "series", "charity_team", "manufacturer")}
                                         for r in rows]}
     if key == "prelude":
         names, _s = engine.prelude_field()
     elif key == "rally":
         names, _s = engine.rally_field()
+    elif key == "manufacturers":
+        return {"key": key, "entries": [
+            engine._special_row(n, {"manufacturer": make, "number_colors": engine._make_badge(make)})
+            for make, team in engine.manufacturers_challenge_teams().items() for n in team]}
     else:
         names = []
         taken = set()
@@ -13605,6 +13660,10 @@ def api_special_event_history(key):
                 for c in r.get("classes") or []])
         elif key == "rally":
             row.update(state=r.get("state"), time=r.get("winning_time"))
+        elif key == "manufacturers":
+            team = next((t for t in r.get("teams") or [] if t.get("position") == 1), {})
+            row.update(team=team.get("team"), team_color=team.get("color"), team_points=team.get("points"),
+                       team_drivers=team.get("drivers", []), location=r.get("location"))
         rows.append(row)
     return rows
 
@@ -13632,6 +13691,9 @@ def api_set_exhibition_settings(data):
     for k, v in (data.get("enabled") or {}).items():
         if k in engine.EXHIBITION_DEFAULTS and bool(v) != engine.exhibition_enabled(k):
             engine.exhibition_settings[k] = bool(v)
+            if k == "manufacturers" and v and not (engine.exhibition_weeks or {}).get(k):
+                # Michigan's week as the schedule is now (else week 30).
+                engine.exhibition_weeks[k] = engine.manufacturers_default_week()
             changed.append(f"{k} {'on' if v else 'off'}")
     for k, v in (data.get("weeks") or {}).items():
         try:
@@ -13675,7 +13737,15 @@ def api_paint_scheme_seasons():
 def api_paint_schemes(year, series):
     if series != "cup" and series not in engine.ALL_LOWER_SERIES_KEYS:
         return None, "Unknown series."
-    return {"year": int(year), "series": series, "drivers": engine.paint_schemes(series, int(year))}, None
+    # A throwback to a look from the league's own history says whose and
+    # when, like the Southern 500 entry list does.
+    cache = {}
+
+    def honoree(number, colors):
+        if "index" not in cache:
+            cache["index"] = _build_throwback_honoree_index(int(year))
+        return cache["index"].get(_throwback_key(number, colors))
+    return {"year": int(year), "series": series, "drivers": engine.paint_schemes(series, int(year), honoree)}, None
 
 
 

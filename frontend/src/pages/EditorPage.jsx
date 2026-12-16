@@ -56,7 +56,7 @@ const OUTSIDE_US = '__outside_us__';
  * A driver's home: a US state ("State, USA"), or a country for anyone
  * from outside the US. Saved as the "home" edit.
  */
-export function HomeField({ initialValue, setEdits }) {
+export function HomeField({ initialValue, setEdits, field = 'home', title = 'HOME', placeholder = 'Country (e.g. Canada)' }) {
   const initial = String(initialValue || '');
   const initialState = initial.endsWith(', USA') ? initial.slice(0, -5) : '';
   const [state, setState] = useState(initialState || (initial ? OUTSIDE_US : ''));
@@ -66,18 +66,18 @@ export function HomeField({ initialValue, setEdits }) {
     setCountry(nextCountry);
     const home = nextState === OUTSIDE_US ? nextCountry.trim() : nextState ? `${nextState}, USA` : '';
     if (nextState === OUTSIDE_US && !home) return;  // wait for a country
-    setEdits((p) => ({ ...p, home }));
+    setEdits((p) => ({ ...p, [field]: home }));
   };
   return (
     <div style={{ marginBottom: '0.5rem' }}>
-      <div className="section-heading" style={{ fontSize: '1.1rem' }}>HOME</div>
+      {title && <div className="section-heading" style={{ fontSize: '1.1rem' }}>{title}</div>}
       <select value={state} style={{ width: '100%' }} onChange={(e) => update(e.target.value, country)}>
         <option value="">Select a state...</option>
         {US_STATES.map((name) => <option key={name} value={name}>{name}</option>)}
         <option value={OUTSIDE_US}>Outside the US...</option>
       </select>
       {state === OUTSIDE_US && (
-        <input type="text" value={country} placeholder="Country (e.g. Canada)" style={{ width: '100%', marginTop: '0.375rem' }}
+        <input type="text" value={country} placeholder={placeholder} style={{ width: '100%', marginTop: '0.375rem' }}
           onChange={(e) => update(OUTSIDE_US, e.target.value)} />
       )}
     </div>
@@ -1338,7 +1338,7 @@ function TrackCard({ track, onSaved }) {
         <div>
           <strong>{track.name}</strong>{' '}
           <span className="muted">
-            {TRACK_TYPE_LABEL[track.type] || track.type}{track.street ? ' (street)' : ''} · {track.track_length} mi ·{' '}
+            {track.location ? `${track.location} · ` : ''}{TRACK_TYPE_LABEL[track.type] || track.type}{track.street ? ' (street)' : ''} · {track.track_length} mi ·{' '}
             {track.road_course?.has_road_course ? `road course ${track.road_course.road_course_length} mi · ` : ''}
             {track.races.length} race{track.races.length === 1 ? '' : 's'}
             {track.on_schedule.length ? ` · Race ${track.on_schedule.join(', ')}` : ''}
@@ -1363,6 +1363,9 @@ function TrackCard({ track, onSaved }) {
               <input type="number" step="0.001" min={0.1} max={5} value={merged.track_length ?? ''} style={{ width: '100%' }}
                 onChange={(e) => setEdits((p) => ({ ...p, track_length: parseFloat(e.target.value) || '' }))} /></label>
           </div>
+          <div style={{ fontSize: '0.9rem', maxWidth: '22rem' }}>Location:</div>
+          <HomeField key={`${track.name}:${track.location}`} initialValue={track.location} setEdits={setEdits} field="location" title={null}
+            placeholder="Region, country (e.g. Ontario, Canada)" />
           {merged.type === 'road_course' && !track.series_only && (
             <label style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.375rem' }}>
               <input type="checkbox" checked={!!merged.street} onChange={(e) => setEdits((p) => ({ ...p, street: e.target.checked }))} />
