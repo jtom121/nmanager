@@ -436,7 +436,7 @@ export function LowerSeriesStandingsTable({ data, openDriver, openCollege, past 
       )}
       {!past && data.college_note && !data.chase_active && data.college_note.conference_weeks_left > 0 && (
         <p className="muted">
-          The top {data.college_note.playoff_spots} in each conference make the {data.college_note.playoff_races}-race Playoffs (points reset). Conference race weeks left: {data.college_note.conference_weeks_left}.
+          The top {data.college_note.playoff_spots} in each conference{data.college_note.at_large ? ` plus ${data.college_note.at_large} at-large` : ''} make the {data.college_note.field_size}-driver, {data.college_note.playoff_races}-race Playoffs (points reset to 1,000). Projected seeds are shown by each driver. Conference race weeks left: {data.college_note.conference_weeks_left}.
         </p>
       )}
       {!past && !data.college_note && data.chase_enabled && !data.chase_active && data.regular_season_races_left > 0 && (
@@ -465,6 +465,9 @@ export function LowerSeriesStandingsTable({ data, openDriver, openCollege, past 
                   <DriverNameLink name={row.driver} onOpen={openDriver} />
                   {row.chase_seed && (
                     <span className={`tag chase-seed chase${row.chase_eliminated ? '-eliminated' : ''}`} style={{ marginLeft: '0.375rem' }} title="Chase seed">{row.chase_seed}</span>
+                  )}
+                  {!row.chase_seed && row.projected_seed && (
+                    <span className="tag chase-seed projected" style={{ marginLeft: '0.375rem' }} title="Projected playoff seed">{row.projected_seed}</span>
                   )}
                 </td>
                 {conferences && (

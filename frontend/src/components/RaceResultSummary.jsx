@@ -178,7 +178,7 @@ function LeaderboardGrid({ heading, cars, byDriver }) {
 
 // Live points: the top five at the moment (in the season's last race, the
 // top five of those still in the title hunt), with where they're running.
-function ChampionshipBoard({ champ, mode, byDriver }) {
+function ChampionshipBoard({ champ, mode, label, byDriver }) {
   const chaseDrivers = useContext(ChaseDriversContext);
   const leaderPts = champ.length ? champ[0][2] : 0;
   return (
@@ -186,7 +186,7 @@ function ChampionshipBoard({ champ, mode, byDriver }) {
       <div className="race-champ-grid">
         {/* The column titles sit on the heading's own line. */}
         <div className="race-board-heading race-champ-title">
-          {mode === 'standings' ? 'STANDINGS' : 'CHAMPIONSHIP'}
+          {label || (mode === 'standings' ? 'STANDINGS' : 'CHAMPIONSHIP')}
           {mode === 'playoffs' && <span className="race-champ-note"> &middot; best finisher wins the title</span>}
         </div>
         <span className="race-champ-head">POS</span>
@@ -320,7 +320,7 @@ export function RaceEventsModal({ title, events, rows, onClose, scheduledLaps, t
               {champ.length > 0 && (
                 <>
                   <div className="race-board-divider" />
-                  <ChampionshipBoard champ={champ} mode={running.champ_mode} byDriver={byDriver} />
+                  <ChampionshipBoard champ={champ} mode={running.champ_mode} label={running.champ_label} byDriver={byDriver} />
                 </>
               )}
               {userCars.length > 0 && (

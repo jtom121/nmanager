@@ -1331,8 +1331,19 @@ def _college_standings_extras(rows, year=None):
         weeks = {s["week"] for i, s in enumerate(engine.extra_series_plan("college"))
                  if s.get("conference") != "Playoffs" and not (i < len(history) and history[i])}
         left = len(weeks)
+        if engine.get_lower_series_chase_info("college") is None:
+            # During the conference season: where each driver would be
+            # seeded if the playoffs started now (like a Top 25).
+            order = [r["driver"] for r in rows if r.get("scores_points")]
+            for seed, name in enumerate(engine.college_playoff_field(order), start=1):
+                row = next((r for r in rows if r["driver"] == name), None)
+                if row:
+                    row["projected_seed"] = seed
+    at_large = engine.college_at_large_spots()
     return {"conferences": engine.college_conferences(), "conference_leaders": leaders,
-            "college_note": {"playoff_spots": spots, "playoff_races": int(d.get("playoff_races") or 0),
+            "college_note": {"playoff_spots": spots, "at_large": at_large,
+                             "field_size": spots * len(engine.college_conferences()) + at_large,
+                             "playoff_races": int(d.get("playoff_races") or 0),
                              "conference_weeks_left": left}}
 
 
@@ -14350,6 +14361,7 @@ def api_college_settings():
         "conference_races": int(d.get("conference_races") or engine.COLLEGE_CONFERENCE_RACES),
         "playoff_races": int(d.get("playoff_races") or 0),
         "playoff_spots": int(d.get("playoff_spots") or engine.COLLEGE_PLAYOFF_SPOTS),
+        "at_large": engine.college_at_large_spots(),
         "eligibility": int(d.get("eligibility") or engine.COLLEGE_ELIGIBILITY),
         "tracks": tracks,
         "track_info": {name: {"type": t.get("type"), "track_length": t.get("track_length"),
@@ -14434,7 +14446,7 @@ def api_set_college_settings(data):
                             raise ValueError(f"{c['home_track']}: a track is 0.1 to 5 miles long.")
                         entry["track_length"] = length
                     entry.pop("shared", None)
-        for field, lo, hi in (("conference_races", 1, 30), ("playoff_races", 0, 15), ("playoff_spots", 1, 40), ("eligibility", 1, 8)):
+        for field, lo, hi in (("conference_races", 1, 30), ("playoff_races", 0, 15), ("playoff_spots", 1, 40), ("at_large", 0, 20), ("eligibility", 1, 8)):
             if field in data:
                 d[field] = max(lo, min(hi, int(data[field])))
         if engine.is_series_enabled("college"):

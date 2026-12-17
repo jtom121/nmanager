@@ -7483,13 +7483,16 @@ def maybe_start_lower_series_chase(series):
             year_standings[name]["chase_seed"] = seed
     else:
         if series == "college":
-            field = college_playoff_field(order)
+            # Each conference's top drivers, seeded by the overall standings
+            # at the end of the conference season.
+            rank = {n: i for i, n in enumerate(order)}
+            field = sorted(college_playoff_field(order), key=lambda n: rank.get(n, 10**6))
         else:
             field = choose_postseason_field(order, wins, field_size,
                                             wild_cards=int(get_series_setting(series, "wild_cards") or 0))
         if not field:
             return None
-        custom = [0] * len(field) if series == "college" else get_series_setting(series, "chase_start_points")
+        custom = [COLLEGE_PLAYOFF_START_POINTS] * len(field) if series == "college" else get_series_setting(series, "chase_start_points")
         seed_points = ([int(v) for v in custom] + build_seed_points_table(len(field))[len(custom):])[:len(field)] \
             if isinstance(custom, list) and custom else build_seed_points_table(len(field))
         for seed, name in enumerate(field, start=1):
@@ -8751,11 +8754,14 @@ def get_lower_series_standings_rows(series, year=None):
     # Chase starts, its drivers' reseeded points put them on top.)
     for row in rows:
         row["scores_points"] = bool(row["full_time"] or (year_standings.get(row["driver"]) or {}).get("scores_points"))
-    # The College Series' playoffs start everyone in them even (at 0):
-    # its playoff drivers rank above the rest.
-    playoff = set(((get_lower_series_chase_info(series, year) or {}).get("field") or [])) if series == "college" else set()
+    # The College Series' playoffs start everyone in them even (at 1,000):
+    # its playoff drivers rank above the rest, ties broken by seed.
+    playoff_field = ((get_lower_series_chase_info(series, year) or {}).get("field") or []) if series == "college" else []
+    playoff = set(playoff_field)
+    seed_of = {n: i for i, n in enumerate(playoff_field)}
     rows.sort(key=lambda r: (not r["scores_points"], r["driver"] not in playoff if playoff else False,
-                             -r["points"], -r["wins"], -r["top5"], r["driver"]))
+                             -r["points"], seed_of.get(r["driver"], 0) if playoff else 0,
+                             -r["wins"], -r["top5"], r["driver"]))
     leader_points = rows[0]["points"] if rows and rows[0]["scores_points"] else 0
     full_time_rank = 0
     for i, row in enumerate(rows):
@@ -9156,8 +9162,72 @@ def get_driver_other_series_yearly_stats(name):
                 ),
                 "in_progress": not is_lower_series_season_complete(year),
             })
+            if series_key_name == "college":
+                rows[-1]["phases"] = college_season_phases(name, year, stats, rank)
     rows.sort(key=lambda r: (r["year"], r["series"]))
     return rows
+
+
+def college_season_phases(name, year, stats, overall_rank):
+    """A College Series season in two lines: the conference season (his
+    conference, his place in its standings) and the playoffs if he made
+    them (his place in the final standings)."""
+    try:
+        year = int(year)
+        info = get_lower_series_chase_info(COLLEGE_KEY, year) or {}
+        start = info.get("start_race_index")
+        in_playoffs = name in (info.get("field") or [])
+        if year == current_year:
+            conf_of = {p["name"]: (college_by_name(p.get("college")) or {}).get("conference") for p in college_drivers()}
+        else:
+            conf_of = college_conference_history(year) or {}
+        conf = conf_of.get(name)
+        if not conf:
+            src = get_lower_series_source(name) or get_driver_data(name) or {}
+            col = college_driver_college_history(year).get(name) or src.get("former_college") or src.get("college")
+            conf = (college_by_name(col) or {}).get("conference")
+            if conf:
+                conf_of = dict(conf_of, **{name: conf})
+        conf = conf or "Conference"
+        # Starts, wins and top fives / tens from his race-by-race finishes.
+        def tally(keep):
+            t = {"starts": 0, "wins": 0, "top5": 0, "top10": 0}
+            log = stats.get("finish_log") or (archived_finish_logs(COLLEGE_KEY, year) or {}).get(name) or []
+            for slot, cell in log:
+                if not keep(slot):
+                    continue
+                pos = cell.get("p") if isinstance(cell, dict) else cell
+                if not isinstance(pos, int):
+                    continue
+                t["starts"] += 1
+                t["wins"] += pos == 1
+                t["top5"] += pos <= 5
+                t["top10"] += pos <= 10
+            return t
+        reg_pts = stats.get("regular_season_points")
+        if reg_pts is None:
+            reg_pts = stats.get("points", 0)
+        # His place in his conference's standings (conference races only).
+        sd = lower_series_standings_dict(COLLEGE_KEY)
+        year_standings = sd.get(year) or sd.get(str(year)) or {}
+        def conf_points(n, st):
+            v = st.get("regular_season_points")
+            return v if v is not None else st.get("points", 0)
+        mates = sorted((n for n, st in year_standings.items() if conf_of.get(n) == conf and st.get("full_time", True)),
+                       key=lambda n: -conf_points(n, year_standings[n]))
+        conf_rank = mates.index(name) + 1 if name in mates else None
+        conference = {"phase": conf, "points": reg_pts, "rank": conf_rank,
+                      **tally(lambda slot: start is None or slot < start)}
+        if not (in_playoffs and start is not None):
+            conference.update(starts=stats.get("starts", conference["starts"]), wins=stats.get("wins", conference["wins"]),
+                              top5=stats.get("top5", conference["top5"]), top10=stats.get("top10", conference["top10"]),
+                              stage_wins=stats.get("stage_wins", 0))
+            return [conference]
+        playoffs = {"phase": "Playoffs", "points": stats.get("points", 0), "rank": overall_rank,
+                    **tally(lambda slot: slot >= start)}
+        return [conference, playoffs]
+    except Exception:
+        return None
 
 
 def get_driver_lower_series_career_totals(name, yearly_rows=None):
@@ -29449,6 +29519,15 @@ def build_lower_series_live_standings(series, session, year_standings, results, 
                     for stage in stage_top10s]
     final = {r["driver"]: r.get("points", 0) for r in results}
     mode, drivers = "standings", ordered
+    label = None
+    if series == "college" and get_lower_series_chase_info(series) is None:
+        # A conference race: that conference's standings.
+        conf_of = {p["name"]: (college_by_name(p.get("college")) or {}).get("conference") for p in college_drivers()}
+        confs = [conf_of.get(d) for d in raced if conf_of.get(d)]
+        conf = max(set(confs), key=confs.count) if confs else None
+        if conf:
+            drivers = [d for d in ordered if conf_of.get(d) == conf]
+            label = f"{conf} STANDINGS"
     if session.get("is_finale") or (series not in EXTRA_SERIES_KEYS and get_lower_series_race_indices(series)
                                      and current_race == get_lower_series_race_indices(series)[-1]):
         chase = get_lower_series_chase_info(series)
@@ -29462,7 +29541,7 @@ def build_lower_series_live_standings(series, session, year_standings, results, 
         drivers = _title_contenders({d: before[d] for d in pool}, set(raced), most)
         drivers.sort(key=lambda d: -before[d])
     return {"mode": mode, "drivers": drivers, "before": {d: before[d] for d in drivers},
-            "scorers": scorers, "stage_points": stage_points, "final": final}
+            "scorers": scorers, "stage_points": stage_points, "final": final, "label": label}
 
 
 def get_live_standings_context(session, rows):
@@ -29925,6 +30004,8 @@ def attach_running_orders(session, events, leader_on):
         if watch:
             snap["champ"] = live_standings_snapshot(session, watch, order, lap)
             snap["champ_mode"] = watch["mode"]
+            if watch.get("label"):
+                snap["champ_label"] = watch["label"]
         if snap != last:
             ev["running"] = snap
             last = snap
@@ -36674,6 +36755,12 @@ def offseason():
     global is_offseason_running
     current_offseason_events = []
     is_offseason_running = True
+    # The College Series' season (who drove where) before anyone moves on.
+    try:
+        if college_def() and is_series_enabled(COLLEGE_KEY) and extra_series_has_raced(COLLEGE_KEY):
+            record_college_season()
+    except Exception:
+        pass
     release_temporary_injury_substitutes_to_free_agents()
     heal_injuries_at_season_end()
     ensure_team_owners()
@@ -38915,7 +39002,7 @@ _extra_active_slot = {}
 # and the player's own International ones.
 SERIES_DISPLAY_RANK = {"cup": 0, "national": 1, "truck": 2, "arca": 3, "arcaeast": 3.1, "arcawest": 3.2,
                        "arcamidwest": 3.3, "cars": 4, "carswest": 5,
-                       "modified": 6, "dirt": 7, "ev": 8, "wseries": 9, "senior": 10, "junior": 11, "college": 11.5,
+                       "modified": 6, "dirt": 7, "ev": 8, "wseries": 9, "college": 9.5, "senior": 10, "junior": 11,
                        "canada": 20, "mexico": 21, "euro": 22, "brasil": 23, "iroc": 50, "olympics": 51}
 
 
@@ -41259,7 +41346,8 @@ def series_postseason(key):
         # Its playoffs: the top of each conference, points starting even.
         d = college_def()
         races = max(0, int(d.get("playoff_races") or 0))
-        spots = max(1, int(d.get("playoff_spots") or COLLEGE_PLAYOFF_SPOTS)) * max(1, len(college_conferences()))
+        spots = max(1, int(d.get("playoff_spots") or COLLEGE_PLAYOFF_SPOTS)) * max(1, len(college_conferences())) \
+            + college_at_large_spots()
         return ("chase", spots, races) if races else ("full_season", 0, 0)
     fmt = get_series_setting(key, "format")
     if fmt == "chase":
@@ -49490,6 +49578,7 @@ def trim_old_replays(before_year):
 # =============================================================================
 COLLEGE_KEY = "college"
 # (name, length, type, place) of the tracks this series brought to the game.
+COLLEGE_PLAYOFF_START_POINTS = 1000
 COLLEGE_NEW_TRACKS = [
     ("Barber", 2.38, "road_course", "Alabama, USA"),
     ("East Alabama", 0.375, "dirt_track", "Alabama, USA"),
@@ -49577,7 +49666,8 @@ COLLEGE_DEFAULTS = [
 COLLEGE_CONFERENCES = ["SEC", "ACC", "BIG10"]
 COLLEGE_CONFERENCE_RACES = 8     # each conference's regular season
 COLLEGE_PLAYOFF_RACES = 4
-COLLEGE_PLAYOFF_SPOTS = 6        # per conference
+COLLEGE_PLAYOFF_SPOTS = 8        # per conference
+COLLEGE_AT_LARGE = 1             # plus the best of the rest
 COLLEGE_ELIGIBILITY = 4          # seasons a driver can race
 COLLEGE_MIN_AGE, COLLEGE_MAX_AGE = 18, 25
 COLLEGE_RACE_DISTANCE = 200      # laps under a mile, miles on bigger tracks
@@ -49621,7 +49711,8 @@ def builtin_college_def():
         "full_time_range": [len(colleges) * COLLEGE_CARS] * 2, "local_part_timers": [0, 0],
         "colleges": colleges, "conferences": list(COLLEGE_CONFERENCES),
         "conference_races": COLLEGE_CONFERENCE_RACES, "playoff_races": COLLEGE_PLAYOFF_RACES,
-        "playoff_spots": COLLEGE_PLAYOFF_SPOTS, "eligibility": COLLEGE_ELIGIBILITY,
+        "playoff_spots": COLLEGE_PLAYOFF_SPOTS, "at_large": COLLEGE_AT_LARGE, "eligibility": COLLEGE_ELIGIBILITY,
+        "playoffs_25": True,
         "order": 13,
     }
 
@@ -49763,7 +49854,9 @@ def college_eligible_newcomer(p, raced):
     return (isinstance(p, dict) and not p.get("series_only") and not p.get("is_player")
             and COLLEGE_MIN_AGE <= p.get("age", 0) <= COLLEGE_MAX_AGE
             and (p.get("team") in (None, "", "None")) and p.get("name") not in raced
-            and not p.get("college_done"))
+            and not p.get("college_done")
+            # Real-life drivers never go to college here: only drivers made in the game.
+            and p.get("name") not in REAL_LIFE_DRIVER_NAMES)
 
 
 def _generate_college_driver(college, rng):
@@ -49832,16 +49925,24 @@ def college_set_number_colors():
             entry["colors"] = dict(colors)
 
 
+def college_at_large_spots():
+    d = college_def() or {}
+    return max(0, int(d.get("at_large", COLLEGE_AT_LARGE) or 0))
+
+
 def college_playoff_field(order):
-    """The top playoff_spots of each conference (regular-season points
-    order), conference by conference."""
+    """The top playoff_spots of each conference plus the at-large spots
+    (the best of the rest), seeded by `order` (the overall standings)."""
     d = college_def()
     spots = max(1, int(d.get("playoff_spots") or COLLEGE_PLAYOFF_SPOTS))
     conf_of = {p["name"]: (college_by_name(p.get("college")) or {}).get("conference") for p in college_drivers()}
     field = []
     for conf in college_conferences():
         field += [n for n in order if conf_of.get(n) == conf][:spots]
-    return field
+    chosen = set(field)
+    field += [n for n in order if n not in chosen and conf_of.get(n)][:college_at_large_spots()]
+    rank = {n: i for i, n in enumerate(order)}
+    return sorted(field, key=lambda n: rank.get(n, 10 ** 6))
 
 
 def college_conference_of_driver(name):
@@ -49882,9 +49983,11 @@ def record_college_season():
         return
     hist = d.setdefault("history", {})
     rec = hist.setdefault(str(current_year), {})
-    rec["college_of"] = {p["name"]: p.get("college") for p in college_drivers() if p.get("college")}
-    rec["conference_of"] = {p["name"]: (college_by_name(p.get("college")) or {}).get("conference")
-                            for p in college_drivers() if p.get("college")}
+    rec["college_of"] = {**(rec.get("college_of") or {}),
+                         **{p["name"]: p.get("college") for p in college_drivers() if p.get("college")}}
+    rec["conference_of"] = {**(rec.get("conference_of") or {}),
+                            **{p["name"]: (college_by_name(p.get("college")) or {}).get("conference")
+                               for p in college_drivers() if p.get("college")}}
     champs = {}
     rows = get_lower_series_standings_rows(COLLEGE_KEY)
     for r in rows:
@@ -49973,6 +50076,12 @@ def ensure_college_setup():
         extra_series_defs[COLLEGE_KEY] = builtin_college_def()
         refresh_series_keys()
     d = extra_series_defs[COLLEGE_KEY]
+    if not d.get("playoffs_25"):
+        # 0.0.15.6: 8 a conference plus an at-large spot (25 with 3).
+        d["playoffs_25"] = True
+        if int(d.get("playoff_spots") or 6) == 6:
+            d["playoff_spots"] = COLLEGE_PLAYOFF_SPOTS
+        d.setdefault("at_large", COLLEGE_AT_LARGE)
     if not d.get("added_unc_northwestern"):
         # 0.0.15.3: North Carolina and Northwestern were missing.
         d["added_unc_northwestern"] = True

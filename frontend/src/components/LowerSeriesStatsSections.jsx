@@ -38,6 +38,14 @@ export default function LowerSeriesStatsSections({ rows, totals }) {
         const seriesRows = rows.filter((y) => y.series === series);
         if (seriesRows.length === 0) return null;
         const showStages = seriesRows.some((y) => (y.stage_wins || 0) > 0);
+        // College Series: each season as its conference season, then its
+        // playoffs (if he made them).
+        const showPhases = seriesRows.some((y) => y.phases && y.phases.length);
+        const lines = showPhases
+          ? seriesRows.flatMap((y) => (y.phases && y.phases.length
+            ? y.phases.map((ph, i) => ({ ...y, ...ph, stage_wins: ph.stage_wins ?? (i === 0 && y.phases.length === 1 ? y.stage_wins : null), key: `${y.year}-${i}` }))
+            : [{ ...y, key: `${y.year}` }]))
+          : seriesRows.map((y) => ({ ...y, key: `${y.year}` }));
         return (
           <div key={series}>
             <div className="section-heading">{heading}</div>
@@ -46,20 +54,21 @@ export default function LowerSeriesStatsSections({ rows, totals }) {
               <table className="freeze-year">
                 <thead>
                   <tr>
-                    <th>Year</th><th>#</th><th>Pts</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Pos</th>
+                    <th>Year</th><th>#</th>{showPhases && <th>Conf.</th>}<th>Pts</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Pos</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {seriesRows.map((y) => (
-                    <tr key={`${series}-${y.year}`}>
+                  {lines.map((y) => (
+                    <tr key={`${series}-${y.key}`}>
                       <td>{y.year}{y.in_progress ? '*' : ''}</td>
                       <td><NumberBadge number={y.number} colors={y.number_colors} size="sm" /></td>
+                      {showPhases && <td>{y.phase || '—'}</td>}
                       <td>{y.points ? y.points : '—'}</td>
                       <td>{y.starts}</td>
                       <td>{y.wins}</td>
                       <td>{y.top5}</td>
                       <td>{y.top10}</td>
-                      {showStages && <td>{y.stage_wins ?? 0}</td>}
+                      {showStages && <td>{y.stage_wins ?? '—'}</td>}
                       <td className="pos-num">{y.full_time === false && !y.scores_points && !y.points ? '—' : (y.rank ?? '--')}</td>
                     </tr>
                   ))}

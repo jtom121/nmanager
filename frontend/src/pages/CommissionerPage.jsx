@@ -1377,6 +1377,10 @@ function CollegeEditor() {
         <Stepper value={data.playoff_spots} min={1} max={40} label="Playoff spots" disabled={busy}
           onCommit={(v) => save({ playoff_spots: v }, 'Saved.')} />
       </SettingRow>
+      <SettingRow label="At-Large Spots" note="The best drivers outside their conference's spots, on overall points.">
+        <Stepper value={data.at_large} min={0} max={20} label="At-large spots" disabled={busy}
+          onCommit={(v) => save({ at_large: v }, 'Saved.')} />
+      </SettingRow>
       <SettingRow label="Seasons of Eligibility">
         <Stepper value={data.eligibility} min={1} max={8} label="Seasons of eligibility" disabled={busy}
           onCommit={(v) => save({ eligibility: v }, 'Saved.')} />
