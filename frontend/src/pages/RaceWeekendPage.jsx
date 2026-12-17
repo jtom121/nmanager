@@ -35,13 +35,14 @@ import { SpecialEventCard } from '../components/SpecialEvents';
  * series' race will run.
  */
 function LowerSeriesEntryList({ list, openDriver }) {
+  const college = list.entries.some((e) => e.college);
   return (
     <div className="box">
       <div className="box-title">{list.label.toUpperCase()}: {list.race_name.toUpperCase()} — ENTRY LIST</div>
       <p className="muted">{list.entries.length} cars entered &middot; <span className="open-car-dot" style={{ marginLeft: 0, marginRight: '0.35rem' }} />part-time</p>
       <div className="table-scroll">
         <table>
-          <thead><tr><th>#</th><th>Driver</th><th>Make</th></tr></thead>
+          <thead><tr><th>#</th><th>Driver</th><th>{college ? 'College' : 'Make'}</th></tr></thead>
           <tbody>
             {list.entries.map((e) => (
               <tr key={`${e.number}-${e.driver}`}>
@@ -50,7 +51,7 @@ function LowerSeriesEntryList({ list, openDriver }) {
                   <DriverNameLink name={e.driver} onOpen={openDriver} />
                   {e.status !== 'Full-time' && <span className="open-car-dot" title="Part-time" aria-label="Part-time" />}
                 </td>
-                <td>{e.make || '\u2014'}</td>
+                <td>{(college ? e.college : e.make) || '\u2014'}</td>
               </tr>
             ))}
           </tbody>
@@ -610,7 +611,17 @@ export function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDr
   return (
     <div className="rw-info">
       <section className="rw-info-col">
-        <h3 className="rw-col-title">TRACK INFORMATION</h3>
+        <div className="rw-col-head">
+          <h3 className="rw-col-title">TRACK INFORMATION</h3>
+          {(data.history_options || []).length > 1 && (
+            <select value={historySeries} onChange={(e) => setHistorySeries(e.target.value)} aria-label="Series">
+              {data.history_options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}
+            </select>
+          )}
+        </div>
+        {data.cup_track && data.track !== data.cup_track && (
+          <div className="rw-row"><span className="rw-row-label">Track</span><span className="rw-row-value">{data.track}</span></div>
+        )}
         <div className="rw-row"><span className="rw-row-label">Location</span><span className="rw-row-value">{data.location || '—'}</span></div>
         <div className="rw-row"><span className="rw-row-label">Type</span><span className="rw-row-value">{type}</span></div>
         <div className="rw-row"><span className="rw-row-label">Length</span><span className="rw-row-value">{data.track_length} miles</span></div>
@@ -626,14 +637,7 @@ export function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDr
         </div>
       </section>
       <section className="rw-info-col">
-        <div className="rw-col-head">
-          <h3 className="rw-col-title">{historyTitle}</h3>
-          {(data.history_options || []).length > 1 && (
-            <select value={historySeries} onChange={(e) => setHistorySeries(e.target.value)} aria-label="Series">
-              {data.history_options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}
-            </select>
-          )}
-        </div>
+        <h3 className="rw-col-title">{historyTitle}</h3>
         <HistoryRow label="Most Recent Winner" entry={h.most_recent} openDriver={openDriver} />
         <HistoryRow label="Active Wins Leader" entry={h.active_leader} openDriver={openDriver} showWins />
         <HistoryRow label="All-Time Wins Leader" entry={h.all_time_leader} openDriver={openDriver} showWins />
@@ -692,6 +696,7 @@ export function MultiEventCard({ title, subs, events, open, setOpen, onButton, b
 }
 
 function LowerLineupView({ data, title, openDriver }) {
+  const college = data.lineup.some((r) => r.college);
   return (
     <div className="box">
       <div className="box-title">{title} — STARTING LINEUP</div>
@@ -700,7 +705,7 @@ function LowerLineupView({ data, title, openDriver }) {
       <HeatRacesView heats={data.heats} openDriver={openDriver} />
       <div className="table-scroll">
         <table>
-          <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Make</th></tr></thead>
+          <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>{college ? 'College' : 'Make'}</th></tr></thead>
           <tbody>
             {data.lineup.map((r) => (
               <tr key={r.driver} className={r.dnq ? 'muted' : ''}>
@@ -710,7 +715,7 @@ function LowerLineupView({ data, title, openDriver }) {
                   <DriverNameLink name={r.driver} onOpen={openDriver} />
                   {r.status !== 'Full-time' && <span className="open-car-dot" title="Part-time" aria-label="Part-time" />}
                 </td>
-                <td>{r.make || '—'}</td>
+                <td>{(college ? r.college : r.make) || '—'}</td>
               </tr>
             ))}
           </tbody>
@@ -922,7 +927,7 @@ export default function RaceWeekendPage() {
     <div>
       <div className="rw-board">
         <div className="rw-header">
-          <h1 className="rw-title">WEEK {data.week}: {String(data.track).toUpperCase()}</h1>
+          <h1 className="rw-title">WEEK {data.week}: {String(data.cup_track || data.track).toUpperCase()}</h1>
           <button className="cta" disabled={!!busy} onClick={nextWeekend}>
             {busy === 'next' ? 'RUNNING THE WEEKEND...' : data.season_last_week ? 'FINISH SEASON' : 'NEXT WEEKEND'}
           </button>
@@ -948,7 +953,7 @@ export default function RaceWeekendPage() {
               pageBusy={busy} openDriver={openDriver} openTeam={openTeam}
               extra={<div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}-${!!cup?.qualifying_done}`} /></div>} />
           ) : (
-            <SeriesCard key={card.id} card={card} cupTrack={data.track} open={!!openIds[card.id]} setOpen={setOpen(card)}
+            <SeriesCard key={card.id} card={card} cupTrack={data.cup_track || data.track} open={!!openIds[card.id]} setOpen={setOpen(card)}
               panel={panels[card.id]} busy={busy} onAction={onAction}
               openDriver={openDriver} openTeam={openTeam} cupChase={cupChase}
               extra={card.series === 'cup' ? (
@@ -1013,6 +1018,7 @@ export function LowerSeriesResultView({ result, openDriver, autoWatch = false, d
   // Full results always show Status (like the Cup Series); the top 10 only
   // when one of those cars had trouble.
   const hasStatus = full || (rows || []).some((r) => r.status);
+  const hasCollege = (rows || []).some((r) => r.college);
   const eventsTitle = (seriesLabel && !String(result.race_name || '').startsWith(seriesLabel)
     ? `${seriesLabel}: ${result.race_name}` : (result.race_name || '')).toUpperCase();
   if (watching && showEvents) {
@@ -1048,13 +1054,14 @@ export function LowerSeriesResultView({ result, openDriver, autoWatch = false, d
       )}
       <div className="table-scroll">
         <table>
-          <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Pts</th>{hasStatus && <th>Status</th>}</tr></thead>
+          <thead><tr><th>Pos</th><th>#</th><th>Driver</th>{hasCollege && <th>College</th>}<th>Pts</th>{hasStatus && <th>Status</th>}</tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.position} className={full && r.position === 1 ? 'lead-row' : ''}>
                 <td className="pos-num">{r.position}</td>
                 <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
                 <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                {hasCollege && <td>{r.college || '—'}</td>}
                 <td>{r.full_time === false && !r.scores_points ? '—' : (r.points ?? 0)}</td>
                 {hasStatus && <td className={r.status ? 'muted' : ''}>{r.status || '—'}</td>}
               </tr>

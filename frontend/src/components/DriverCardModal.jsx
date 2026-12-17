@@ -7,6 +7,7 @@ import LowerSeriesStatsSections from './LowerSeriesStatsSections';
 import CareerTotalsLine from './CareerTotalsLine';
 import LowerSeriesWinsSections from './LowerSeriesWinsSections';
 import StarRating from './StarRating';
+import { CollegeNameLink } from './CollegeCardModal';
 import { DRIVER_STATS, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField, SeriesField } from '../pages/EditorPage';
 import ConfirmDialog, { isConfirmSkipped } from './ConfirmDialog';
 import { getSettings } from '../settings';
@@ -70,7 +71,7 @@ function carText(number, status) {
  * (team, manufacturer, car, series, born, home, family) beside Ratings.
  * Retired drivers have no ratings, so their biography runs full width.
  */
-export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, belowHeader = null, hideDetails = false }) {
+export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, onOpenCollege, belowHeader = null, hideDetails = false }) {
   const bio = driver.bio || {};
   const card = driver.card || {};
   const showRatings = !bio.is_retired && driver.ratings;
@@ -98,6 +99,14 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, belowHeader
       ['Series', card.series],
       ['Cup Car', cupCar],
     ];
+  const ownerRow = bio.owner_team ? ['Owner', onOpenTeam
+    ? <button className="driver-name-link" onClick={() => onOpenTeam(bio.owner_team)}>{bio.owner_team}</button>
+    : bio.owner_team] : null;
+  if (ownerRow && bio.is_retired) careerRows.unshift(ownerRow);
+  else if (ownerRow && (bio.owner_team === bio.team || !teamClickable)) careerRows.splice(0, 1, ownerRow);
+  else if (ownerRow) careerRows.splice(1, 0, ownerRow);
+  if (bio.college) careerRows.splice(0, 1, ['College', <CollegeNameLink name={bio.college} colors={bio.college_colors} onOpen={onOpenCollege} />]);
+  else if (bio.former_college) careerRows.push(['College', <CollegeNameLink name={bio.former_college} colors={bio.former_college_colors} onOpen={onOpenCollege} />]);
   const rows = [
     ...careerRows,
     ['Born', born],
@@ -151,7 +160,7 @@ function winLists(driver) {
  * `cupStats` is the Cup Series stats section (the pop-up and the History
  * page's lookup lay its table out a little differently).
  */
-export function DriverSections({ driver, onOpenTeam, onOpenDriver, cupStats }) {
+export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege, cupStats }) {
   const seriesInfo = useSeriesInfo();
   const [tab, setTab] = useState('overview');
   const [shownFor, setShownFor] = useState(driver.name);
@@ -168,7 +177,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, cupStats }) {
   const hasCar = card.car_number !== null && card.car_number !== undefined && card.car_number !== '';
   const summary = (bio.is_retired
     ? [bio.retired_year ? `Retired ${bio.retired_year}` : 'Retired', bio.age != null ? `Age ${bio.age}` : null]
-    : [team || (bio.team === 'Free Agent' ? 'Free Agent' : null), hasCar ? `#${card.car_number}` : null,
+    : [bio.college || team || (bio.team === 'Free Agent' ? 'Free Agent' : null), hasCar ? `#${card.car_number}` : null,
       bio.manufacturer && bio.manufacturer !== 'Unknown' ? bio.manufacturer : null,
       card.series && card.series !== 'NASCAR Cup Series' ? card.series : null,
       bio.age != null ? `Age ${bio.age}` : null]).filter(Boolean).join(' \u00b7 ');
@@ -215,7 +224,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, cupStats }) {
 
   return (
     <div>
-      <DriverProfileTop driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver}
+      <DriverProfileTop driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver} onOpenCollege={onOpenCollege}
         belowHeader={tabs} hideDetails={tab !== 'overview'} />
 
       {tab === 'overview' && (driver.accomplishments || []).length > 0 && (
@@ -475,7 +484,7 @@ function DriverEditPanel({ driverName, isProspect, isRetired, initial, onSaved, 
  * conditionally: <DriverCardModal driverName={x} onClose={...} /> only
  * when driverName is non-null.
  */
-export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpenDriver }) {
+export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpenDriver, onOpenCollege }) {
   const { data: driver, error, loading, refetch } = useApiData(
     () => api.historyDriver(driverName),
     [driverName]
@@ -525,7 +534,7 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
 
         {driver && !editing && (
           <div>
-            <DriverSections driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver}
+            <DriverSections driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver} onOpenCollege={onOpenCollege}
               cupStats={(driver.yearly_stats.length > 0 || (driver.career_totals?.starts || 0) > 0) ? ((
               <div>
                 <div className="section-heading">CUP SERIES STATS</div>

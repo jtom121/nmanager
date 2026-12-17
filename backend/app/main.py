@@ -2644,6 +2644,30 @@ def editor_update_manufacturer(make: str, req: ManufacturerEditRequest):
     return _editor_make_change(api.api_editor_update_manufacturer, make, req.data or {})
 
 
+@app.get("/api/college/{name}")
+def college_page(name: str):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result, error = api.api_college(name)
+        if error:
+            raise HTTPException(status_code=404, detail=error)
+        return result
+
+
+@app.get("/api/commissioner/college")
+def college_settings():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_college_settings()
+
+
+@app.post("/api/commissioner/college")
+def update_college_settings(req: ManufacturerEditRequest):
+    return _editor_make_change(api.api_set_college_settings, req.data or {})
+
+
 @app.post("/api/editor/manufacturers/delete/{make}")
 def editor_delete_manufacturer(make: str):
     return _editor_make_change(api.api_editor_delete_manufacturer, make)

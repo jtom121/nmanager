@@ -56,6 +56,7 @@ function TeamsTab({ openDriver, openTeam }) {
 }
 
 function DriverSeriesTable({ title, rows, lower, openDriver, openTeam, numbersPending }) {
+  const college = rows.some((d) => d.college);
   return (
     <div className="box">
       <div className="box-title">{title} ({rows.length})</div>
@@ -68,7 +69,7 @@ function DriverSeriesTable({ title, rows, lower, openDriver, openTeam, numbersPe
         <div className="table-scroll">
           <table>
             <thead>
-              <tr><th>#</th><th>Driver</th><th>{lower ? 'Make' : 'Team'}</th><th>OVR</th><th>Age</th><th>Career Wins</th></tr>
+              <tr><th>#</th><th>Driver</th><th>{college ? 'College' : (lower ? 'Make' : 'Team')}</th><th>OVR</th><th>Age</th><th>Career Wins</th></tr>
             </thead>
             <tbody>
               {rows.map((d) => (
@@ -81,7 +82,7 @@ function DriverSeriesTable({ title, rows, lower, openDriver, openTeam, numbersPe
                         style={{ display: 'inline-block', width: '0.55rem', height: '0.55rem', borderRadius: '50%', background: 'var(--yellow)', marginLeft: '0.4rem', verticalAlign: 'middle' }} />
                     )}
                   </td>
-                  <td>{lower ? d.make : <TeamNameLink name={d.team} onOpen={openTeam} />}</td>
+                  <td>{college ? d.college : lower ? d.make : <TeamNameLink name={d.team} onOpen={openTeam} />}</td>
                   <td><StarRating value={d.rating} /></td>
                   <td>{d.age}</td>
                   <td>{d.career_wins}</td>

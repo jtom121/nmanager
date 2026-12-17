@@ -111,6 +111,7 @@ function LowerSeriesSchedule({ series }) {
   const [showOffWeeks, setShowOffWeeks] = useState(false);
   const { openDriver, openTeam, Modals } = useNameCardModals();
   const [pastWinnersRace, setPastWinnersRace] = useState(null);
+  const [conference, setConference] = useState('All');
   const seriesLabel = useSeriesInfo().name(series);
 
   const handleOpenRace = async (raceIndex) => {
@@ -129,7 +130,10 @@ function LowerSeriesSchedule({ series }) {
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data || data.length === 0) return <EmptyState>No {seriesLabel} schedule found.</EmptyState>;
   // Off weeks are hidden unless the toggle is on.
-  const rows = showOffWeeks ? data : data.filter((race) => !race.off_week);
+  // College Series: each race's conference, and buttons to show one.
+  const conferences = [...new Set(data.map((race) => race.conference).filter(Boolean))];
+  const rows = (showOffWeeks ? data : data.filter((race) => !race.off_week))
+    .filter((race) => conference === 'All' || race.conference === conference);
 
   return (
     <div>
@@ -144,6 +148,13 @@ function LowerSeriesSchedule({ series }) {
           </div>
         </div>
       )}
+      {conferences.length > 0 && (
+        <div className="year-sort-row" style={{ gap: '0.375rem' }}>
+          {['All', ...conferences].map((c) => (
+            <button key={c} className={`year-sort-btn${conference === c ? ' active' : ''}`} onClick={() => setConference(c)}>{c}</button>
+          ))}
+        </div>
+      )}
       {data.some((race) => race.off_week) && (
       <div className="year-sort-row">
         <button className="year-sort-btn" onClick={() => setShowOffWeeks((v) => !v)}>
@@ -153,9 +164,9 @@ function LowerSeriesSchedule({ series }) {
       )}
       <div className="table-scroll">
         <table className="schedule-table">
-          <ScheduleColumns />
+          <ScheduleColumns conference={conferences.length > 0} />
           <thead>
-            <tr><th>#</th><th>Race</th><th>Laps/Miles</th><th>Status</th></tr>
+            <tr><th>#</th><th>Race</th>{conferences.length > 0 && <th>Conference</th>}<th>Laps/Miles</th><th>Status</th></tr>
           </thead>
           <tbody>
             {rows.map((race) => (
@@ -176,6 +187,7 @@ function LowerSeriesSchedule({ series }) {
                     </div>
                   )}
                 </td>
+                {conferences.length > 0 && <td>{race.conference === 'Playoffs' ? <span className="gold">Playoffs</span> : race.conference}</td>}
                 <td>{lapsMiles(race)}</td>
                 <td>
                   {race.off_week
@@ -204,11 +216,12 @@ function LowerSeriesSchedule({ series }) {
 }
 
 // Same column widths on all three series' schedules.
-function ScheduleColumns() {
+function ScheduleColumns({ conference = false }) {
   return (
     <colgroup>
       <col className="sched-col-num" />
       <col className="sched-col-race" />
+      {conference && <col style={{ width: '8rem' }} />}
       <col className="sched-col-laps" />
       <col className="sched-col-status" />
     </colgroup>

@@ -819,10 +819,16 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
           </select>
         </SettingRow>
       )}
+      {row.key === 'college' ? (
+        <SettingRow label="Colleges & Schedule" note="Conferences, colleges (colors, locations, home tracks), the season's format and this season's races.">
+          <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'college', row })}>Edit</button>
+        </SettingRow>
+      ) : (
       <SettingRow label="Track Pool">
         <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'track', row })}>Edit</button>
       </SettingRow>
-      {row.roster_editable && (
+      )}
+      {row.roster_editable && row.key !== 'college' && (
         <SettingRow label="Starting Drivers" note="Optional: set up the series' drivers before its first race.">
           <button type="button" className="opt-btn active" onClick={() => onPopup({ kind: 'drivers', row })}>Edit</button>
         </SettingRow>
@@ -1023,6 +1029,13 @@ function SeriesTab() {
       return (
         <Modal title={`${row.name} — Starting Drivers`} onClose={closePopup} wide>
           <StartingDriversPopup seriesKey={row.key} />
+        </Modal>
+      );
+    }
+    if (popup.kind === 'college') {
+      return (
+        <Modal title={`${row.name} — Colleges & Schedule`} onClose={closePopup} wide>
+          <CollegeEditor />
         </Modal>
       );
     }
@@ -1307,6 +1320,174 @@ function StartingDriversPopup({ seriesKey }) {
         : <StartingDriversEditor detail={detail} busy={busy} call={(...a) => call(...a).then(() => true).catch(() => false)} />}
       {notice && <p className="muted">{notice}</p>}
       <ErrorBox error={error} />
+    </div>
+  );
+}
+
+// College Series: conferences, colleges, the season's format and this
+// season's races still to run.
+const blankCollege = (conference) => ({ name: '', conference, location: '', home_track: '', bg: '#333333', fg: '#FFFFFF' });
+const COLLEGE_TRACK_TYPES = [['short_track', 'Short Track'], ['dirt_track', 'Dirt Track'], ['road_course', 'Road Course'], ['intermediate', 'Intermediate'], ['superspeedway', 'Superspeedway']];
+
+function CollegeEditor() {
+  const [data, setData] = useState(null);
+  const [colleges, setColleges] = useState([]);
+  const [confs, setConfs] = useState([]);
+  const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState('All');
+  const adopt = (d) => {
+    setData(d);
+    setColleges(d.colleges.map((c) => {
+      const t = d.track_info[c.home_track] || {};
+      return { ...c, old_name: c.name, track_type: t.type, track_length: t.track_length };
+    }));
+    setConfs(d.conferences.map((c) => ({ name: c, old: c })));
+  };
+  useEffect(() => { api.collegeSettings().then(adopt).catch(setError); }, []);
+  const save = async (change, msg) => {
+    setBusy(true); setError(null); setNotice(null);
+    try { adopt(await api.setCollegeSettings(change)); setNotice(msg); } catch (e) { setError(e); }
+    setBusy(false);
+  };
+  if (!data) return error ? <ErrorBox error={error} /> : <Loading />;
+  const setCol = (i, patch) => setColleges((cs) => cs.map((c, j) => (j === i ? { ...c, ...patch } : c)));
+  const shown = colleges.map((c, i) => [c, i]).filter(([c]) => filter === 'All' || c.conference === filter);
+  const saveConfs = () => {
+    const renames = {};
+    confs.forEach((c) => { if (c.old && c.name.trim() && c.old !== c.name.trim()) renames[c.old] = c.name.trim(); });
+    save({ conferences: confs.map((c) => c.name.trim()).filter(Boolean), conference_renames: renames }, 'Conferences saved.');
+  };
+  const confNames = data.conferences;
+  return (
+    <div>
+      {error && <ErrorBox error={error} />}
+      {notice && <p className="gold">{notice}</p>}
+      <div className="section-heading">FORMAT</div>
+      <SettingRow label="Conference Races" note="Each conference's races at the start of the season; they decide the conference champions.">
+        <Stepper value={data.conference_races} min={1} max={30} label="Conference races" disabled={busy}
+          onCommit={(v) => save({ conference_races: v }, 'Saved.')} />
+      </SettingRow>
+      <SettingRow label="Playoff Races" note="Points reset; these races decide the national champion.">
+        <Stepper value={data.playoff_races} min={0} max={15} label="Playoff races" disabled={busy}
+          onCommit={(v) => save({ playoff_races: v }, 'Saved.')} />
+      </SettingRow>
+      <SettingRow label="Playoff Spots per Conference">
+        <Stepper value={data.playoff_spots} min={1} max={40} label="Playoff spots" disabled={busy}
+          onCommit={(v) => save({ playoff_spots: v }, 'Saved.')} />
+      </SettingRow>
+      <SettingRow label="Seasons of Eligibility">
+        <Stepper value={data.eligibility} min={1} max={8} label="Seasons of eligibility" disabled={busy}
+          onCommit={(v) => save({ eligibility: v }, 'Saved.')} />
+      </SettingRow>
+      {data.season_started && <p className="muted">This season has started: format and college changes lay out next season's schedule.</p>}
+
+      <div className="section-heading">CONFERENCES</div>
+      {confs.map((c, i) => (
+        <div key={i} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.375rem' }}>
+          <input type="text" className="setting-text" value={c.name} maxLength={20} aria-label="Conference name"
+            onChange={(e) => setConfs((cs) => cs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+          {confs.length > 1 && (
+            <button type="button" className="link-btn" onClick={() => setConfs((cs) => cs.filter((_, j) => j !== i))}>Remove</button>
+          )}
+        </div>
+      ))}
+      <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <button type="button" className="opt-btn" onClick={() => setConfs((cs) => [...cs, { name: '', old: null }])}>Add Conference</button>
+        <button type="button" className="opt-btn active" disabled={busy} onClick={saveConfs}>Save Conferences</button>
+      </div>
+      <p className="muted">A removed conference's colleges move to the first conference.</p>
+
+      <div className="section-heading">COLLEGES ({colleges.length})</div>
+      <div className="year-sort-row" style={{ gap: '0.375rem' }}>
+        {['All', ...confNames].map((c) => (
+          <button key={c} type="button" className={`year-sort-btn${filter === c ? ' active' : ''}`} onClick={() => setFilter(c)}>{c}</button>
+        ))}
+      </div>
+      <datalist id="college-tracks">{data.tracks.map((t) => <option key={t} value={t} />)}</datalist>
+      <div className="table-scroll" style={{ maxHeight: '24rem', overflowY: 'auto' }}>
+        <table>
+          <thead><tr><th>Number</th><th>College</th><th>Conference</th><th>Location</th><th>Home Track</th><th>Type</th><th>Length (mi)</th><th>Color</th><th>Number Color</th><th /></tr></thead>
+          <tbody>
+            {shown.map(([c, i]) => (
+              <tr key={i}>
+                <td><span style={{ background: c.bg, color: c.fg, border: `2px solid ${c.fg}`, padding: '0 0.4rem', borderRadius: '0.25rem', fontWeight: 600 }}>17</span></td>
+                <td><input type="text" className="setting-text" value={c.name} maxLength={30} aria-label="College name" style={{ minWidth: '9rem' }} onChange={(e) => setCol(i, { name: e.target.value })} /></td>
+                <td>
+                  <select className="setting-select" style={{ minWidth: '5.5rem' }} value={c.conference} onChange={(e) => setCol(i, { conference: e.target.value })}>
+                    {confNames.map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </td>
+                <td><input type="text" className="setting-text" value={c.location} placeholder="State, USA" aria-label="Location" style={{ minWidth: '9rem' }} onChange={(e) => setCol(i, { location: e.target.value })} /></td>
+                <td><input type="text" className="setting-text" list="college-tracks" value={c.home_track} aria-label="Home track" style={{ minWidth: '9rem' }}
+                  onChange={(e) => {
+                    const t = data.track_info[e.target.value];
+                    setCol(i, { home_track: e.target.value, ...(t ? { track_type: t.type, track_length: t.track_length } : {}) });
+                  }} /></td>
+                {(() => {
+                  const t = data.track_info[c.home_track];
+                  const known = data.tracks.includes(c.home_track);
+                  const editable = t ? t.editable : !known;
+                  if (!editable) {
+                    const label = (COLLEGE_TRACK_TYPES.find(([k]) => k === c.track_type) || [null, known ? 'Set by the track' : ''])[1];
+                    return (<><td className="muted">{label}</td><td className="muted">{c.track_length ?? ''}</td></>);
+                  }
+                  return (<>
+                    <td>
+                      <select className="setting-select" style={{ minWidth: '8rem' }} value={c.track_type || 'short_track'} onChange={(e) => setCol(i, { track_type: e.target.value })}>
+                        {COLLEGE_TRACK_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                      </select>
+                    </td>
+                    <td><input type="number" className="setting-text" style={{ width: '5rem' }} step="0.001" min="0.1" max="5"
+                      value={c.track_length ?? ''} aria-label="Track length" onChange={(e) => setCol(i, { track_length: e.target.value })} /></td>
+                  </>);
+                })()}
+                <td><input type="color" value={c.bg} aria-label="College color" onChange={(e) => setCol(i, { bg: e.target.value.toUpperCase() })} /></td>
+                <td><input type="color" value={c.fg} aria-label="Number color" onChange={(e) => setCol(i, { fg: e.target.value.toUpperCase() })} /></td>
+                <td><button type="button" className="link-btn" onClick={() => setColleges((cs) => cs.filter((_, j) => j !== i))}>Remove</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+        <button type="button" className="opt-btn" onClick={() => setColleges((cs) => [...cs, blankCollege(filter === 'All' ? confNames[0] : filter)])}>Add College</button>
+        <button type="button" className="opt-btn active" disabled={busy}
+          onClick={() => save({ colleges }, 'Colleges saved.')}>Save Colleges</button>
+      </div>
+      <p className="muted">A home track the Cup or another series already uses keeps its real type and length; set them for the colleges' own tracks. Removed colleges' drivers leave the series next season.</p>
+
+      {data.schedule.length > 0 && (
+        <>
+          <div className="section-heading">THIS SEASON</div>
+          <div className="table-scroll" style={{ maxHeight: '22rem', overflowY: 'auto' }}>
+            <table>
+              <thead><tr><th>Week</th><th>Conference</th><th>Race</th><th>Host</th></tr></thead>
+              <tbody>
+                {data.schedule.map((r) => (
+                  <tr key={r.index} className={r.done ? 'muted' : ''}>
+                    <td>{r.done ? r.week : (
+                      <Stepper value={r.week} min={1} max={60} label="Week" disabled={busy}
+                        onCommit={(v) => save({ schedule: [{ index: r.index, week: v }] }, 'Race moved.')} />
+                    )}</td>
+                    <td>{r.conference}</td>
+                    <td>{r.race_name} <span className="muted">({r.track})</span></td>
+                    <td>{r.done ? r.host : (
+                      <select className="setting-select" value={r.host || ''} disabled={busy}
+                        onChange={(e) => save({ schedule: [{ index: r.index, host: e.target.value }] }, 'Host changed.')}>
+                        {data.colleges.filter((c) => r.conference === 'Playoffs' || c.conference === r.conference)
+                          .map((c) => <option key={c.name} value={c.name}>{c.name} ({c.home_track})</option>)}
+                      </select>
+                    )}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="muted">Each season's schedule is drawn fresh from the colleges' home tracks; races already run can't change.</p>
+        </>
+      )}
     </div>
   );
 }

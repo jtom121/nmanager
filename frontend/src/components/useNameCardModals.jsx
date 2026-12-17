@@ -2,6 +2,7 @@ import { useState } from 'react';
 import DriverCardModal from './DriverCardModal';
 import TeamCardModal from './TeamCardModal';
 import ManufacturerCardModal from './ManufacturerCardModal';
+import CollegeCardModal from './CollegeCardModal';
 
 /**
  * Manages "which driver card / team card / manufacturer card popup is
@@ -23,8 +24,10 @@ export function useNameCardModals() {
   const [selectedDriver, setSelectedDriver] = useState(null);
   const [selectedTeam, setSelectedTeam] = useState(null);
   const [selectedManufacturer, setSelectedManufacturer] = useState(null);
+  const [selectedCollege, setSelectedCollege] = useState(null);
 
   const openDriver = (name) => {
+    setSelectedCollege(null);
     setSelectedTeam(null);
     setSelectedManufacturer(null);
     setSelectedDriver(name);
@@ -42,6 +45,13 @@ export function useNameCardModals() {
     setSelectedManufacturer(name);
   };
 
+  const openCollege = (name) => {
+    setSelectedDriver(null);
+    setSelectedTeam(null);
+    setSelectedManufacturer(null);
+    setSelectedCollege(name);
+  };
+
   function Modals() {
     return (
       <>
@@ -51,6 +61,7 @@ export function useNameCardModals() {
             onClose={() => setSelectedDriver(null)}
             onOpenTeam={openTeam}
             onOpenDriver={openDriver}
+            onOpenCollege={openCollege}
           />
         )}
         {selectedTeam && (
@@ -68,9 +79,16 @@ export function useNameCardModals() {
             onOpenTeam={openTeam}
           />
         )}
+        {selectedCollege && (
+          <CollegeCardModal
+            college={selectedCollege}
+            onClose={() => setSelectedCollege(null)}
+            onOpenDriver={openDriver}
+          />
+        )}
       </>
     );
   }
 
-  return { openDriver, openTeam, openManufacturer, Modals };
+  return { openDriver, openTeam, openManufacturer, openCollege, Modals };
 }

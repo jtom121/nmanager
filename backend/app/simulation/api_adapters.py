@@ -565,6 +565,7 @@ def api_view_drivers():
                 "number": number,
                 "number_colors": colors if engine.has_car_number(number) else None,
                 "make": make or "—",
+                **({"college": source.get("college")} if source.get("series_only") == "college" and source.get("college") else {}),
                 "rating": source.get("skill"),
                 "age": source.get("age"),
                 "career_wins": wins.get(name, 0),
@@ -1179,7 +1180,7 @@ def api_run_lower_series_race(series, slot=None):
             slot = open_slots[0] if open_slots else status["races"][-1]["slot"]
         slot = int(slot)
         if races[slot]["already_run"]:
-            return engine.lower_series_results_history_list(series)[slot], None
+            return college_tag(series, engine.lower_series_results_history_list(series)[slot]), None
         # A doubleheader's races run in order.
         for earlier in status["races"]:
             if earlier["slot"] < slot and not earlier["already_run"]:
@@ -1187,7 +1188,7 @@ def api_run_lower_series_race(series, slot=None):
         result = engine.run_lower_series_race(series, slot)
         if not result:
             return None, f"Couldn't build a {status['series']} field this week."
-        return result, None
+        return college_tag(series, result), None
     status = api_lower_series_status(series)
     if not status["races_this_week"]:
         return None, f"The {status['series']} doesn't race this week."
@@ -1224,7 +1225,7 @@ def api_lower_series_last_result(series):
     finishing order in full_results for races run since that was added), or
     None if none has been run yet this week/season."""
     series = _lower_series_key(series)
-    return engine.lower_series_last_result(series)
+    return college_tag(series, engine.lower_series_last_result(series))
 
 
 def _mark_lower_series_chase_eliminated(series, rows):
@@ -1273,7 +1274,66 @@ def api_lower_series_standings(series):
         "regular_season_races_left": engine.get_lower_series_regular_season_races_left(series),
         "stages_enabled": engine.series_has_stages(series),
         "race_grid": _lower_race_grid(series),
+        **(_college_standings_extras(rows) if series == "college" else {}),
     }
+
+
+def _college_of_names(year=None):
+    """{driver: college} for the College Series season (this one: now)."""
+    if year is not None and year != engine.current_year:
+        return engine.college_driver_college_history(year)
+    return {p["name"]: p.get("college") for p in engine.college_drivers() if p.get("college")}
+
+
+def college_tag(series, obj, year=None):
+    """College Series: each driver row in a result, entry list or lineup
+    gets "college" (that season's), shown where the Cup shows a team. A
+    copy; anything else passes through."""
+    if series != "college" or not obj:
+        return obj
+    if isinstance(obj, dict) and obj.get("year") and year is None:
+        year = obj.get("year")
+    college_of = _college_of_names(year)
+    if not college_of and year not in (None, engine.current_year):
+        college_of = _college_of_names(None)
+
+    def walk(x):
+        if isinstance(x, list):
+            return [walk(v) for v in x]
+        if isinstance(x, dict):
+            out = {k: walk(v) if isinstance(v, (list, dict)) else v for k, v in x.items()}
+            if isinstance(out.get("driver"), str) and out["driver"] in college_of:
+                out["college"] = college_of[out["driver"]]
+            return out
+        return x
+    return walk(obj)
+
+
+def _college_standings_extras(rows, year=None):
+    """College Series standings: each row's college and conference; the
+    conferences and their regular-season leaders."""
+    college_of = _college_of_names(year)
+    for r in rows:
+        c = engine.college_by_name(college_of.get(r["driver"])) or {}
+        r["college"] = c.get("name") or college_of.get(r["driver"])
+        r["conference"] = c.get("conference")
+        r["college_colors"] = engine.college_colors(c) if c else None
+        r["conference_points"] = r.get("regular_season_points") or r.get("points") or 0
+    leaders = {}
+    for r in sorted(rows, key=lambda r: -r["conference_points"]):
+        if r.get("conference") and r["conference"] not in leaders:
+            leaders[r["conference"]] = r["driver"]
+    d = engine.college_def()
+    spots = int(d.get("playoff_spots") or engine.COLLEGE_PLAYOFF_SPOTS)
+    left = 0
+    if year in (None, engine.current_year) and engine.is_series_enabled("college"):
+        history = engine.lower_series_results_history_list("college")
+        weeks = {s["week"] for i, s in enumerate(engine.extra_series_plan("college"))
+                 if s.get("conference") != "Playoffs" and not (i < len(history) and history[i])}
+        left = len(weeks)
+    return {"conferences": engine.college_conferences(), "conference_leaders": leaders,
+            "college_note": {"playoff_spots": spots, "playoff_races": int(d.get("playoff_races") or 0),
+                             "conference_weeks_left": left}}
 
 
 def _lower_series_week_race_name(series, track, saved, off_week):
@@ -1355,6 +1415,8 @@ def _extra_series_schedule_rows(series, history):
             "cup_race": engine.get_race_display_name(week_race) if week_race else None,
             "race_in_weekend": slot["race_in_weekend"],
             "weekend_races": slot["weekend_races"],
+            "conference": slot.get("conference"),
+            "host": slot.get("host"),
             "completed": bool(saved),
             "winner_name": winner_entry["driver"] if winner_entry else None,
             "winner_number": winner_entry.get("number") if winner_entry else None,
@@ -1427,10 +1489,10 @@ def api_lower_series_race_result(series, race_index: int, year=None):
     None if that week hasn't been run (or was an off week)."""
     series = _lower_series_key(series)
     if year is not None and year != engine.current_year:
-        return _with_playback_type(series, lower_series_saved_race(series, year, race_index))
+        return college_tag(series, _with_playback_type(series, lower_series_saved_race(series, year, race_index)), year)
     history = engine.lower_series_results_history_list(series)
     if 0 <= race_index < len(history):
-        return _with_playback_type(series, history[race_index])
+        return college_tag(series, _with_playback_type(series, history[race_index]), engine.current_year)
     return None
 
 
@@ -4498,6 +4560,22 @@ def api_driver_lookup(driver_name: str):
     number_colors = engine.get_number_colors_for_driver(driver_name) if bio.get("number") not in (None, "??") else None
     if isinstance(bio, dict):
         bio["home"] = engine.get_driver_home(driver_name)
+        owned = engine.get_driver_owned_active_team(driver_name)
+        if owned:
+            bio["owner_team"] = owned.get("name")
+        src = engine.get_lower_series_source(driver_name) or {}
+        college = src.get("college") if src.get("series_only") == "college" and not src.get("college_done") else None
+        former = None if college else (src.get("former_college") or next(
+            (rec.get("college_of", {}).get(driver_name) for _y, rec in sorted(
+                (engine.college_def().get("history") or {}).items(), reverse=True)
+             if rec.get("college_of", {}).get(driver_name)), None))
+        for key, value in (("college", college), ("former_college", former)):
+            c = engine.college_by_name(value) if value else None
+            if c:
+                bio[key] = c["name"]
+                bio[f"{key}_colors"] = engine.college_colors(c)
+        if college:
+            bio["manufacturer"] = None   # none until he leaves the series
         if bio.get("is_retired"):
             bio["retired_year"] = engine.get_driver_retirement_year(driver_name)
             hof_class = engine.get_driver_hof_class(driver_name)
@@ -12999,15 +13077,27 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
                                  and not engine.is_tournament(c["series"])]
     if history_series not in history_options:
         history_series = "cup"
+    # The series picked in TRACK INFORMATION: its track's information,
+    # forecast and history. A series at another track gets that track's
+    # forecast; one at the Cup venue (the EV Series on an oval's road course)
+    # shares the Cup forecast.
+    shown = race
+    forecast = engine.race_weekend_forecast(week)
+    if history_series != "cup":
+        shown = engine.get_series_track(history_series) or race
+        if shown.get("name") != race.get("name"):
+            place = engine.track_location(shown)[0]
+            forecast = engine.series_weekend_forecast(history_series, week)
     return {
         "week": week + 1,
-        "track": race.get("name"),
+        "track": shown.get("name"),
+        "cup_track": race.get("name"),
         "race_name": engine.get_race_display_name(race),
         "location": place,
-        "type": race.get("type"),
-        "track_length": race.get("track_length"),
+        "type": shown.get("type"),
+        "track_length": shown.get("track_length"),
         "date": engine.race_week_date(week).isoformat(),
-        "forecast": engine.race_weekend_forecast(week),
+        "forecast": forecast,
         "is_speedweeks": engine.is_daytona_500(week),
         "chase_drivers": _cup_chase_driver_names(week),
         "history": api_weekend_track_history(history_series),
@@ -13033,7 +13123,7 @@ def api_lower_series_entry_list(series, slot=None):
     rows = _with_slot(series, slot, build)
     if not rows:
         return None, f"No {engine.get_series_name(series)} field this week."
-    return {"series": series, "entries": rows, "chase_drivers": _lower_series_chase_driver_names(series)}, None
+    return {"series": series, "entries": college_tag(series, rows), "chase_drivers": _lower_series_chase_driver_names(series)}, None
 
 
 def api_lower_series_qualify(series, slot=None):
@@ -13053,7 +13143,7 @@ def api_lower_series_qualify(series, slot=None):
             rows.append({"position": "DNQ" if name in dnq else pos, "number": e.get("number"), "number_colors": e.get("number_colors"),
                          "driver": name, "make": e.get("make"), "dnq": name in dnq,
                          "status": "Full-time" if e.get("full_time") else ("Part-time" if e.get("scores_points") else "Guest")})
-        return {"series": series, "rained_out": lineup["rained_out"], "lineup": rows,
+        return {"series": series, "rained_out": lineup["rained_out"], "lineup": college_tag(series, rows),
                 "qualifying_format": lineup.get("format") or "time_trials", "heats": _heat_rows(lineup.get("heats")),
                 "chase_drivers": _lower_series_chase_driver_names(series)}
     result = _with_slot(series, slot, build)
@@ -14192,3 +14282,197 @@ def api_editor_delete_manufacturer(make):
         engine.manufacturer_records.pop(make, None)
     engine.manufacturer_color_overrides.pop(make, None)
     return api_editor_manufacturers(), None
+
+
+# --- College Series: college pages and the Commissioner editor (0.0.15.2) ----
+
+def api_college(name):
+    c = engine.college_by_name(name)
+    if not c:
+        return None, f"No college called {name}."
+    year = engine.current_year
+    rows = engine.get_lower_series_standings_rows("college") if engine.is_series_enabled("college") else []
+    pos = {r["driver"]: i + 1 for i, r in enumerate(rows)}
+    row_of = {r["driver"]: r for r in rows}
+    numbers = (engine.own_car_numbers_dict("college").get(year) or {})
+    drivers = []
+    for p in engine.college_drivers(name):
+        r = row_of.get(p["name"]) or {}
+        drivers.append({"name": p["name"], "age": p.get("age"), "home": p.get("home"),
+                        "number": (numbers.get(p["name"]) or {}).get("number"),
+                        "number_colors": engine.college_colors(c),
+                        "season": int(p.get("college_seasons") or 0) + 1, "skill": p.get("skill"),
+                        "points": r.get("points", 0), "wins": r.get("wins", 0), "position": pos.get(p["name"])})
+    # History: titles, conference titles, wins and the drivers who raced here.
+    history = (engine.college_def().get("history") or {})
+    titles, conf_titles, alumni = [], [], {}
+    for y, rec in sorted(history.items()):
+        college_of = rec.get("college_of") or {}
+        for d, col in college_of.items():
+            if col == name:
+                alumni.setdefault(d, []).append(int(y))
+        if rec.get("champion") and college_of.get(rec["champion"]) == name:
+            titles.append({"year": int(y), "driver": rec["champion"]})
+        for conf, d in (rec.get("conference_champions") or {}).items():
+            if college_of.get(d) == name:
+                conf_titles.append({"year": int(y), "driver": d, "conference": conf})
+    for p in engine.college_drivers(name):
+        alumni.setdefault(p["name"], []).append(year)
+    wins = sum(int(n) for rec in history.values() for d, n in (rec.get("wins_of") or {}).items()
+               if (rec.get("college_of") or {}).get(d) == name)
+    if str(year) not in history:
+        wins += sum(dr["wins"] or 0 for dr in drivers)
+    where_now = {}
+    for d in alumni:
+        src = engine.get_lower_series_source(d) or engine.get_driver_data(d) or {}
+        if src.get("series_only") == "college":
+            where_now[d] = "Here" if src.get("college") == name else src.get("college")
+        elif src:
+            key = engine.driver_series_key(d)
+            where_now[d] = engine.get_series_name(key) if key else src.get("team")
+        else:
+            where_now[d] = "Retired"
+    return {
+        "name": c["name"], "conference": c.get("conference"), "location": c.get("location"),
+        "home_track": c.get("home_track"), "colors": engine.college_colors(c),
+        "drivers": drivers, "national_titles": titles, "conference_titles": conf_titles, "wins": wins,
+        "alumni": [{"driver": d, "years": f"{min(ys)}" + (f"-{max(ys)}" if max(ys) != min(ys) else ""),
+                    "now": where_now.get(d)} for d, ys in sorted(alumni.items(), key=lambda kv: (-max(kv[1]), kv[0]))],
+    }, None
+
+
+def api_college_settings():
+    d = engine.college_def()
+    tracks = sorted(engine.all_track_names_everywhere() | set(d.get("tracks") or {}))
+    return {
+        "colleges": [dict(c) for c in engine.college_list()],
+        "conferences": engine.college_conferences(),
+        "conference_races": int(d.get("conference_races") or engine.COLLEGE_CONFERENCE_RACES),
+        "playoff_races": int(d.get("playoff_races") or 0),
+        "playoff_spots": int(d.get("playoff_spots") or engine.COLLEGE_PLAYOFF_SPOTS),
+        "eligibility": int(d.get("eligibility") or engine.COLLEGE_ELIGIBILITY),
+        "tracks": tracks,
+        "track_info": {name: {"type": t.get("type"), "track_length": t.get("track_length"),
+                              "editable": not t.get("shared") or not engine._college_shared_track(name)}
+                       for name, t in (d.get("tracks") or {}).items()},
+        "season_started": engine.extra_series_has_raced("college"),
+        "schedule": [{"index": i, "week": s["week"] + 1, "conference": s.get("conference"), "host": s.get("host"),
+                      "track": s.get("track"), "race_name": s.get("race_name"),
+                      "done": bool(i < len(engine.lower_series_results_history_list("college"))
+                                   and engine.lower_series_results_history_list("college")[i])}
+                     for i, s in enumerate(engine.extra_series_plan("college") if engine.is_series_enabled("college") else [])],
+    }
+
+
+def _hex(value, label):
+    v = str(value or "").strip()
+    if not re.fullmatch(r"#?[0-9A-Fa-f]{6}", v):
+        raise ValueError(f"{label}: {v or '(blank)'} isn't a hex color (like #F56600).")
+    return "#" + v.lstrip("#").upper()
+
+
+def api_set_college_settings(data):
+    """Commissioner > College Series: colleges (add, edit, remove),
+    conferences, the season's format, and this season's schedule."""
+    data = data or {}
+    d = engine.college_def()
+    if not d:
+        return None, "The College Series isn't set up."
+    try:
+        if "conferences" in data:
+            confs = []
+            for c in data["conferences"] or []:
+                c = " ".join(str(c or "").split())[:20]
+                if c and c not in confs and c != "Playoffs":
+                    confs.append(c)
+            if not confs:
+                raise ValueError("Keep at least one conference.")
+            renames = data.get("conference_renames") or {}
+            for col in d.get("colleges") or []:
+                if col.get("conference") in renames:
+                    col["conference"] = renames[col["conference"]]
+                if col.get("conference") not in confs:
+                    col["conference"] = confs[0]
+            d["conferences"] = confs
+        if "colleges" in data:
+            out, seen = [], set()
+            for c in data["colleges"] or []:
+                name = " ".join(str(c.get("name") or "").split())[:30]
+                if not name:
+                    raise ValueError("Every college needs a name.")
+                if name.lower() in seen:
+                    raise ValueError(f"{name} is listed twice.")
+                seen.add(name.lower())
+                loc = ", ".join(p.strip() for p in str(c.get("location") or "").split(",") if p.strip())
+                if loc and "," not in loc:
+                    loc += ", USA"
+                track = " ".join(str(c.get("home_track") or "").split())[:40]
+                if not track:
+                    raise ValueError(f"{name} needs a home track.")
+                conf = c.get("conference") if c.get("conference") in (d.get("conferences") or []) else engine.college_conferences()[0]
+                out.append({"name": name, "conference": conf, "location": loc or "USA", "home_track": track,
+                            "bg": _hex(c.get("bg"), f"{name}'s background"), "fg": _hex(c.get("fg"), f"{name}'s number color")})
+                old = c.get("old_name")
+                if old and old != name:
+                    for p in engine.college_drivers(old):
+                        p["college"] = name
+            d["colleges"] = out
+            given = {str(c.get("home_track") or "").strip(): c for c in data["colleges"] or []}
+            for c in out:
+                tracks = d.setdefault("tracks", {})
+                if c["home_track"] not in tracks:
+                    tracks[c["home_track"]] = engine.college_track_entry(c["home_track"])
+                entry = tracks[c["home_track"]]
+                g = given.get(c["home_track"]) or {}
+                if not entry.get("shared") or not engine._college_shared_track(c["home_track"]):
+                    # A college-only track: its type and length are the user's.
+                    if g.get("track_type") in ("short_track", "dirt_track", "road_course", "intermediate", "superspeedway"):
+                        entry["type"] = g["track_type"]
+                    if g.get("track_length") not in (None, ""):
+                        length = round(float(g["track_length"]), 3)
+                        if not 0.1 <= length <= 5:
+                            raise ValueError(f"{c['home_track']}: a track is 0.1 to 5 miles long.")
+                        entry["track_length"] = length
+                    entry.pop("shared", None)
+        for field, lo, hi in (("conference_races", 1, 30), ("playoff_races", 0, 15), ("playoff_spots", 1, 40), ("eligibility", 1, 8)):
+            if field in data:
+                d[field] = max(lo, min(hi, int(data[field])))
+        if engine.is_series_enabled("college"):
+            numbers = engine.own_car_numbers_dict("college").get(engine.current_year) or {}
+            engine.college_set_number_colors()
+            if not engine.extra_series_has_raced("college") and any(k in data for k in
+                    ("colleges", "conferences", "conference_races", "playoff_races")):
+                # Before the season's first race: lay this season out again.
+                engine._extra_state("college")["plans"].pop(engine.current_year, None)
+                engine._extra_state("college")["full_time"].pop(engine.current_year, None)
+                engine.ensure_extra_series_ready("college")
+            for change in data.get("schedule") or []:
+                _edit_college_race(change)
+    except (ValueError, TypeError) as e:
+        return None, str(e)
+    engine.log_commissioner_action("series_settings", "Edited the College Series")
+    return api_college_settings(), None
+
+
+def _edit_college_race(change):
+    """One of this season's races not yet run: a new host (its home track
+    and name) and/or week."""
+    plan = engine.extra_series_plan("college")
+    i = int(change.get("index", -1))
+    history = engine.lower_series_results_history_list("college")
+    if not (0 <= i < len(plan)) or (i < len(history) and history[i]):
+        raise ValueError("That race has already run.")
+    slot = plan[i]
+    if change.get("host"):
+        c = engine.college_by_name(change["host"])
+        if not c:
+            raise ValueError(f"No college called {change['host']}.")
+        fresh = engine._college_slot(c["home_track"], slot["week"], slot.get("conference"), c["name"],
+                                     slot.get("race_in_weekend", 1), slot.get("weekend_races", 1))
+        slot.update(fresh)
+    if change.get("week"):
+        week = int(change["week"]) - 1
+        if not (engine.current_race <= week < len(engine.schedule)):
+            raise ValueError("Pick a week still to come this season.")
+        slot["week"] = week
+        plan.sort(key=lambda s: s["week"])

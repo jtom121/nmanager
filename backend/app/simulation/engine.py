@@ -7482,11 +7482,14 @@ def maybe_start_lower_series_chase(series):
         for seed, name in enumerate(field, start=1):
             year_standings[name]["chase_seed"] = seed
     else:
-        field = choose_postseason_field(order, wins, field_size,
-                                        wild_cards=int(get_series_setting(series, "wild_cards") or 0))
+        if series == "college":
+            field = college_playoff_field(order)
+        else:
+            field = choose_postseason_field(order, wins, field_size,
+                                            wild_cards=int(get_series_setting(series, "wild_cards") or 0))
         if not field:
             return None
-        custom = get_series_setting(series, "chase_start_points")
+        custom = [0] * len(field) if series == "college" else get_series_setting(series, "chase_start_points")
         seed_points = ([int(v) for v in custom] + build_seed_points_table(len(field))[len(custom):])[:len(field)] \
             if isinstance(custom, list) and custom else build_seed_points_table(len(field))
         for seed, name in enumerate(field, start=1):
@@ -8096,14 +8099,22 @@ def get_lower_series_entry_list(series):
     View Entry Lists showed. None if the series doesn't race this week."""
     if not is_lower_series_race_week(series):
         return None
-    saved = lower_series_entry_lists.get(series)
+    # The College Series: each of a weekend's races has its own field.
+    cache_key = series
+    if series == "college":
+        slot = _extra_active_slot.get(series)
+        if slot is None:
+            slots = extra_series_week_slots(series)
+            slot = slots[0] if slots else None
+        cache_key = f"{series}|{slot}"
+    saved = lower_series_entry_lists.get(cache_key)
     if saved and saved.get("year") == current_year and saved.get("race") == current_race and saved.get("field"):
         return saved["field"]
     maybe_start_lower_series_chase(series)
     lock_part_time_assignments(series)
     field = build_lower_series_field(series)
     apply_special_scheme_week(series, field)
-    lower_series_entry_lists[series] = {"year": current_year, "race": current_race, "field": field}
+    lower_series_entry_lists[cache_key] = {"year": current_year, "race": current_race, "field": field}
     return field
 
 
@@ -8223,7 +8234,8 @@ def _run_lower_series_race(series):
     is_finale = lower_series_is_finale(series, race_slot)
     # Weather, as in the Cup Series: rain can shorten an oval race or make a
     # road course race a wet one (track skill counts for more).
-    weather = determine_race_weather(track_type, is_finale=is_finale)
+    weather = determine_race_weather(track_type, is_finale=is_finale,
+                                     rain_chance=(series_weekend_forecast(series) or {}).get("rain"))
     variance += weather.get("variance_bonus", 0)
     track_weight = 0.75 * (weather.get("road_course_multiplier", 1.35) / 1.35 if track_type == "road_course" else 1.0)
     # Qualifying: who starts on the pole (counted in the standings' Poles
@@ -8739,7 +8751,11 @@ def get_lower_series_standings_rows(series, year=None):
     # Chase starts, its drivers' reseeded points put them on top.)
     for row in rows:
         row["scores_points"] = bool(row["full_time"] or (year_standings.get(row["driver"]) or {}).get("scores_points"))
-    rows.sort(key=lambda r: (not r["scores_points"], -r["points"], -r["wins"], -r["top5"], r["driver"]))
+    # The College Series' playoffs start everyone in them even (at 0):
+    # its playoff drivers rank above the rest.
+    playoff = set(((get_lower_series_chase_info(series, year) or {}).get("field") or [])) if series == "college" else set()
+    rows.sort(key=lambda r: (not r["scores_points"], r["driver"] not in playoff if playoff else False,
+                             -r["points"], -r["wins"], -r["top5"], r["driver"]))
     leader_points = rows[0]["points"] if rows and rows[0]["scores_points"] else 0
     full_time_rank = 0
     for i, row in enumerate(rows):
@@ -36735,6 +36751,7 @@ def offseason():
     move_arca_surplus_to_regionals()
     retire_surplus_arca_prospects()
     retire_sidelined_lower_series_prospects()
+    process_college_offseason()
     process_extra_series_drivers_offseason()
     if silly_season_enabled and not is_scripted_moves_only_offseason():
         # Prospect team-affiliation shuffling, a top prospect proactively
@@ -38729,7 +38746,7 @@ _BUILTIN_STANDALONE_SERIES_SPEC = {
         "full_time_range": [16, 18], "local_part_timers": [10, 14], "cup_star_guest_chance": 30,
         # Local racers show up most weeks: fields of 22-30.
         "part_timer_entry_chance": 60, "part_timer_starts": [14, 24],
-        "tracks": [("Las Vegas Dirt", 0.5, "dirt_track"), ("Central", 0.375, "dirt_track"),
+        "tracks": [("Las Vegas Dirt", 0.5, "dirt_track"), ("Central Arizona", 0.375, "dirt_track"),
                    ("Shelby County", 0.333, "dirt_track"), ("US-36", 0.375, "dirt_track"),
                    ("Wheatland", 0.375, "dirt_track"), ("West Burlington", 0.375, "dirt_track"),
                    ("Texas Dirt", 0.4, "dirt_track"), ("Lakeside", 0.4, "dirt_track"),
@@ -38747,7 +38764,7 @@ _BUILTIN_STANDALONE_SERIES_SPEC = {
                    ("Mississippi Thunder", 0.375, "dirt_track"), ("Fremont", 0.333, "dirt_track"),
                    ("Selinsgrove", 0.5, "dirt_track"), ("Santa Maria", 0.333, "dirt_track"),
                    ("Placerville", 0.25, "dirt_track"), ("Silver Dollar", 0.25, "dirt_track")],
-        "rounds": ["Las Vegas Dirt", "Central", "Shelby County", "US-36", "Wheatland", "West Burlington",
+        "rounds": ["Las Vegas Dirt", "Central Arizona", "Shelby County", "US-36", "Wheatland", "West Burlington",
                    "Texas Dirt", "Lakeside", "Davenport", "Kokomo", "Grandview", "Port Royal", "Butler", "I-94",
                    "Granite City", "Mansfield", "West Virginia", "Eldora", "Lernerville", "Bridgeport",
                    "Thunderbowl", "Calistoga", "Douglas County", "Skagit"],
@@ -38898,7 +38915,7 @@ _extra_active_slot = {}
 # and the player's own International ones.
 SERIES_DISPLAY_RANK = {"cup": 0, "national": 1, "truck": 2, "arca": 3, "arcaeast": 3.1, "arcawest": 3.2,
                        "arcamidwest": 3.3, "cars": 4, "carswest": 5,
-                       "modified": 6, "dirt": 7, "ev": 8, "wseries": 9, "senior": 10, "junior": 11,
+                       "modified": 6, "dirt": 7, "ev": 8, "wseries": 9, "senior": 10, "junior": 11, "college": 11.5,
                        "canada": 20, "mexico": 21, "euro": 22, "brasil": 23, "iroc": 50, "olympics": 51}
 
 
@@ -39011,6 +39028,17 @@ def ensure_extra_series():
             dirt["local_part_timers"] = [10, 14]
         dirt.setdefault("part_timer_entry_chance", 60)
         dirt.setdefault("part_timer_starts", [14, 24])
+    if dirt and dirt.get("builtin") and not dirt.get("central_az"):
+        # NMBeta 0.0.15.1: "Central" was Central Arizona.
+        dirt["central_az"] = True
+        names = set()
+        for d in (extra_series_defs or {}).values():
+            names |= set(d.get("tracks") or {})
+        if "Central" in (dirt.get("tracks") or {}) and "Central Arizona" not in names:
+            try:
+                update_series_track_everywhere("Central", "Central Arizona")
+            except Exception:
+                pass
 
     if mod and mod.get("builtin") and mod.get("name") == "NASCAR Modified Tour":
         mod["name"] = "Modified Tour"  # renamed in NMBeta 0.0.5.2
@@ -39024,6 +39052,7 @@ def ensure_extra_series():
                 replan_extra_series("modified", force=True)
         except Exception:
             pass
+    ensure_college_setup()
     repair_doubleheader_rounds()
     refresh_series_keys()
     for key in EXTRA_SERIES_KEYS:
@@ -39196,6 +39225,8 @@ def build_extra_series_plan(key):
     "laps", "race_name", "race_in_weekend", "weekend_races"}] in order."""
     d = extra_series_defs[key]
     weeks_in_season = len(schedule)
+    if d.get("roster") == "college":
+        return build_college_plan()
     slots = []
     if d.get("field_rule") == "olympics":
         prepare_olympic_tracks(key)
@@ -39606,6 +39637,8 @@ def get_extra_series_regulars(key):
     """{name: source} of this season's full-time drivers."""
     if extra_series_roster(key) == "iroc":
         return get_iroc_field(key)
+    if extra_series_roster(key) == "college":
+        return {p["name"]: p for p in college_drivers() if p.get("college")}
     pool = get_extra_series_pool(key)
     chosen = _extra_state(key)["full_time"].get(current_year)
     if chosen is None:
@@ -39840,6 +39873,12 @@ def ensure_extra_series_ready(key):
         if tournament_runs_in(key, current_year):
             ensure_iroc_field(key)
         return
+    if roster == "college":
+        ensure_college_rosters()
+        for name, source in sorted(get_extra_series_regulars(key).items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0])):
+            get_own_car_number(key, name)
+        college_set_number_colors()
+        return
     if roster == "senior" and current_year not in st["full_time"]:
         ensure_senior_real_retirees()
         st["full_time"][current_year] = _pick_extra_full_timers(key, get_extra_series_pool(key))
@@ -40070,6 +40109,8 @@ def build_extra_series_field(key):
         return isinstance(source, dict) and series_driver_allowed(key, source, EXTRA_SERIES_MIN_AGE) and _driver_free_to_race(name)
 
     roster = extra_series_roster(key)
+    if roster == "college":
+        return build_college_field(track_type, can_race)
     regulars = {n: s for n, s in get_extra_series_regulars(key).items() if can_race(n, s)}
     part_timers = {}
     for name, source in sorted(get_extra_series_pool(key).items()):
@@ -41214,6 +41255,12 @@ def ensure_series_settings():
 def series_postseason(key):
     """(format, qualifiers, races) in effect for the series ("full_season",
     0, 0 without a Chase/Playoffs)."""
+    if key == "college" and (extra_series_defs or {}).get("college"):
+        # Its playoffs: the top of each conference, points starting even.
+        d = college_def()
+        races = max(0, int(d.get("playoff_races") or 0))
+        spots = max(1, int(d.get("playoff_spots") or COLLEGE_PLAYOFF_SPOTS)) * max(1, len(college_conferences()))
+        return ("chase", spots, races) if races else ("full_season", 0, 0)
     fmt = get_series_setting(key, "format")
     if fmt == "chase":
         return fmt, int(get_series_setting(key, "chase_qualifiers")), int(get_series_setting(key, "chase_races"))
@@ -46774,6 +46821,43 @@ CLIMATE_BY_PLACE = {
     "Kentucky": "kentucky", "Texas": "texas_north", "Arizona": "arizona", "Nevada": "nevada", "California": "ca_south",
     "Colorado": "colorado", "Oregon": "northwest", "Washington": "northwest", "Mexico": "mexico_city",
     "Canada": "ontario_quebec", "Brazil": "sao_paulo",
+    # NMBeta 0.0.15.0: the places other series' tracks are.
+    "West Virginia": "virginia", "Mississippi": "alabama", "Arkansas": "tennessee", "Louisiana": "fl_west",
+    "Oklahoma": "texas_north", "Nebraska": "kansas", "Idaho": "colorado", "Utah": "colorado", "Wyoming": "colorado",
+    "Montana": "minnesota", "North Dakota": "minnesota", "South Dakota": "minnesota", "New Mexico": "arizona",
+    "Belgium": "new_england", "France": "new_york", "England": "new_england", "Germany": "new_england",
+    "Italy": "virginia", "Spain": "georgia", "Czechia": "new_england", "Japan": "virginia",
+}
+# Where the other series' own tracks are (the Cup Series' are above).
+SERIES_TRACK_PLACES = {
+    "Ace": "North Carolina, USA", "Aguascalientes": "Aguascalientes, Mexico", "All American": "California, USA",
+    "Amozoc": "Puebla, Mexico", "Anderson": "South Carolina, USA", "Belgium": "Belgium", "Berlin": "Michigan, USA",
+    "Bridgeport": "New Jersey, USA", "Butler": "Michigan, USA", "Calabogie": "Ontario, Canada",
+    "Calistoga": "California, USA", "Campo Grande": "Mato Grosso do Sul, Brazil", "Caraway": "North Carolina, USA",
+    "Cascavel": "Paraná, Brazil", "Central Arizona": "Arizona, USA", "Chaudiére": "Quebec, Canada", "Chiapas": "Chiapas, Mexico",
+    "Claremont": "New Hampshire, USA", "Curvelo": "Minas Gerais, Brazil", "Czechia": "Czechia",
+    "Davenport": "Iowa, USA", "Delaware": "Ontario, Canada", "Douglas County": "Oregon, USA", "Eagle": "Nebraska, USA",
+    "Edmonton": "Alberta, Canada", "England": "England", "Flat Rock": "Michigan, USA", "France": "France",
+    "Fremont": "Ohio, USA", "Grandview": "Pennsylvania, USA", "Granite City": "Minnesota, USA", "I-94": "Minnesota, USA",
+    "ICAR": "Quebec, Canada", "Illinois": "Illinois, USA", "Italy": "Italy", "Kern": "California, USA",
+    "Kokomo": "Indiana, USA", "Lake Ozark": "Missouri, USA", "Lakeside": "Kansas, USA", "Lancaster": "New York, USA",
+    "Langley": "Virginia, USA", "Las Vegas Dirt": "Nevada, USA", "Lawrenceburg": "Indiana, USA",
+    "Lernerville": "Pennsylvania, USA", "Londrina": "Paraná, Brazil", "Lonesome Pine": "Virginia, USA",
+    "Madera": "California, USA", "Markham": "Ontario, Canada", "Meridian": "Idaho, USA",
+    "Mission Valley": "Montana, USA", "Mississippi Thunder": "Wisconsin, USA",
+    "Monadnock": "New Hampshire, USA", "Monterrey": "Nuevo León, Mexico", "Montmagny": "Quebec, Canada",
+    "Newport": "Tennessee, USA", "Placerville": "California, USA", "Port Royal": "Pennsylvania, USA",
+    "Potosino": "San Luis Potosí, Mexico", "Querétaro": "Querétaro, Mexico", "Riverside": "Nova Scotia, Canada",
+    "Santa Maria": "California, USA", "Seekonk": "Massachusetts, USA", "Selinsgrove": "Pennsylvania, USA",
+    "Shasta": "California, USA", "Shelby County": "Iowa, USA", "Silver Dollar": "California, USA",
+    "Skagit": "Washington, USA", "Slinger": "Wisconsin, USA", "Southern National": "North Carolina, USA",
+    "Spain": "Spain", "Stafford": "Connecticut, USA", "Stateline": "Idaho, USA", "São Paulo": "São Paulo, Brazil",
+    "Texas Dirt": "Texas, USA", "Thompson": "Connecticut, USA", "Thunder Road": "Vermont, USA",
+    "Thunderbowl": "California, USA", "Toledo": "Ohio, USA", "Tri-City": "Illinois, USA",
+    "Tri-County": "North Carolina, USA", "Trois-Rivières": "Quebec, Canada", "Tullum": "Quintana Roo, Mexico",
+    "US-36": "Missouri, USA", "Vado": "New Mexico, USA", "Viamão": "Rio Grande do Sul, Brazil",
+    "Wake County": "North Carolina, USA", "Wenatchee": "Washington, USA", "West Burlington": "Iowa, USA",
+    "West Virginia": "West Virginia, USA", "Wheatland": "Missouri, USA", "Yucatán": "Yucatán, Mexico",
 }
 SEASON_OPENER_MONTH_DAY = (2, 15)   # the first week's race, roughly mid-February
 
@@ -46804,6 +46888,9 @@ def track_location(track):
     if name in TRACK_PLACES:
         place = TRACK_PLACES[name]
         return (place if place in ("Mexico", "Canada", "Brazil") else f"{place}, USA"), CLIMATE_BY_PLACE.get(place, "carolinas")
+    if name in SERIES_TRACK_PLACES:
+        place = SERIES_TRACK_PLACES[name]
+        return place, _climate_for_place(place)
     return None, "carolinas"
 
 
@@ -46849,6 +46936,22 @@ def race_weekend_forecast(week=None):
     if not (0 <= week < len(schedule)):
         return None
     return track_forecast(schedule[week], race_week_date(week), f"race-forecast:{league_rng_key()}:{current_year}:{week}")
+
+
+def series_weekend_forecast(series, week=None):
+    """This week's forecast where `series` races: the Cup Series' when it's
+    at the Cup venue (the EV Series on the oval's road course included),
+    else its own track's (seeded the same way, so the race gets it)."""
+    week = current_race if week is None else week
+    if not (0 <= week < len(schedule)):
+        return None
+    cup = schedule[week]
+    if series == "cup":
+        return race_weekend_forecast(week)
+    track = get_series_track(series, week) or cup
+    if track.get("name") == cup.get("name"):
+        return race_weekend_forecast(week)
+    return track_forecast(track, race_week_date(week), f"race-forecast:{league_rng_key()}:{current_year}:{week}:{series}")
 
 
 def track_forecast(race, date, seed):
@@ -49372,3 +49475,555 @@ def trim_old_replays(before_year):
                     race.pop("race_events", None)
         _TRIMMED_REPLAY_YEARS.add(tag)
     return dropped
+
+
+# =============================================================================
+# THE COLLEGE SERIES (NMBeta 0.0.15.2): off until turned on. Colleges in
+# conferences (SEC, ACC, BIG10 by default), two cars each, driven by 18-25-
+# year-olds from the college's state who haven't raced anything but the
+# Junior Series. A conference season (each conference racing only its own
+# colleges, at their home tracks) crowns conference champions; the top six
+# of each make the playoffs, whose points start even, and the most points
+# over the last races wins the national title. Four seasons of eligibility;
+# dominant drivers can sign a development deal and move up sooner. Equal
+# cars, each in its college's colors. All of it editable (Commissioner).
+# =============================================================================
+COLLEGE_KEY = "college"
+# (name, length, type, place) of the tracks this series brought to the game.
+COLLEGE_NEW_TRACKS = [
+    ("Barber", 2.38, "road_course", "Alabama, USA"),
+    ("East Alabama", 0.375, "dirt_track", "Alabama, USA"),
+    ("Gainesville", 1.6, "road_course", "Florida, USA"),
+    ("Grand Bayou", 1.8, "road_course", "Louisiana, USA"),
+    ("Pine Ridge", 0.25, "dirt_track", "Mississippi, USA"),
+    ("Magnolia", 0.375, "dirt_track", "Mississippi, USA"),
+    ("Crowley’s Ridge", 0.25, "dirt_track", "Arkansas, USA"),
+    ("Callaway", 0.25, "dirt_track", "Missouri, USA"),
+    ("I-44 OKC", 0.2, "dirt_track", "Oklahoma, USA"),
+    ("Cotton Bowl", 0.375, "dirt_track", "Texas, USA"),
+    ("Orange County", 0.375, "short_track", "North Carolina, USA"),
+    ("North Florida", 0.4, "dirt_track", "Florida, USA"),
+    ("Atlanta MP", 1.835, "road_course", "Georgia, USA"),
+    ("Sportsdrome", 0.25, "short_track", "Indiana, USA"),
+    ("South Bend", 0.25, "short_track", "Indiana, USA"),
+    ("Oswego", 0.625, "short_track", "New York, USA"),
+    ("Jennerstown", 0.522, "short_track", "Pennsylvania, USA"),
+    ("Dominion", 0.4, "short_track", "Virginia, USA"),
+    ("Pulaski County", 0.416, "short_track", "Virginia, USA"),
+    ("Grundy County", 0.333, "short_track", "Illinois, USA"),
+    ("Hawkeye Downs", 0.5, "short_track", "Iowa, USA"),
+    ("Potomac", 0.375, "dirt_track", "Maryland, USA"),
+    ("Owosso", 0.375, "short_track", "Michigan, USA"),
+    ("Cottage Grove", 0.25, "dirt_track", "Oregon, USA"),
+    ("Old Bridge", 1.3, "road_course", "New Jersey, USA"),
+]
+SERIES_TRACK_PLACES.update({name: place for name, _l, _t, place in COLLEGE_NEW_TRACKS})
+COLLEGE_NEW_DIRT_TRACKS = [n for n, _l, t, _p in COLLEGE_NEW_TRACKS if t == "dirt_track"]
+# (college, conference, location, home track, background, number & outline)
+COLLEGE_DEFAULTS = [
+    ("Alabama", "SEC", "Alabama, USA", "Barber", "#9E1B32", "#FFFFFF"),
+    ("Arkansas", "SEC", "Arkansas, USA", "Crowley’s Ridge", "#9D2235", "#FFFFFF"),
+    ("Auburn", "SEC", "Alabama, USA", "East Alabama", "#E86100", "#0B2341"),
+    ("Florida", "SEC", "Florida, USA", "Gainesville", "#0021A5", "#FA4616"),
+    ("Georgia", "SEC", "Georgia, USA", "Road Atlanta", "#BA0C2F", "#FFFFFF"),
+    ("Kentucky", "SEC", "Kentucky, USA", "Kentucky", "#0033A0", "#FFFFFF"),
+    ("LSU", "SEC", "Louisiana, USA", "Grand Bayou", "#461D7C", "#FDD023"),
+    ("Mississippi State", "SEC", "Mississippi, USA", "Magnolia", "#5D1725", "#FFFFFF"),
+    ("Missouri", "SEC", "Missouri, USA", "Callaway", "#FDB719", "#000000"),
+    ("Oklahoma", "SEC", "Oklahoma, USA", "I-44 OKC", "#841617", "#FDF9D8"),
+    ("Ole Miss", "SEC", "Mississippi, USA", "Pine Ridge", "#006BA6", "#C8102E"),
+    ("South Carolina", "SEC", "South Carolina, USA", "Darlington", "#73000A", "#FFFFFF"),
+    ("Tennessee", "SEC", "Tennessee, USA", "Newport", "#FF8200", "#FFFFFF"),
+    ("Texas", "SEC", "Texas, USA", "CoTA", "#BF5700", "#FFFFFF"),
+    ("Texas A&M", "SEC", "Texas, USA", "Cotton Bowl", "#500000", "#FFFFFF"),
+    ("Vanderbilt", "SEC", "Tennessee, USA", "Nashville Fairgrounds", "#CFAE70", "#1C1C1C"),
+    ("Boston College", "ACC", "Massachusetts, USA", "Thompson", "#98002E", "#BC9B6A"),
+    ("Cal", "ACC", "California, USA", "Sonoma", "#003262", "#FDB515"),
+    ("Clemson", "ACC", "South Carolina, USA", "Anderson", "#F56600", "#522D80"),
+    ("Duke", "ACC", "North Carolina, USA", "Orange County", "#00539B", "#FFFFFF"),
+    ("Florida State", "ACC", "Florida, USA", "North Florida", "#782F40", "#CEB888"),
+    ("Georgia Tech", "ACC", "Georgia, USA", "Atlanta MP", "#B39051", "#051E39"),
+    ("Louisville", "ACC", "Kentucky, USA", "Sportsdrome", "#C9001F", "#FDB913"),
+    ("Miami", "ACC", "Florida, USA", "Homestead-Miami", "#005030", "#F47321"),
+    ("NC State", "ACC", "North Carolina, USA", "Wake County", "#CC0000", "#FFFFFF"),
+    ("North Carolina", "ACC", "North Carolina, USA", "Ace", "#7BA4D4", "#13294B"),
+    ("Notre Dame", "ACC", "Indiana, USA", "South Bend", "#0C2340", "#AE9142"),
+    ("Pittsburgh", "ACC", "Pennsylvania, USA", "Jennerstown", "#003594", "#FFB81C"),
+    ("SMU", "ACC", "Texas, USA", "Texas", "#354CA1", "#CC0035"),
+    ("Stanford", "ACC", "California, USA", "Sonoma", "#8C1515", "#FFFFFF"),
+    ("Syracuse", "ACC", "New York, USA", "Oswego", "#D44500", "#000E54"),
+    ("Virginia", "ACC", "Virginia, USA", "Dominion", "#232D4B", "#E57200"),
+    ("Virginia Tech", "ACC", "Virginia, USA", "Pulaski County", "#861F41", "#E5751F"),
+    ("Wake Forest", "ACC", "North Carolina, USA", "Bowman Gray", "#9E7E38", "#000000"),
+    ("Illinois", "BIG10", "Illinois, USA", "Grundy County", "#FF5F05", "#13294B"),
+    ("Indiana", "BIG10", "Indiana, USA", "Indianapolis", "#990000", "#EEEDEB"),
+    ("Iowa", "BIG10", "Iowa, USA", "Hawkeye Downs", "#FFCD00", "#000000"),
+    ("Maryland", "BIG10", "Maryland, USA", "Potomac", "#E21833", "#FFD200"),
+    ("Michigan", "BIG10", "Michigan, USA", "Michigan", "#FFCB05", "#00274C"),
+    ("Northwestern", "BIG10", "Illinois, USA", "Chicagoland", "#4E2A84", "#FFFFFF"),
+    ("Michigan State", "BIG10", "Michigan, USA", "Owosso", "#18453B", "#FFFFFF"),
+    ("Minnesota", "BIG10", "Minnesota, USA", "Elko", "#7A0019", "#FFCC33"),
+    ("Nebraska", "BIG10", "Nebraska, USA", "Eagle", "#D00000", "#F5F1E7"),
+    ("Ohio State", "BIG10", "Ohio, USA", "Mid-Ohio", "#BA0C2F", "#A7B1B7"),
+    ("Oregon", "BIG10", "Oregon, USA", "Cottage Grove", "#007030", "#FEE11A"),
+    ("Penn State", "BIG10", "Pennsylvania, USA", "Pocono", "#001E44", "#FFFFFF"),
+    ("Purdue", "BIG10", "Indiana, USA", "IRP", "#CFB991", "#000000"),
+    ("Rutgers", "BIG10", "New Jersey, USA", "Old Bridge", "#8E0D18", "#5F6A72"),
+    ("UCLA", "BIG10", "California, USA", "California", "#2774AE", "#FFD100"),
+    ("USC", "BIG10", "California, USA", "LA Coliseum", "#990000", "#FFC72C"),
+    ("Washington", "BIG10", "Washington, USA", "Evergreen", "#32006E", "#B7A57A"),
+    ("Wisconsin", "BIG10", "Wisconsin, USA", "Madison", "#C5050C", "#FFFFFF"),
+]
+COLLEGE_CONFERENCES = ["SEC", "ACC", "BIG10"]
+COLLEGE_CONFERENCE_RACES = 8     # each conference's regular season
+COLLEGE_PLAYOFF_RACES = 4
+COLLEGE_PLAYOFF_SPOTS = 6        # per conference
+COLLEGE_ELIGIBILITY = 4          # seasons a driver can race
+COLLEGE_MIN_AGE, COLLEGE_MAX_AGE = 18, 25
+COLLEGE_RACE_DISTANCE = 200      # laps under a mile, miles on bigger tracks
+COLLEGE_CARS = 2                 # per college
+COLLEGE_JUNIOR_JOIN_CHANCE = 35  # % of eligible Junior grads who go to a college at home
+
+
+def _college_shared_track(name):
+    """(type, length) of a track the league already has, else None."""
+    for pool in (schedule, potential_races, street_courses):
+        for race in pool or []:
+            if race.get("name") == name:
+                return race.get("type") or "intermediate", float(race.get("track_length") or 1.5)
+    for d in (extra_series_defs or {}).values():
+        t = (d.get("tracks") or {}).get(name)
+        if t and not t.get("shared"):
+            return t.get("type") or "short_track", float(t.get("track_length") or 0.5)
+    return None
+
+
+def college_track_entry(name):
+    new = next((x for x in COLLEGE_NEW_TRACKS if x[0] == name), None)
+    if new:
+        return {"name": name, "type": new[2], "track_length": new[1]}
+    shared = _college_shared_track(name)
+    kind, length = shared or ("short_track", 0.5)
+    return {"name": name, "type": kind, "track_length": length, "shared": True}
+
+
+def builtin_college_def():
+    colleges = [{"name": n, "conference": c, "location": loc, "home_track": t, "bg": bg, "fg": fg}
+                for n, c, loc, t, bg, fg in COLLEGE_DEFAULTS]
+    tracks = {}
+    for c in colleges:
+        tracks[c["home_track"]] = college_track_entry(c["home_track"])
+    return {
+        "key": COLLEGE_KEY, "name": "College Series", "category": "developmental", "country": "USA",
+        "countries": ["USA"], "builtin": True, "own_tracks": True, "races_per_weekend": 3, "tracks": tracks,
+        "rounds": [], "weeks": [], "rule": "college", "roster": "college",
+        "race_miles": COLLEGE_RACE_DISTANCE, "short_track_laps": COLLEGE_RACE_DISTANCE,
+        "full_time_range": [len(colleges) * COLLEGE_CARS] * 2, "local_part_timers": [0, 0],
+        "colleges": colleges, "conferences": list(COLLEGE_CONFERENCES),
+        "conference_races": COLLEGE_CONFERENCE_RACES, "playoff_races": COLLEGE_PLAYOFF_RACES,
+        "playoff_spots": COLLEGE_PLAYOFF_SPOTS, "eligibility": COLLEGE_ELIGIBILITY,
+        "order": 13,
+    }
+
+
+def college_def():
+    return (extra_series_defs or {}).get(COLLEGE_KEY) or {}
+
+
+def college_list():
+    return list(college_def().get("colleges") or [])
+
+
+def college_by_name(name):
+    return next((c for c in college_list() if c.get("name") == name), None)
+
+
+def college_conferences():
+    return list(college_def().get("conferences") or COLLEGE_CONFERENCES)
+
+
+def college_colors(college):
+    c = college_by_name(college) if isinstance(college, str) else college
+    if not c:
+        return None
+    return {"bg": c.get("bg") or "#444444", "text": c.get("fg") or "#FFFFFF", "border": c.get("fg") or "#FFFFFF"}
+
+
+def college_state_of(college):
+    loc = str((college or {}).get("location") or "")
+    return loc.split(",")[0].strip()
+
+
+def college_drivers(college=None):
+    """The series' drivers (with a college: that college's)."""
+    out = [p for p in prospects if p.get("series_only") == COLLEGE_KEY and p.get("name")]
+    if college is not None:
+        out = [p for p in out if p.get("college") == college]
+    return out
+
+
+def college_race_length(length):
+    """(laps, the name's number): 200 laps under a mile, else 200 miles."""
+    length = max(0.1, float(length or 1.0))
+    if length < 1.0:
+        return COLLEGE_RACE_DISTANCE, COLLEGE_RACE_DISTANCE
+    return max(1, int(round(COLLEGE_RACE_DISTANCE / length))), COLLEGE_RACE_DISTANCE
+
+
+def _college_slot(track_name, week, conference, host, race_in_weekend, weekend_races):
+    info = extra_track_info(COLLEGE_KEY, track_name)
+    laps, distance = college_race_length(info["track_length"])
+    return {"week": week, "track": info["name"], "type": info["type"], "track_length": info["track_length"],
+            "laps": laps, "base_name": f"{host} {distance}", "race_name": f"{host} {distance}",
+            "race_in_weekend": race_in_weekend, "weekend_races": weekend_races,
+            "conference": conference, "host": host}
+
+
+def build_college_plan():
+    """This season: each conference's home races (a different host college
+    each, in a new order every year; a track two colleges share at most
+    once), the conferences racing side by side over the first weeks, then
+    the playoff races, one a week, at other colleges' home tracks. Weeks 1
+    on (the first N weeks of the season)."""
+    d = college_def()
+    rng = random.Random(f"college-plan:{league_rng_key()}:{current_year}")
+    conf_races = max(1, int(d.get("conference_races") or COLLEGE_CONFERENCE_RACES))
+    playoff_races = max(0, int(d.get("playoff_races") or COLLEGE_PLAYOFF_RACES))
+    weeks_in_season = max(1, len(schedule))
+    by_week = {}
+    used_hosts = set()
+    for conf in college_conferences():
+        members = [c for c in college_list() if c.get("conference") == conf and c.get("home_track")]
+        rng.shuffle(members)
+        picks, tracks = [], set()
+        for c in members:
+            if c["home_track"] in tracks:
+                continue
+            picks.append(c)
+            tracks.add(c["home_track"])
+            if len(picks) == conf_races:
+                break
+        while picks and len(picks) < conf_races:
+            picks.append(rng.choice(picks))  # a small conference revisits
+        for i, c in enumerate(picks):
+            week = min(weeks_in_season - 1, i)
+            by_week.setdefault(week, []).append((conf, c))
+            used_hosts.add(c["name"])
+    slots = []
+    for week in sorted(by_week):
+        group = by_week[week]
+        for j, (conf, c) in enumerate(group):
+            slots.append(_college_slot(c["home_track"], week, conf, c["name"], j + 1, len(group)))
+    others = [c for c in college_list() if c.get("home_track") and c["name"] not in used_hosts]
+    pool = others + [c for c in college_list() if c.get("home_track") and c["name"] in used_hosts]
+    rng.shuffle(others)
+    playoff_hosts, tracks = [], set()
+    for c in others + [c for c in pool if c not in others]:
+        if c["home_track"] in tracks:
+            continue
+        playoff_hosts.append(c)
+        tracks.add(c["home_track"])
+        if len(playoff_hosts) == playoff_races:
+            break
+    for i, c in enumerate(playoff_hosts):
+        week = min(weeks_in_season - 1, conf_races + i)
+        slots.append(_college_slot(c["home_track"], week, "Playoffs", c["name"], 1, 1))
+    return slots
+
+
+def college_slot_conference(slot_index=None):
+    plan = extra_series_plan(COLLEGE_KEY)
+    if slot_index is None:
+        slot_index = _extra_active_slot.get(COLLEGE_KEY)
+        if slot_index is None:
+            slots = extra_series_week_slots(COLLEGE_KEY)
+            slot_index = slots[0] if slots else None
+    if slot_index is None or not (0 <= slot_index < len(plan)):
+        return None
+    return plan[slot_index].get("conference")
+
+
+def _college_raced_elsewhere():
+    """Everyone who has started a race in any series but the Junior Series
+    and this one (and the Cup Series)."""
+    names = set()
+    for key in ALL_LOWER_SERIES_KEYS:
+        if key in ("junior", COLLEGE_KEY):
+            continue
+        try:
+            for rows in (lower_series_standings_dict(key) or {}).values():
+                names.update((rows or {}).keys())
+        except Exception:
+            pass
+    names.update(career_stats.keys() if isinstance(career_stats, dict) else [])
+    return names
+
+
+def college_eligible_newcomer(p, raced):
+    return (isinstance(p, dict) and not p.get("series_only") and not p.get("is_player")
+            and COLLEGE_MIN_AGE <= p.get("age", 0) <= COLLEGE_MAX_AGE
+            and (p.get("team") in (None, "", "None")) and p.get("name") not in raced
+            and not p.get("college_done"))
+
+
+def _generate_college_driver(college, rng):
+    p = generate_extra_series_driver(COLLEGE_KEY, rng)
+    roll = rng.random()
+    p["age"] = rng.randint(18, 19) if roll < 0.7 else rng.randint(20, 22) if roll < 0.95 else rng.randint(23, 25)
+    roll = rng.random()
+    skill = rng.randint(40, 52) if roll < 0.55 else rng.randint(52, 60) if roll < 0.92 else rng.randint(60, 66)
+    p["skill"] = skill
+    p.update(extra_series_track_ratings(COLLEGE_KEY, skill, rng))
+    p["home"] = (college.get("location") or "USA") if ", " in (college.get("location") or "") else f"{college.get('location')}, USA"
+    p["college"] = college["name"]
+    p["college_seasons"] = 0
+    return p
+
+
+def ensure_college_rosters():
+    """Before a season: every college has its two drivers -- last season's
+    still eligible, then (now and then) a Junior Series graduate from its
+    state, then new drivers from its state. Their numbers wear its colors."""
+    st = _extra_state(COLLEGE_KEY)
+    if current_year in st["full_time"]:
+        return
+    rng = random.Random(f"college-rosters:{league_rng_key()}:{current_year}")
+    names = {c["name"] for c in college_list()}
+    for p in college_drivers():
+        if p.get("college") not in names:
+            p["college"] = None
+    raced = _college_raced_elsewhere()
+    juniors = [p for p in prospects if college_eligible_newcomer(p, raced) and p.get("age", 0) <= 19]
+    for college in sorted(college_list(), key=lambda c: c["name"]):
+        have = college_drivers(college["name"])
+        state = college_state_of(college)
+        # Drivers left without a college (it was removed) go to one in their state.
+        for p in college_drivers():
+            if len(have) >= COLLEGE_CARS:
+                break
+            if not p.get("college") and str(p.get("home") or "").split(",")[0].strip() == state:
+                p["college"] = college["name"]
+                have.append(p)
+        for p in list(juniors):
+            if len(have) >= COLLEGE_CARS:
+                break
+            if str(p.get("home") or "").split(",")[0].strip() == state and rng.randint(1, 100) <= COLLEGE_JUNIOR_JOIN_CHANCE:
+                juniors.remove(p)
+                p["series_only"] = COLLEGE_KEY
+                p["college"] = college["name"]
+                p["college_seasons"] = 0
+                have.append(p)
+        while len(have) < COLLEGE_CARS:
+            have.append(_generate_college_driver(college, rng))
+    for p in college_drivers():
+        if not p.get("college"):
+            # No seat left anywhere: steps away.
+            prospects.remove(p)
+            add_retired_driver_record(p, reason="Stepped away from racing")
+    st["full_time"][current_year] = sorted(p["name"] for p in college_drivers() if p.get("college"))
+
+
+def college_set_number_colors():
+    numbers = own_car_numbers_dict(COLLEGE_KEY).setdefault(current_year, {})
+    for p in college_drivers():
+        entry = numbers.get(p["name"])
+        colors = college_colors(p.get("college"))
+        if entry is not None and colors:
+            entry["colors"] = dict(colors)
+
+
+def college_playoff_field(order):
+    """The top playoff_spots of each conference (regular-season points
+    order), conference by conference."""
+    d = college_def()
+    spots = max(1, int(d.get("playoff_spots") or COLLEGE_PLAYOFF_SPOTS))
+    conf_of = {p["name"]: (college_by_name(p.get("college")) or {}).get("conference") for p in college_drivers()}
+    field = []
+    for conf in college_conferences():
+        field += [n for n in order if conf_of.get(n) == conf][:spots]
+    return field
+
+
+def college_conference_of_driver(name):
+    p = next((x for x in college_drivers() if x["name"] == name), None)
+    return (college_by_name((p or {}).get("college")) or {}).get("conference") if p else None
+
+
+def college_conference_champions(year=None):
+    """{conference: driver}: the regular-season points leader of each."""
+    year = current_year if year is None else year
+    rows = get_lower_series_standings_rows(COLLEGE_KEY, year=year)
+    out = {}
+    for r in rows:
+        conf = r.get("conference") or (college_conference_history(year).get(r["driver"])) \
+            or college_conference_of_driver(r["driver"])
+        pts = r.get("regular_season_points") or r.get("points") or 0
+        if conf and (conf not in out or pts > out[conf][1]):
+            out[conf] = (r["driver"], pts)
+    return {c: v[0] for c, v in out.items()}
+
+
+def college_conference_history(year):
+    """{driver: conference} as of that season (kept with the season)."""
+    rec = (college_def().get("history") or {}).get(str(year)) or {}
+    return rec.get("conference_of") or {}
+
+
+def college_driver_college_history(year):
+    rec = (college_def().get("history") or {}).get(str(year)) or {}
+    return rec.get("college_of") or {}
+
+
+def record_college_season():
+    """At the season's end: who drove for whom, the conference champions
+    and the national champion (for history, college pages and news)."""
+    d = college_def()
+    if not d:
+        return
+    hist = d.setdefault("history", {})
+    rec = hist.setdefault(str(current_year), {})
+    rec["college_of"] = {p["name"]: p.get("college") for p in college_drivers() if p.get("college")}
+    rec["conference_of"] = {p["name"]: (college_by_name(p.get("college")) or {}).get("conference")
+                            for p in college_drivers() if p.get("college")}
+    champs = {}
+    rows = get_lower_series_standings_rows(COLLEGE_KEY)
+    for r in rows:
+        conf = rec["conference_of"].get(r["driver"])
+        pts = r.get("regular_season_points") or r.get("points") or 0
+        if conf and (conf not in champs or pts > champs[conf][1]):
+            champs[conf] = (r["driver"], pts)
+    rec["conference_champions"] = {c: v[0] for c, v in champs.items()}
+    rec["wins_of"] = {r["driver"]: int(r.get("wins") or 0) for r in rows if r.get("wins")}
+    champ = get_lower_series_champion(COLLEGE_KEY)
+    rec["champion"] = champ if champ and champ != "N/A" else None
+    rec["champion_college"] = rec["college_of"].get(rec["champion"])
+
+
+def process_college_offseason():
+    """Each offseason: a season of eligibility used; the dominant sign
+    development deals and move up (by talent: ARCA, the very best the Truck
+    Series); after their last season the rest who are good enough move up
+    too, the others step away."""
+    if not college_def():
+        return
+    if is_series_enabled(COLLEGE_KEY) and extra_series_has_raced(COLLEGE_KEY):
+        record_college_season()
+    rng = random.Random(f"college-offseason:{league_rng_key()}:{current_year}")
+    rows = {r["driver"]: r for r in get_lower_series_standings_rows(COLLEGE_KEY)}
+    order = [r["driver"] for r in get_lower_series_standings_rows(COLLEGE_KEY)]
+    champion = get_lower_series_champion(COLLEGE_KEY)
+    limit = max(1, int(college_def().get("eligibility") or COLLEGE_ELIGIBILITY))
+    for p in list(college_drivers()):
+        name = p["name"]
+        row = rows.get(name) or {}
+        if row.get("starts"):
+            p["college_seasons"] = int(p.get("college_seasons") or 0) + 1
+        seasons = int(p.get("college_seasons") or 0)
+        wins = int(row.get("wins") or 0)
+        rank = order.index(name) + 1 if name in order else 99
+        chance = 0
+        if name == champion:
+            chance = 80
+        elif wins >= 3 or rank <= 3:
+            chance = 55
+        elif wins >= 1 and p.get("skill", 0) >= 60:
+            chance = 25
+        last_season = seasons >= limit
+        if last_season and p.get("skill", 0) >= 52:
+            chance = max(chance, 60)
+        if chance and rng.randint(1, 100) <= chance:
+            _college_signs_development_deal(p, seasons, rng)
+        elif last_season:
+            prospects.remove(p)
+            add_retired_driver_record(p, reason="Stepped away from racing")
+    st = _extra_state(COLLEGE_KEY)
+    st["full_time"].pop(current_year + 1, None)
+
+
+def _college_signs_development_deal(p, seasons, rng):
+    college = p.get("college")
+    # A Cup organization (one that runs full-time Cup cars).
+    cup_teams = [t for t in get_active_prospect_pipeline_teams() if t.get("name")]
+    team = rng.choice(cup_teams)["name"] if cup_teams else "None"
+    if cup_teams:
+        p["manufacturer"] = next(t for t in cup_teams if t["name"] == team).get("manufacturer", p.get("manufacturer"))
+    p.pop("series_only", None)
+    p["former_series"] = COLLEGE_KEY
+    p["former_college"] = college
+    p["college_done"] = True
+    p.pop("college", None)
+    p["team"] = team
+    # Up a series by talent: ARCA for most, the Truck Series for the best.
+    p["skill"] = max(p.get("skill", 50), 50)
+    target = "truck" if p.get("skill", 0) >= ARCA_SERIES_SKILL_CUTOFF + 4 else "arca"
+    if target == "arca" and p.get("skill", 0) >= ARCA_SERIES_SKILL_CUTOFF:
+        p["skill"] = ARCA_SERIES_SKILL_CUTOFF - 1
+    after = f"after {seasons} season{'s' if seasons != 1 else ''} at {college}" if college else "out of the College Series"
+    record_offseason_event(
+        "college_move",
+        f"{p.get('name')} signs a development deal with {team} {after} and moves up to the {get_series_name(target)}.",
+        driver=p.get("name"), series=COLLEGE_KEY, team=team)
+
+
+def ensure_college_setup():
+    """On load and new league: the built-in College Series is there (with
+    its tracks), Barber is in the Cup pool and the new dirt tracks are in
+    the Dirt Series' pool. Idempotent."""
+    if COLLEGE_KEY not in extra_series_defs:
+        extra_series_defs[COLLEGE_KEY] = builtin_college_def()
+        refresh_series_keys()
+    d = extra_series_defs[COLLEGE_KEY]
+    if not d.get("added_unc_northwestern"):
+        # 0.0.15.3: North Carolina and Northwestern were missing.
+        d["added_unc_northwestern"] = True
+        have = {c.get("name") for c in d.get("colleges") or []}
+        confs = d.get("conferences") or []
+        for n, conf, loc, t, bg, fg in COLLEGE_DEFAULTS:
+            if n in ("North Carolina", "Northwestern") and n not in have and conf in confs:
+                d.setdefault("colleges", []).append({"name": n, "conference": conf, "location": loc, "home_track": t, "bg": bg, "fg": fg})
+    for c in d.get("colleges") or []:
+        if c.get("name") == "Ohio State" and str(c.get("bg")).upper() == "#BA02CF":
+            c["bg"] = "#BA0C2F"   # 0.0.15.2 shipped Ohio State purple
+        t = c.get("home_track")
+        if t and t not in (d.get("tracks") or {}):
+            d.setdefault("tracks", {})[t] = college_track_entry(t)
+    names = {r.get("name") for pool in (schedule, potential_races, street_courses) for r in pool or []}
+    if "Barber" not in names:
+        potential_races.append({"name": "Barber", "type": "road_course", "track_length": 2.38, "laps": 95,
+                                "race_name": "Barber 225",
+                                "national": {"race_name": "Barber 150", "laps": 63}, "truck": None})
+    dirt = extra_series_defs.get("dirt")
+    if dirt and dirt.get("builtin"):
+        for name, length, kind, _place in COLLEGE_NEW_TRACKS:
+            if kind == "dirt_track" and name not in (dirt.get("tracks") or {}):
+                dirt.setdefault("tracks", {})[name] = {"name": name, "type": kind, "track_length": length}
+
+
+
+def build_college_field(track_type, can_race=None):
+    """The field of the College Series race being run: its conference's
+    drivers (the playoffs: the playoff drivers). Equal cars."""
+    conf = college_slot_conference()
+    drivers = {p["name"]: p for p in college_drivers() if p.get("college")}
+    if conf == "Playoffs":
+        chase = get_lower_series_chase_info(COLLEGE_KEY) or {}
+        names = [n for n in chase.get("field") or [] if n in drivers]
+    else:
+        names = [n for n, p in drivers.items() if (college_by_name(p.get("college")) or {}).get("conference") == conf]
+    field = []
+    for name in sorted(names, key=lambda n: (-drivers[n].get("skill", 0), n)):
+        source = drivers[name]
+        if can_race and not can_race(name, source):
+            continue
+        number, colors = get_own_car_number(COLLEGE_KEY, name)
+        colors = college_colors(source.get("college")) or colors
+        field.append({
+            "driver": name, "number": number,
+            "number_colors": colors or get_lower_series_fallback_colors(number, f"college:{name}"),
+            "skill": source.get("skill", 55),
+            "track_skill": get_lower_series_track_skill(source, track_type),
+            # No manufacturer until a driver leaves the series.
+            "team_rating": None, "make": None,
+            "full_time": True, "scores_points": True, "no_team": True, "college": source.get("college"),
+        })
+    return field

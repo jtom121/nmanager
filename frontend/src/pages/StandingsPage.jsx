@@ -5,6 +5,7 @@ import { Loading, ErrorBox, EmptyState, OpenCarDot } from '../components/Common'
 import { DriverNameLink } from '../components/DriverCardModal';
 import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
+import { CollegeNameLink } from '../components/CollegeCardModal';
 import NumberBadge from '../components/NumberBadge';
 
 // ---------------------------------------------------------------------------
@@ -399,8 +400,17 @@ export function ROTYTable({ rows, openDriver, openTeam }) {
   );
 }
 
-export function LowerSeriesStandingsTable({ data, openDriver, past = false, noStages = false }) {
-  const rows = data?.rows || [];
+export function LowerSeriesStandingsTable({ data, openDriver, openCollege, past = false, noStages = false }) {
+  const conferences = data?.conferences || null;
+  const [conference, setConference] = useState('All');
+  // College Series: a conference's own standings rank its drivers by their
+  // conference-race points.
+  const allRows = data?.rows || [];
+  const rows = conferences && conference !== 'All'
+    ? allRows.filter((r) => r.conference === conference)
+        .sort((a, b) => (b.conference_points ?? 0) - (a.conference_points ?? 0))
+        .map((r, i) => ({ ...r, position: i + 1, points: r.conference_points ?? 0 }))
+    : allRows;
   // Same rule as the Cup standings: shown whenever stages are on (and for
   // any season where someone actually won a stage). ARCA races have no
   // stages, so it never shows them.
@@ -412,7 +422,24 @@ export function LowerSeriesStandingsTable({ data, openDriver, past = false, noSt
   return (
     <div>
       <StandingsViewToggle grid={grid} view={view} onChange={setView} />
-      {!past && data.chase_enabled && !data.chase_active && data.regular_season_races_left > 0 && (
+      {conferences && (
+        <div className="year-sort-row" style={{ gap: '0.375rem' }}>
+          {['All', ...conferences].map((c) => (
+            <button key={c} className={`year-sort-btn${conference === c ? ' active' : ''}`} onClick={() => setConference(c)}>
+              {c === 'All' ? 'National' : c}
+            </button>
+          ))}
+        </div>
+      )}
+      {conferences && conference !== 'All' && (
+        <p className="muted">{conference} standings, from the conference races only.</p>
+      )}
+      {!past && data.college_note && !data.chase_active && data.college_note.conference_weeks_left > 0 && (
+        <p className="muted">
+          The top {data.college_note.playoff_spots} in each conference make the {data.college_note.playoff_races}-race Playoffs (points reset). Conference race weeks left: {data.college_note.conference_weeks_left}.
+        </p>
+      )}
+      {!past && !data.college_note && data.chase_enabled && !data.chase_active && data.regular_season_races_left > 0 && (
         <p className="muted">
           The top {data.chase_field_size} full-time drivers in points qualify for the {data.chase_races}-race Chase. Regular-season races left: {data.regular_season_races_left}.
         </p>
@@ -421,7 +448,7 @@ export function LowerSeriesStandingsTable({ data, openDriver, past = false, noSt
         <table className={results ? 'finish-grid-table' : undefined}>
           <thead>
             <tr>
-              <th>Pos</th><th>#</th><th>Driver</th>
+              <th>Pos</th><th>#</th><th>Driver</th>{conferences && <th>College</th>}
               <th>Pts</th>
               {results ? <RaceGridHeaders grid={grid} /> : (<>
                 <th>Avg Fin</th>{showChaseAvg && <th>Chase Avg.</th>}<th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Poles</th>
@@ -440,6 +467,9 @@ export function LowerSeriesStandingsTable({ data, openDriver, past = false, noSt
                     <span className={`tag chase-seed chase${row.chase_eliminated ? '-eliminated' : ''}`} style={{ marginLeft: '0.375rem' }} title="Chase seed">{row.chase_seed}</span>
                   )}
                 </td>
+                {conferences && (
+                  <td><CollegeNameLink name={row.college} colors={row.college_colors} onOpen={openCollege} /></td>
+                )}
                 <td>{row.full_time || row.scores_points ? row.points : '—'}</td>
                 {results ? <RaceGridCells grid={grid} rowKey={row.driver} /> : (<>
                 <td>{formatAvg(row.avg_finish)}</td>
@@ -539,18 +569,18 @@ function ROTYTab({ openDriver, openTeam }) {
   return <ROTYTable rows={data} openDriver={openDriver} openTeam={openTeam} />;
 }
 
-function LowerSeriesStandingsTab({ series, seriesName, openDriver }) {
+function LowerSeriesStandingsTab({ series, seriesName, openDriver, openCollege }) {
   const noStages = useSeriesInfo().noStages(series);
   const { data, error, loading, refetch } = useApiData(() => api.lowerSeriesStandings(series), [series]);
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data?.rows?.length) return <EmptyState>No {seriesName} races have run yet this season.</EmptyState>;
-  return <LowerSeriesStandingsTable data={data} openDriver={openDriver} noStages={noStages} />;
+  return <LowerSeriesStandingsTable data={data} openDriver={openDriver} openCollege={openCollege} noStages={noStages} />;
 }
 
 export default function StandingsPage() {
   const [tab, setTab] = useState('Cup Series');
-  const { openDriver, openTeam, Modals } = useNameCardModals();
+  const { openDriver, openTeam, openCollege, Modals } = useNameCardModals();
   const series = useSeriesInfo();
   // A lightweight read of chase_active just to decide whether the Chase
   // Stats tab button should show at all -- CupStandingsTab does its own
@@ -578,7 +608,7 @@ export default function StandingsPage() {
       {tab === 'Owner Standings' && <OwnerStandingsTab openDriver={openDriver} openTeam={openTeam} />}
       {tab === 'Manufacturer' && <ManufacturerStandingsTab />}
       {tab === 'Rookie of the Year' && <ROTYTab openDriver={openDriver} openTeam={openTeam} />}
-      {lowerKey && <LowerSeriesStandingsTab key={lowerKey} series={lowerKey} seriesName={series.name(lowerKey)} openDriver={openDriver} />}
+      {lowerKey && <LowerSeriesStandingsTab key={lowerKey} series={lowerKey} seriesName={series.name(lowerKey)} openDriver={openDriver} openCollege={openCollege} />}
       <Modals />
     </div>
   );
@@ -592,7 +622,7 @@ export default function StandingsPage() {
 export function PastSeasonStandings({ year, onClose }) {
   const { data, error, loading, refetch } = useApiData(() => api.historyStandingsTabs(year), [year]);
   const [tab, setTab] = useState('Cup Series');
-  const { openDriver, openTeam, openManufacturer, Modals } = useNameCardModals();
+  const { openDriver, openTeam, openManufacturer, openCollege, Modals } = useNameCardModals();
   const series = useSeriesInfo();
 
   // Every series that raced that season (whether or not it runs now).
@@ -636,7 +666,7 @@ export function PastSeasonStandings({ year, onClose }) {
             ? <ROTYTable rows={data.roty} openDriver={openDriver} openTeam={openTeam} />
             : <EmptyState>No rookies in the field in {year}.</EmptyState>)}
           {lowerKey && (data[lowerKey]?.rows?.length
-            ? <LowerSeriesStandingsTable data={data[lowerKey]} openDriver={openDriver} past noStages={series.noStages(lowerKey)} />
+            ? <LowerSeriesStandingsTable data={data[lowerKey]} openDriver={openDriver} openCollege={openCollege} past noStages={series.noStages(lowerKey)} />
             : <EmptyState>No {series.name(lowerKey)} standings saved for {year}.</EmptyState>)}
         </>
       )}

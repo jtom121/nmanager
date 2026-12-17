@@ -861,6 +861,7 @@ button:focus-visible, a:focus-visible{
   cursor: pointer;
 }
 .year-sort-btn:hover{ border-color: var(--gold); }
+.year-sort-btn.active{ border-color: var(--gold); color: var(--gold); }
 
 /* Standings "Results" view: each driver's finish in every race. */
 .finish-grid-cell{ text-align: center; padding-left: 0.35em !important; padding-right: 0.35em !important; min-width: 1.9em; }
