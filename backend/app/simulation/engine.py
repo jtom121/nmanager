@@ -37445,7 +37445,10 @@ def get_driver_accomplishments(driver_name):
         label = get_series_name(key)
         if key in NASCAR_PREFIXED_SERIES:
             label = f"NASCAR {label}"
+        if key == "college":
+            continue   # below, with its conference titles
         accomplishments.append(f"{format_year_list(years)} {label} Champion")
+    accomplishments.extend(college_accomplishment_lines(driver_name, titles.get("college") or []))
     accomplishments.extend(olympic_medal_lines(driver_name))
 
     return accomplishments
@@ -39205,11 +39208,18 @@ def extra_track_info(key, track_name):
             "track_length": float(t.get("track_length") or 1.0)}
 
 
+def extra_series_road_course_miles(d):
+    """A series' road-course race length in miles (its own setting, else
+    its usual race length)."""
+    return d.get("road_course_miles") or d.get("race_miles") or EXTRA_SERIES_RACE_MILES
+
+
 def extra_series_race_laps(key, track_type, length):
     d = extra_series_defs.get(key) or {}
     if (track_type == "short_track" or d.get("laps_everywhere")) and not d.get("miles_everywhere"):
         return max(1, int(d.get("short_track_laps") or EXTRA_SERIES_SHORT_TRACK_LAPS))
-    miles = float(d.get("race_miles") or EXTRA_SERIES_RACE_MILES)
+    miles = float(extra_series_road_course_miles(d) if track_type == "road_course"
+                  else (d.get("race_miles") or EXTRA_SERIES_RACE_MILES))
     return max(1, int(round(miles / max(0.1, float(length or 1.0)))))
 
 
@@ -39218,7 +39228,8 @@ def _extra_race_base_name(key, track_name, track_type):
     custom = ((d.get("tracks") or {}).get(track_name) or {}).get("race_name")
     if custom:
         return custom
-    distance = d.get("short_track_laps") if track_type == "short_track" else d.get("race_miles")
+    distance = d.get("short_track_laps") if track_type == "short_track" else (
+        extra_series_road_course_miles(d) if track_type == "road_course" else d.get("race_miles"))
     return f"{track_name} {int(distance or 150)}"
 
 
@@ -39264,7 +39275,8 @@ def extra_series_default_distance(key, track_type, visit=0):
     same track that season run a little shorter."""
     d = (extra_series_defs or {}).get(key) or {}
     unit = extra_series_distance_unit(key, track_type)
-    full = int((d.get("short_track_laps") if unit == "laps" else d.get("race_miles")) or 150)
+    full = int((d.get("short_track_laps") if unit == "laps" else (
+        extra_series_road_course_miles(d) if track_type == "road_course" else d.get("race_miles"))) or 150)
     if visit and extra_series_own_tracks(key):
         return max(EXTRA_SERIES_MIN_DISTANCE, full - EXTRA_SERIES_REPEAT_VISIT_CUT * visit)
     return full
@@ -45119,8 +45131,8 @@ def promote_from_feeder_series(next_year=None):
     champion. Returns the names moved up."""
     moved = []
     for key in EXTRA_SERIES_KEYS:
-        if is_tournament(key) or extra_series_roster(key) in ("senior", "iroc") or not is_series_enabled(key):
-            continue
+        if is_tournament(key) or extra_series_roster(key) in ("senior", "iroc", "college") or not is_series_enabled(key):
+            continue  # the College Series moves its drivers up by development deals
         if key in REGIONAL_SERIES_KEYS:
             continue  # promote_regional_drivers() has their (single) rule
         if not get_series_setting(key, "promotions"):
@@ -47039,7 +47051,9 @@ def series_weekend_forecast(series, week=None):
     track = get_series_track(series, week) or cup
     if track.get("name") == cup.get("name"):
         return race_weekend_forecast(week)
-    return track_forecast(track, race_week_date(week), f"race-forecast:{league_rng_key()}:{current_year}:{week}:{series}")
+    # The College Series races at several tracks a week: each its own.
+    where = f":{track.get('name')}" if series == "college" else ""
+    return track_forecast(track, race_week_date(week), f"race-forecast:{league_rng_key()}:{current_year}:{week}:{series}{where}")
 
 
 def track_forecast(race, date, seed):
@@ -49579,6 +49593,9 @@ def trim_old_replays(before_year):
 COLLEGE_KEY = "college"
 # (name, length, type, place) of the tracks this series brought to the game.
 COLLEGE_PLAYOFF_START_POINTS = 1000
+COLLEGE_TRUCK_SKILL = 68
+COLLEGE_ROAD_COURSE_MILES = 125
+COLLEGE_MAX_DEALS_PER_YEAR = 6
 COLLEGE_NEW_TRACKS = [
     ("Barber", 2.38, "road_course", "Alabama, USA"),
     ("East Alabama", 0.375, "dirt_track", "Alabama, USA"),
@@ -49712,7 +49729,7 @@ def builtin_college_def():
         "colleges": colleges, "conferences": list(COLLEGE_CONFERENCES),
         "conference_races": COLLEGE_CONFERENCE_RACES, "playoff_races": COLLEGE_PLAYOFF_RACES,
         "playoff_spots": COLLEGE_PLAYOFF_SPOTS, "at_large": COLLEGE_AT_LARGE, "eligibility": COLLEGE_ELIGIBILITY,
-        "playoffs_25": True,
+        "playoffs_25": True, "road_course_miles": COLLEGE_ROAD_COURSE_MILES,
         "order": 13,
     }
 
@@ -49753,9 +49770,13 @@ def college_drivers(college=None):
     return out
 
 
-def college_race_length(length):
-    """(laps, the name's number): 200 laps under a mile, else 200 miles."""
+def college_race_length(length, track_type=None):
+    """(laps, the name's number): 200 laps under a mile, else 200 miles; a
+    road course 125 miles (the series' road-course setting)."""
     length = max(0.1, float(length or 1.0))
+    if track_type == "road_course":
+        miles = int((college_def() or {}).get("road_course_miles") or COLLEGE_ROAD_COURSE_MILES)
+        return max(1, int(round(miles / length))), miles
     if length < 1.0:
         return COLLEGE_RACE_DISTANCE, COLLEGE_RACE_DISTANCE
     return max(1, int(round(COLLEGE_RACE_DISTANCE / length))), COLLEGE_RACE_DISTANCE
@@ -49763,7 +49784,7 @@ def college_race_length(length):
 
 def _college_slot(track_name, week, conference, host, race_in_weekend, weekend_races):
     info = extra_track_info(COLLEGE_KEY, track_name)
-    laps, distance = college_race_length(info["track_length"])
+    laps, distance = college_race_length(info["track_length"], info["type"])
     return {"week": week, "track": info["name"], "type": info["type"], "track_length": info["track_length"],
             "laps": laps, "base_name": f"{host} {distance}", "race_name": f"{host} {distance}",
             "race_in_weekend": race_in_weekend, "weekend_races": weekend_races,
@@ -49964,6 +49985,30 @@ def college_conference_champions(year=None):
     return {c: v[0] for c, v in out.items()}
 
 
+def college_accomplishment_lines(name, national_years=()):
+    """"2028 College Series National Champion", "2027 College Series ACC
+    Champion": his national titles, then each conference's."""
+    try:
+        hist = (college_def() or {}).get("history") or {}
+    except Exception:
+        return []
+    national = set(int(y) for y in national_years)
+    conf_years = {}
+    for y, rec in hist.items():
+        if rec.get("champion") == name:
+            national.add(int(y))
+        for conf, d in (rec.get("conference_champions") or {}).items():
+            if d == name:
+                conf_years.setdefault(conf, []).append(int(y))
+    label = get_series_name("college")
+    lines = []
+    if national:
+        lines.append(f"{format_year_list(sorted(national))} {label} National Champion")
+    for conf, years in sorted(conf_years.items(), key=lambda kv: -max(kv[1])):
+        lines.append(f"{format_year_list(sorted(years))} {label} {conf} Champion")
+    return lines
+
+
 def college_conference_history(year):
     """{driver: conference} as of that season (kept with the season)."""
     rec = (college_def().get("history") or {}).get(str(year)) or {}
@@ -50016,6 +50061,14 @@ def process_college_offseason():
     order = [r["driver"] for r in get_lower_series_standings_rows(COLLEGE_KEY)]
     champion = get_lower_series_champion(COLLEGE_KEY)
     limit = max(1, int(college_def().get("eligibility") or COLLEGE_ELIGIBILITY))
+    offers, leaving = [], []
+    # Former college drivers race their first season where they signed;
+    # after that they move on by results and rating like anyone else.
+    for p in list(prospects) + list(drivers):
+        if p.get("college_pin_until") and p["college_pin_until"] <= current_year:
+            p.pop("college_pin_until", None)
+            if p.get("series_pin") in ("arca", "truck"):
+                p.pop("series_pin", None)
     for p in list(college_drivers()):
         name = p["name"]
         row = rows.get(name) or {}
@@ -50035,8 +50088,20 @@ def process_college_offseason():
         if last_season and p.get("skill", 0) >= 52:
             chance = max(chance, 60)
         if chance and rng.randint(1, 100) <= chance:
+            offers.append((name != champion, -chance, -p.get("skill", 0), rank, name, p, seasons, last_season))
+        elif last_season:
+            leaving.append(p)
+    # Only so many development deals a year (the teams' pipelines and ARCA
+    # can only take so many): the best get them; a senior who misses out
+    # steps away, an underclassman stays in school.
+    offers.sort(key=lambda o: o[:5])
+    for i, (_c, _ch, _sk, _rk, _n, p, seasons, last_season) in enumerate(offers):
+        if i < COLLEGE_MAX_DEALS_PER_YEAR:
             _college_signs_development_deal(p, seasons, rng)
         elif last_season:
+            leaving.append(p)
+    for p in leaving:
+        if p in prospects:
             prospects.remove(p)
             add_retired_driver_record(p, reason="Stepped away from racing")
     st = _extra_state(COLLEGE_KEY)
@@ -50058,9 +50123,13 @@ def _college_signs_development_deal(p, seasons, rng):
     p["team"] = team
     # Up a series by talent: ARCA for most, the Truck Series for the best.
     p["skill"] = max(p.get("skill", 50), 50)
-    target = "truck" if p.get("skill", 0) >= ARCA_SERIES_SKILL_CUTOFF + 4 else "arca"
-    if target == "arca" and p.get("skill", 0) >= ARCA_SERIES_SKILL_CUTOFF:
-        p["skill"] = ARCA_SERIES_SKILL_CUTOFF - 1
+    # Only the very best go straight to Trucks (a weaker Truck newcomer
+    # would sit the season out without a ride); the rest race ARCA.
+    target = "truck" if p.get("skill", 0) >= COLLEGE_TRUCK_SKILL else "arca"
+    p["series_pin"] = target
+    p["college_pin_until"] = current_year + 1   # his first season out; then as anyone
+    if target == "truck":
+        p["earned_truck_series"] = True
     after = f"after {seasons} season{'s' if seasons != 1 else ''} at {college}" if college else "out of the College Series"
     record_offseason_event(
         "college_move",
@@ -50076,6 +50145,14 @@ def ensure_college_setup():
         extra_series_defs[COLLEGE_KEY] = builtin_college_def()
         refresh_series_keys()
     d = extra_series_defs[COLLEGE_KEY]
+    if "road_course_miles" not in d:
+        # 0.0.16.0: road courses run 125 miles.
+        d["road_course_miles"] = COLLEGE_ROAD_COURSE_MILES
+        try:
+            if is_series_enabled(COLLEGE_KEY) and not extra_series_has_raced(COLLEGE_KEY):
+                _extra_state(COLLEGE_KEY)["plans"].pop(current_year, None)
+        except Exception:
+            pass
     if not d.get("playoffs_25"):
         # 0.0.15.6: 8 a conference plus an at-large spot (25 with 3).
         d["playoffs_25"] = True

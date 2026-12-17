@@ -1381,6 +1381,10 @@ function CollegeEditor() {
         <Stepper value={data.at_large} min={0} max={20} label="At-large spots" disabled={busy}
           onCommit={(v) => save({ at_large: v }, 'Saved.')} />
       </SettingRow>
+      <SettingRow label="Road Course Length" note="Miles. Ovals run 200 laps under a mile, 200 miles otherwise.">
+        <Stepper value={data.road_course_miles} min={25} max={600} step={25} label="Road course miles" disabled={busy}
+          onCommit={(v) => save({ road_course_miles: v }, 'Saved.')} />
+      </SettingRow>
       <SettingRow label="Seasons of Eligibility">
         <Stepper value={data.eligibility} min={1} max={8} label="Seasons of eligibility" disabled={busy}
           onCommit={(v) => save({ eligibility: v }, 'Saved.')} />
@@ -1516,7 +1520,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
     setWeeks(d.weeks || []);
     setLengths(d.race_lengths || {});
     setSettings({
-      races_per_weekend: d.races_per_weekend, race_miles: d.race_miles, short_track_laps: d.short_track_laps,
+      races_per_weekend: d.races_per_weekend, race_miles: d.race_miles, road_course_miles: d.road_course_miles, short_track_laps: d.short_track_laps,
       ft_low: (d.full_time_range || [15, 20])[0], ft_high: (d.full_time_range || [15, 20])[1], countries: d.countries || [],
     });
     setAddAt((d.tracks[0] || {}).name || '');
@@ -1585,6 +1589,9 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
         <label style={{ fontSize: '0.9rem' }}>Default race length (miles):<br />
           <input type="number" min={25} max={600} value={settings.race_miles ?? ''} style={{ width: '100%' }}
             onChange={(e) => setSettings((p) => ({ ...p, race_miles: parseInt(e.target.value, 10) || '' }))} /></label>
+        <label style={{ fontSize: '0.9rem' }}>Road course length (miles):<br />
+          <input type="number" min={25} max={600} value={settings.road_course_miles ?? ''} style={{ width: '100%' }}
+            onChange={(e) => setSettings((p) => ({ ...p, road_course_miles: parseInt(e.target.value, 10) || '' }))} /></label>
         <label style={{ fontSize: '0.9rem' }}>Default short track laps:<br />
           <input type="number" min={25} max={600} value={settings.short_track_laps ?? ''} style={{ width: '100%' }}
             onChange={(e) => setSettings((p) => ({ ...p, short_track_laps: parseInt(e.target.value, 10) || '' }))} /></label>
@@ -1602,7 +1609,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
       {intl && detail.builtin && <p className="muted" style={{ marginTop: 0 }}>Drivers from: {detail.countries.join(', ')}</p>}
       <div className="cta-row">
         <button className="cta secondary" disabled={busy || (intl && !detail.builtin && !(settings.countries || []).length)} onClick={() => call('update', {
-          ...(own ? { races_per_weekend: per } : {}), race_miles: settings.race_miles, short_track_laps: settings.short_track_laps,
+          ...(own ? { races_per_weekend: per } : {}), race_miles: settings.race_miles, road_course_miles: settings.road_course_miles, short_track_laps: settings.short_track_laps,
           full_time_range: [settings.ft_low, settings.ft_high],
           ...(intl && !detail.builtin ? { countries: settings.countries } : {}),
         }, 'Settings saved.')}>SAVE SETTINGS</button>

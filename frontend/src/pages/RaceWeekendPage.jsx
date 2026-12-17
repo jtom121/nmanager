@@ -614,7 +614,7 @@ export function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDr
         <div className="rw-col-head">
           <h3 className="rw-col-title">TRACK INFORMATION</h3>
           {(data.history_options || []).length > 1 && (
-            <select value={historySeries} onChange={(e) => setHistorySeries(e.target.value)} aria-label="Series">
+            <select value={data.history_series || historySeries} onChange={(e) => setHistorySeries(e.target.value)} aria-label="Series">
               {data.history_options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}
             </select>
           )}
