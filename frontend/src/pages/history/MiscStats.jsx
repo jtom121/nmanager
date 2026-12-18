@@ -12,6 +12,7 @@ import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSo
 import RaceResultSummary, { RaceEventsModal } from '../../components/RaceResultSummary';
 import { LowerRaceResultBox } from './RaceWinnerLookup';
 import { SpecialEventResultsModal } from '../../components/SpecialEvents';
+import { ManufacturerNameLink } from '../../components/ManufacturerCardModal';
 
 const MISC_TABS = [
   // Win-related records
@@ -25,7 +26,9 @@ const MISC_TABS = [
   'Weekend Sweeps',
   '1-2 Finishes',
   'Regular Season Champs',
+  'Other Format Champions',
   'Points Leaders',
+  'Car Generations',
   'Pole Awards',
   'Most Dominant Races',
   'Most Wins (Season)',
@@ -1128,6 +1131,213 @@ function RegularSeasonChamps() {
   );
 }
 
+// Who'd have won each Cup title under the two championship formats the
+// league isn't using (Full Season, Chase, Playoffs), replayed from the
+// season's results.
+function OtherFormatChampions() {
+  const { data, error, loading } = useApiData(() => api.historyMiscOtherFormatChampions(), []);
+  const [dir, setDir] = useYearSort();
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} />;
+  if (!data || data.rows.length === 0) return <EmptyState>No Cup Series season has finished yet.</EmptyState>;
+  const cell = (c, champ) => (c ? (
+    <span style={{ whiteSpace: 'nowrap' }}>
+      <NumberBadge number={c.number} colors={c.number_colors} driverName={c.driver} size="sm" />{' '}
+      <DriverNameLink name={c.driver} onOpen={openDriver} />
+      {champ && c.driver !== champ && <span className="muted" title="Not the real champion"> *</span>}
+    </span>
+  ) : '--');
+  const diff = (f) => data.rows.filter((r) => r[f.key] && r[f.key].driver !== r.champion?.driver).length;
+  return (
+    <div>
+      <p className="muted">
+        Each Cup Series title as it was won ({data.current_label}), and who would have won it under the other two formats, replayed from that season's results. * = a different champion.
+      </p>
+      <p className="muted">
+        {data.formats.map((f) => `${f.label}: ${f.note} (${diff(f)} different of ${data.rows.length})`).join(' · ')}
+      </p>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      <div className="table-scroll">
+        <table className="freeze-year">
+          <thead>
+            <tr><th>Year</th><th>{data.current_label} (Actual)</th>{data.formats.map((f) => <th key={f.key}>{f.label}</th>)}</tr>
+          </thead>
+          <tbody>
+            {sortByYear(data.rows, dir).map((r) => (
+              <tr key={r.year}>
+                <td>{r.year}</td>
+                <td>{cell(r.champion)}</td>
+                {data.formats.map((f) => <td key={f.key}>{cell(r[f.key], r.champion?.driver)}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap', marginTop: '1rem' }}>
+        {data.formats.map((f) => (
+          <div key={f.key} style={{ flex: '1 1 16rem' }}>
+            <div className="section-heading">MOST {f.label.toUpperCase()} TITLES</div>
+            <table>
+              <thead><tr><th>Driver</th><th>Titles</th><th>Actual</th></tr></thead>
+              <tbody>
+                {(data.leaders[f.key] || []).map((t) => (
+                  <tr key={t.driver}>
+                    <td><DriverNameLink name={t.driver} onOpen={openDriver} /></td>
+                    <td>{t.titles}</td>
+                    <td>{t.actual}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+      <Modals />
+    </div>
+  );
+}
+
+// Every Cup car generation: a strip of buttons (first-last year), then the
+// chosen car's tile -- its description or features, races, first race,
+// champions, every race winner and wins by make. Names can be edited.
+function CarGenerations() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [sel, setSel] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const { openDriver, Modals } = useNameCardModals();
+  const stripRef = React.useRef(null);
+  React.useEffect(() => { api.historyMiscCarGenerations().then(setData).catch(setError); }, []);
+  React.useEffect(() => {
+    const strip = stripRef.current;
+    const btn = strip && strip.querySelector('.gen-btn.active');
+    if (btn) strip.scrollLeft = btn.offsetLeft - strip.clientWidth / 2 + btn.clientWidth / 2;
+  }, [data, sel]);
+  if (error) return <ErrorBox error={error} />;
+  if (!data) return <Loading />;
+  const gen = data.find((g) => g.gen === sel) || data.find((g) => g.current) || data[data.length - 1];
+  const saveName = async (name) => {
+    setBusy(true);
+    try { setData(await api.renameCarGeneration(gen.gen, name)); setEditing(null); } catch (e) { setError(e); }
+    setBusy(false);
+  };
+  const maxMake = Math.max(1, ...gen.wins_by_make.map((m) => m.wins));
+  const league = !gen.real;
+  return (
+    <div>
+      <div className="gen-strip" ref={stripRef}>
+        {data.map((g) => (
+          <button key={g.gen} type="button" className={`gen-btn${g.gen === gen.gen ? ' active' : ''}`} onClick={() => { setSel(g.gen); setEditing(null); }}>
+            <span className="gen-btn-name">{g.name}</span>
+            <span className="gen-btn-years">{g.start}–{g.end}</span>
+          </button>
+        ))}
+      </div>
+      <div className={`gen-tile${gen.current ? ' current' : ''}`}>
+        <div className="gen-tile-head">
+          {editing !== null ? (
+            <span style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <input type="text" className="setting-text" value={editing} maxLength={30} autoFocus aria-label="Generation name"
+                onChange={(e) => setEditing(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveName(editing); }} />
+              <button type="button" className="opt-btn active" disabled={busy} onClick={() => saveName(editing)}>Save</button>
+              <button type="button" className="opt-btn" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+              {gen.name !== gen.default_name && (
+                <button type="button" className="link-btn" disabled={busy} onClick={() => saveName('')}>Reset to "{gen.default_name}"</button>
+              )}
+            </span>
+          ) : (
+            <>
+              <span className="gen-tile-name">{gen.name}</span>
+              {gen.current && <span className="gen-pill">CURRENT</span>}
+              <button type="button" className="link-btn" style={{ marginLeft: 'auto' }} onClick={() => setEditing(gen.name)}>Edit name</button>
+            </>
+          )}
+        </div>
+        <div className="muted">{gen.end - gen.start + 1} season{gen.end === gen.start ? '' : 's'}</div>
+        {gen.features.length > 0 ? (
+          <div className="gen-feats">
+            {gen.features.map((f) => <div key={f.key}><b>{f.name}.</b> {f.description}</div>)}
+          </div>
+        ) : (
+          <div className="gen-feats"><div>{gen.description}</div></div>
+        )}
+        <div className={league ? 'gen-grid' : ''}>
+          <div>
+            {league && (
+              <>
+                <div className="gen-label">RACES</div>
+                <div className="gen-stat">{gen.races}</div>
+                {gen.first_race && (
+                  <>
+                    <div className="gen-label">{gen.gen === 7 ? 'FIRST RACE IN THIS LEAGUE' : 'FIRST RACE'}</div>
+                    <div style={{ marginBottom: '0.6rem' }}>{gen.first_race.year} {gen.first_race.race} · won by <DriverNameLink name={gen.first_race.driver} onOpen={openDriver} /></div>
+                  </>
+                )}
+              </>
+            )}
+            <div className="gen-label">CHAMPIONS</div>
+            {gen.champions.length === 0 ? <p className="muted">No champion yet.</p> : (
+              <div className="gen-scroll" style={league ? undefined : { maxWidth: '32rem' }}>
+                <table>
+                  <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Wins</th></tr></thead>
+                  <tbody>
+                    {gen.champions.map((c) => (
+                      <tr key={c.year}>
+                        <td>{c.year}</td>
+                        <td><NumberBadge number={c.number} colors={c.number_colors} driverName={c.driver} size="sm" /></td>
+                        <td><DriverNameLink name={c.driver} onOpen={openDriver} /></td>
+                        <td>{c.wins}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+          {league && (
+            <div>
+              <div className="gen-label">MOST WINS</div>
+              {gen.most_wins.length === 0 ? <p className="muted">No races yet.</p> : (
+                <div className="gen-scroll">
+                  <table>
+                    <thead><tr><th></th><th>#</th><th>Driver</th><th>Wins</th></tr></thead>
+                    <tbody>
+                      {gen.most_wins.map((w, i) => (
+                        <tr key={w.driver}>
+                          <td>{i + 1}</td>
+                          <td><NumberBadge number={w.number} colors={w.number_colors} driverName={w.driver} size="sm" /></td>
+                          <td><DriverNameLink name={w.driver} onOpen={openDriver} /></td>
+                          <td>{w.wins}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+          {league && gen.wins_by_make.length > 0 && (
+            <div>
+              <div className="gen-label">WINS BY MAKE</div>
+              {gen.wins_by_make.map((m) => (
+                <div key={m.make} className="gen-bar-row">
+                  <span className="gen-bar-label"><ManufacturerNameLink name={m.make} /></span>
+                  <span className="gen-bar" style={{ width: `${(m.wins / maxMake) * 9}rem`, background: m.color }} />
+                  <span>{m.wins}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        {gen.gen === 7 && <p className="muted" style={{ marginTop: '0.6rem' }}>Races and wins count this league's seasons only.</p>}
+      </div>
+      <Modals />
+    </div>
+  );
+}
+
 // "1-4, 9, 12-36" from [1, 2, 3, 4, 9, 12, ..., 36].
 function raceRanges(races) {
   const parts = [];
@@ -1591,6 +1801,8 @@ const MISC_COMPONENTS = {
   'Olympic Medals': OlympicMedals,
   'Female Drivers': FemaleDrivers,
   'Regular Season Champs': RegularSeasonChamps,
+  'Other Format Champions': OtherFormatChampions,
+  'Car Generations': CarGenerations,
   'Points Leaders': PointsLeaders,
   'Pole Awards': PoleAwards,
   'Most Dominant Races': MostDominantRaces,
@@ -1638,7 +1850,7 @@ function MakeChallengeLeaders({ data, openDriver }) {
           <thead><tr><th>Manufacturer</th><th>Wins</th><th>Years</th></tr></thead>
           <tbody>
             {Object.values(makes).sort(byWins).map((m) => (
-              <tr key={m.make}><td>{swatch(m.color)}{m.make}</td><td>{m.wins}</td><td className="muted">{years(m.years)}</td></tr>
+              <tr key={m.make}><td>{swatch(m.color)}<ManufacturerNameLink name={m.make} /></td><td>{m.wins}</td><td className="muted">{years(m.years)}</td></tr>
             ))}
           </tbody>
         </table>

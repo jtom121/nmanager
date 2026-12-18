@@ -8559,7 +8559,8 @@ def _run_lower_series_race(series):
         "week": current_race,
         "track": track_name,
         "race_name": series_race["race_name"],
-        "standings_after": build_post_race_standings(standings_before, get_lower_series_standings_rows(series)),
+        "standings_after": build_post_race_standings(*_college_conference_standings(series, standings_before, results)),
+        **({"standings_label": _COLLEGE_STANDINGS_LABEL.pop("label")} if _COLLEGE_STANDINGS_LABEL.get("label") else {}),
         "results": results[:10],
         # The whole finishing order, for the results page's "View Full
         # Results" (results above stays the top 10 everything else reads).
@@ -23229,6 +23230,14 @@ DRIVER_RENAME_STATE_VARS = [
     "flip_database", "photo_finish_database",
     "hof_pending_vote", "recovery_news", "suspension_news",
     "free_agent_unsigned_years",
+    # 0.0.16.3: exhibition results (the 6 Hours, Rally, Prelude,
+    # Manufacturers Challenge...), the College Series' records and other
+    # holders of driver names that weren't renamed.
+    "special_event_results", "special_event_progress", "driver_timeline_notes",
+    "minor_signings_history", "extra_series_defs", "lower_series_qualifying_runs",
+    "race_victory_celebrations", "road_ringer_deals", "road_ringer_replaced",
+    "daytona_one_off_plan", "offseason_locked_seats", "cup_playoff_points",
+    "commissioner_audit_log",
 ]
 
 
@@ -24308,6 +24317,27 @@ def find_replacement_driver_for_injured_seat(team_data, seat, already_used_drive
     )
 
 
+def enforce_cup_min_age(refill=True):
+    """A hard floor: nobody under MIN_CUP_DRIVER_AGE holds a Cup seat. One
+    who does (however he got there) leaves it for the free agent pool until
+    he's old enough, and an AI team signs someone else for the car. Returns
+    the drivers moved."""
+    moved = []
+    for team_data in teams:
+        for seat in team_data.get("seats", []):
+            name = seat.get("driver")
+            data = get_driver_data(name) if name else None
+            if not data or data.get("age", 99) >= MIN_CUP_DRIVER_AGE:
+                continue
+            seat["driver"] = ""
+            if name not in free_agents and not any(name == s2.get("driver") for t in teams for s2 in t.get("seats", [])):
+                free_agents.append(name)
+            moved.append((name, team_data.get("name"), seat.get("number")))
+            if refill and not is_user_team_data(team_data) and (is_chartered_seat(seat) or seat.get("open_full_time")):
+                sign_driver_to_open_seat(team_data, seat, set())
+    return moved
+
+
 def build_race_entry_list(session):
     """Build and cache the race entry list before qualifying.
 
@@ -24319,6 +24349,7 @@ def build_race_entry_list(session):
         return session["entry_list"]
 
     track = session["track"]
+    enforce_cup_min_age()
     entries = []
     already_used_drivers = set()
     substitute_drivers = set()
@@ -24705,7 +24736,7 @@ def maybe_process_race_injuries(session):
             base_chance += 3
         elif track_type in SHORT_TRACK_LIKE_TYPES:
             base_chance += 2
-        if random.randint(1, 1000) > base_chance:
+        if random.uniform(0, 1000) > base_chance * car_gen_cup_factor("injury"):
             continue
 
         career_ending = random.randint(1, 100) <= (3 if "Flip" in result.get("status", "") else 2)
@@ -25085,6 +25116,8 @@ def sign_driver_to_open_seat(team_data, seat, already_used_drivers=None):
         driver_data = driver_lookup_table.get(name)
         if not driver_data or name in active_names or name in already_used_drivers:
             continue
+        if driver_data.get("age", 99) < MIN_CUP_DRIVER_AGE:
+            continue
         # Part-time open seats are fallback rides for veterans (the J.J.
         # Yeley / B.J. McLeod types): 30 or older and rated 70+. A strong
         # prime-age driver (84+ and under 34) stays available for the
@@ -25104,7 +25137,7 @@ def sign_driver_to_open_seat(team_data, seat, already_used_drivers=None):
 
     affiliated_prospect_candidates = []
     for prospect in ai_prospects():
-        if prospect.get("name") in already_used_drivers:
+        if prospect.get("name") in already_used_drivers or prospect.get("age", 99) < MIN_CUP_DRIVER_AGE:
             continue
 
         prospect_team = normalize_prospect_team_name(prospect) if 'normalize_prospect_team_name' in globals() else prospect.get("team", "None")
@@ -25582,7 +25615,8 @@ def apply_minor_race_setbacks(session, race_results):
     kind_weights = [m[2] for m in MINOR_SETBACKS]
     by_kind = {m[0]: m for m in MINOR_SETBACKS}
     for result in random.sample(running, count):
-        kind = random.choices(kinds, weights=kind_weights, k=1)[0]
+        kind = random.choices(kinds, weights=[w * (car_gen_cup_factor("pit_penalty") if k in PENALTY_SETBACK_TYPES else 1)
+                                              for k, w in zip(kinds, kind_weights)], k=1)[0]
         _, text, _, lo, hi = by_kind[kind]
         result["performance"] -= random.randint(lo, hi)
         lap = max(1, min(race_laps, int(random.uniform(0.05, 0.95) * race_laps)))
@@ -26297,6 +26331,17 @@ def stochastic_round(value):
 
 
 def get_incident_profile(track_type):
+    profile = dict(_base_incident_profile(track_type))
+    if _CUP_RACE_ACTIVE["on"]:
+        crash = car_gen_crash_factor(track_type)
+        profile["big_one"] *= crash
+        profile["wreck"] *= crash
+        profile["mechanical"] *= car_gen_factor("engine")
+        profile["tire"] *= car_gen_factor("tire")
+    return profile
+
+
+def _base_incident_profile(track_type):
     # Superspeedway is untouched -- pack racing genuinely produces this many
     # incidents in real life. Every other track type here has its DNF-
     # contributing chances (big_one/wreck/tire) cut by roughly 15% from
@@ -30381,6 +30426,14 @@ def build_post_race_events(session):
 
 
 def run_race(session):
+    _CUP_RACE_ACTIVE["on"] = True
+    try:
+        return _run_cup_race(session)
+    finally:
+        _CUP_RACE_ACTIVE["on"] = False
+
+
+def _run_cup_race(session):
     # An exhibition event still waiting this weekend runs first.
     try:
         run_due_special_events()
@@ -30414,6 +30467,7 @@ def run_race(session):
     minigame_resolve_weather(session["weather_type"])
     session["weather_note"] = weather.get("note", "")
     race_results = []
+    _gen_mfr_offsets = car_gen_manufacturer_offsets()
 
     for start_position, result in enumerate(session["qualifying_results"], start=1):
         driver_data = get_driver_data(result["driver"])
@@ -30431,6 +30485,10 @@ def run_race(session):
         # Driver skill contributes explicitly so a 95-skill driver in a weak
         # car can still threaten the top-20 on any given Sunday.
         skill_boost = (skill - 78) * 0.35 + (track_skill - 78) * 0.30
+        # The current Cup car's features (very small).
+        car_delta = car_delta * car_gen_cup_factor("car_gap") + _gen_mfr_offsets.get(
+            (get_team_by_name(result.get("team")) or {}).get("manufacturer"), 0) * 0.55
+        skill_boost *= car_gen_cup_factor("skill")
 
         if track_type == "superspeedway":
             # Pack racing reduces equipment advantage
@@ -30477,6 +30535,7 @@ def run_race(session):
                 + car_delta
             )
         race_performance -= get_rookie_performance_penalty(result["driver"], track_type)
+        race_performance += car_gen_variance(track_type)
         # The player's cars: crew chief, chemistry, morale, pit crew.
         race_performance += player_staff_race_bonus(result["team"], result["number"], result["driver"])
         race_performance += minigame_rival_bonus(result["driver"])
@@ -30539,7 +30598,7 @@ def run_race(session):
     # road under green and loses a lot of track position.
     for incident in session["incidents"]:
         if incident.get("type") == "Tire" and not incident.get("dnf") and len(incident.get("drivers") or []) < 2 \
-                and random.uniform(0, 100) < TIRE_PROBLEM_GREEN_FLAG_CHANCE:
+                and random.uniform(0, 100) < TIRE_PROBLEM_GREEN_FLAG_CHANCE * car_gen_cup_factor("tire"):
             incident["no_caution"] = True
     apply_minor_race_setbacks(session, race_results)
     apply_player_pit_crew_effects(session, race_results)
@@ -31119,6 +31178,26 @@ def cup_standings_order():
         (driver, points) for driver, points in standings.items()
         if season_stats.get(driver, {}).get("starts", 0) > 0
     ])
+
+
+_COLLEGE_STANDINGS_LABEL = {}
+
+
+def _college_conference_standings(series, before, results):
+    """(before order, after rows) for a race's post-race standings: the
+    College Series' conference races show that conference's standings."""
+    after = get_lower_series_standings_rows(series)
+    _COLLEGE_STANDINGS_LABEL.pop("label", None)
+    if series != "college" or get_lower_series_chase_info(series) is not None:
+        return before, after
+    conf_of = {p["name"]: (college_by_name(p.get("college")) or {}).get("conference") for p in college_drivers()}
+    confs = [conf_of.get(r.get("driver")) for r in results if conf_of.get(r.get("driver"))]
+    if not confs:
+        return before, after
+    conf = max(set(confs), key=confs.count)
+    _COLLEGE_STANDINGS_LABEL["label"] = f"{conf} STANDINGS"
+    return ([d for d in before if conf_of.get(d) == conf],
+            [r for r in after if conf_of.get(r.get("driver")) == conf])
 
 
 def build_post_race_standings(before, after_rows):
@@ -32570,6 +32649,30 @@ def can_driver_sign_cup_seat(driver_data, allow_rare_under_21=True):
             return False
         return random.randint(1, 100) <= UNDER_21_NON_ELITE_CUP_SIGNING_CHANCE
     return True
+
+
+def enforce_cup_minimum_age():
+    """The Cup Series' hard minimum age (18): any Cup seat held by a
+    younger driver is emptied, and he goes back to development (his team's
+    prospect). Returns the names moved."""
+    moved = []
+    for team_data in teams:
+        for seat in team_data.get("seats", []):
+            name = seat.get("driver")
+            data = get_driver_data(name) if name else None
+            if not data or data.get("age", 99) >= MIN_CUP_DRIVER_AGE:
+                continue
+            seat["driver"] = ""
+            moved.append(name)
+            if data in drivers:
+                for flag in ("cup_promoted", "cup_promotion_year"):
+                    data.pop(flag, None)   # never really promoted
+                if not return_released_driver_to_prospects(data, team_data.get("name", ""), reason="too young for Cup"):
+                    if name not in free_agents:
+                        free_agents.append(name)
+    if moved:
+        print(f"[Cup minimum age] Back to development: {', '.join(moved)}")
+    return moved
 
 
 def is_driver_eligible_for_cup_relief(driver_data):
@@ -35260,7 +35363,7 @@ def add_new_team_directly_no_charter_system(new_team):
 
 def maybe_new_manufacturer_enters():
     # Rare event: a new manufacturer arrives with one existing partner and one new chartered team.
-    if random.randint(1, 100) > 5:
+    if random.uniform(0, 100) > 5 * car_gen_factor("new_mfr"):
         return None
     # Candidates: brand-new makes, plus any make that left NASCAR at least
     # MANUFACTURER_RETURN_MIN_SEASONS seasons ago (it can come back).
@@ -35502,27 +35605,10 @@ def maybe_introduce_new_car_generation():
         current_car_generation += 1
         current_car_generation_start_year = next_season
         new_car_generation_years.append(next_season)
-
-        car_type_roll = random.randint(1, 6)
-        note = f"NASCAR announces the new Gen-{current_car_generation} Cup car for {next_season}. "
-
-        if car_type_roll == 1:
-            note += f"The new Gen-{current_car_generation} car's hybrid engine brings increased horsepower and a major technology reset for teams. "
-        elif car_type_roll == 2:
-            body_style_roll = random.randint(1, 2)
-            note += f"The new Gen-{current_car_generation} car features a radical new body design"
-            if body_style_roll == 1:
-                note += ", which harkens back to NASCAR's glory days. "
-            else:
-                note += " built to more closely resemble modern consumer cars. "
-        elif car_type_roll == 3:
-            note += f"The new Gen-{current_car_generation} car features cutting-edge safety improvements. "
-        elif car_type_roll == 4:
-            note += f"The new Gen-{current_car_generation} car is designed to reduce the effects of dirty air for cars in traffic. "
-        elif car_type_roll == 5:
-            note += f"The new Gen-{current_car_generation} car is designed to cut costs for teams. "
-        else:
-            note += f"The new Gen-{current_car_generation} car is designed to allow teams more freedom in building their fleet. "
+        features = pick_car_generation_features(current_car_generation)
+        car_generation_features[str(current_car_generation)] = features
+        apply_car_generation_dev_reset(current_car_generation)
+        note = car_generation_announcement(current_car_generation, next_season, features)
         record_offseason_event("competition", note)
         return True
     return False
@@ -37039,8 +37125,12 @@ def offseason():
         apply_scripted_2026_to_2027_moves()
         apply_scripted_2027_to_2028_moves()
 
+        # Nobody under 18 in a Cup car: back to development first, so the
+        # final pass below fills the seat.
+        enforce_cup_minimum_age()
         # One stable final pass replaces the previous stack of repeated force passes.
         run_final_offseason_roster_validation(allow_ai_signings=not is_scripted_moves_only_offseason())
+        enforce_cup_minimum_age()
 
         cleanup_invalid_contract_extension_events()
         ensure_full_time_roster_changes_logged(pre_silly_roster_snapshot)
@@ -37058,6 +37148,8 @@ def offseason():
     # No two cars (active or inactive) may share a number going into the
     # new season.
     resolve_duplicate_car_numbers()
+    # Nobody under 18 drives in the Cup Series.
+    enforce_cup_min_age()
 
     silly_season_history[current_year] = list(current_offseason_events)
     print_silly_season_events(current_offseason_events, f"\n=== {current_year} OFFSEASON MOVES ===")
@@ -41485,6 +41577,8 @@ def series_driver_allowed(key, source, default_min_age=0):
         return False
     age = source.get("age", 99)
     min_age = int(get_series_setting(key, "min_age") or 0) or int(default_min_age or 0)
+    if key == "cup":
+        min_age = max(min_age, MIN_CUP_DRIVER_AGE)   # a hard floor: nobody under 18 in Cup
     max_age = int(get_series_setting(key, "max_age") or 0)
     if min_age and age < min_age:
         return False
@@ -41992,11 +42086,15 @@ def ledger_add(category, amount, year=None):
 
 def player_spend(amount, category):
     """Take money out of the budget and book it. Callers check affordability."""
+    if category != "transfer_fees":
+        amount = amount * car_gen_factor("costs")   # the current car's costs
     team["budget"] -= int(amount)
     ledger_add(category, -int(amount))
 
 
 def player_earn(amount, category, year=None):
+    if category in ("sponsor_appearance", "prize_money", "points_fund"):
+        amount = amount * car_gen_factor("income")
     team["budget"] += int(amount)
     ledger_add(category, int(amount), year)
 
@@ -43913,7 +44011,14 @@ def _minigame_setup_targets():
 def _minigame_fuel_numbers():
     rng = _minigame_rng("fuel")
     tank = 18
-    laps = rng.randint(22, 60)
+    # A Cup car goes about 80-100 miles on a tank: this week's track
+    # length sets how many laps that is.
+    try:
+        length = float((schedule[current_race] if current_race < len(schedule) else {}).get("track_length") or 1.5)
+    except (TypeError, ValueError):
+        length = 1.5
+    miles = rng.uniform(80, 100)
+    laps = max(8, int(round(miles / max(0.2, length))))
     used = round(tank * rng.uniform(0.55, 0.8), 1)
     run = max(5, int(round(laps * used / tank)))   # practice run length
     per_lap = used / run
@@ -48660,8 +48765,7 @@ def _run_prelude():
 
 # --- the 6 Hours of NASCAR ---------------------------------------------------
 def current_car_class_name():
-    gen = current_car_generation if "current_car_generation" in globals() else 7
-    return "Next Gen" if gen == 7 else f"Gen-{gen}"
+    return car_generation_name()
 
 
 SIX_HOURS_CLASSES = [
@@ -50213,3 +50317,261 @@ def build_college_field(track_type, can_race=None):
             "full_time": True, "scores_points": True, "no_team": True, "college": source.get("college"),
         })
     return field
+
+
+# --- Car generations: features, gameplay effects, names (0.0.16.5) ---------
+# A new Cup car (maybe_introduce_new_car_generation) gets 1-3 features, at
+# most one per category, none from the car before it, and never a step back
+# in how it's powered (gas -> renewable fuel -> hybrid -> hydrogen ->
+# all-electric). Each feature very slightly nudges the Cup game while that
+# car is in use (car_gen_effect()); the numbers are percents.
+
+CAR_GEN_CATEGORIES = ("power", "body", "racing", "safety", "business")
+CAR_GEN_FEATURES = {
+    # key: (category, name, description, effects)
+    "hybrid": ("power", "Hybrid engine", "A hybrid system adds horsepower and resets the technology race for every team.", {"dev_reset": 3}),
+    "electric": ("power", "All-electric", "Fully electric power, with battery management becoming part of race strategy.", {"engine": -3, "dev_reset": 3}),
+    "smaller_engine": ("power", "Smaller engine", "A smaller-displacement turbocharged engine that matches the power of the old V8 with better efficiency.", {"engine": -2}),
+    "more_hp": ("power", "More horsepower", "Horsepower goes up across the board, and drivers have to manage throttle and tires.", {"skill": 2}),
+    "renewable": ("power", "Renewable fuel", "The cars run on 100% renewable fuel, with an engine retuned to suit it.", {"income": 1}),
+    "push_to_pass": ("power", "Push-to-pass", "Drivers get a limited power boost to use a set number of times each race.", {"passing": 2}),
+    "hydrogen": ("power", "Hydrogen engine", "A hydrogen combustion engine keeps the V8 sound while cutting emissions.", {"engine": -1, "dev_reset": 2}),
+    "mfr_engines": ("power", "Manufacturer engines", "Each manufacturer builds its own engine to a common set of rules.", {"mfr_gap": 2}),
+    "lower_rpm": ("power", "Lower RPM", "A lower rev limit makes engines last longer and changes how drivers shift.", {"engine": -3}),
+    "energy_recovery": ("power", "Energy recovery", "Braking energy is captured and fed back as extra power out of the corners.", {"passing_sr": 3}),
+    "retro_body": ("body", "Retro body", "A radical new body that harkens back to NASCAR's glory days.", {"income": 1}),
+    "modern_body": ("body", "Modern body", "A body built to look more like the cars in showrooms.", {"new_mfr": 20}),
+    "bold_styling": ("body", "Bold styling", "Each manufacturer gets more freedom to make its car look distinct from the rest.", {"mfr_gap": 1}),
+    "modern_muscle": ("body", "Modern muscle", "Low, wide bodies inspired by modern muscle cars.", {"crash": -1}),
+    "lightweight": ("body", "Lightweight", "A much lighter car makes momentum and corner speed matter more.", {"skill": 1, "injury": 1}),
+    "wider_track": ("body", "Wider track", "A wider stance and bigger tires give the car more mechanical grip.", {"crash": -2}),
+    "longer_wheelbase": ("body", "Longer wheelbase", "A longer car that's more stable at speed and harder to rotate in tight turns.", {"crash_is": -1}),
+    "shorter_wheelbase": ("body", "Shorter wheelbase", "A shorter, nimbler car built for short tracks and road courses.", {"passing_sr": 3}),
+    "sponsor_space": ("body", "Sponsor space", "Body panels redesigned to give sponsors more room on the car.", {"income": 2}),
+    "less_dirty_air": ("racing", "Less dirty air", "Designed to reduce the effects of dirty air for cars in traffic.", {"passing": 3}),
+    "less_downforce": ("racing", "Less downforce", "Downforce is cut to put performance back in the driver's hands.", {"skill": 3}),
+    "spec_aero": ("racing", "Spec aero package", "A single aero package for every track to tighten up the field.", {"car_gap": -2}),
+    "short_track_racing": ("racing", "Better short-track racing", "Built to bring passing back on short tracks and road courses.", {"passing_sr": 4}),
+    "drafting": ("racing", "Drafting", "More sensitive to the draft, with bigger runs at superspeedways and intermediates.", {"random_is": 3}),
+    "adjustable_wing": ("racing", "Adjustable rear wing", "An adjustable wing that teams set differently for each track.", {"car_gap": 1}),
+    "underbody_aero": ("racing", "Underbody aero", "Downforce comes mostly from the underbody, so cars can follow closely.", {"passing": 2}),
+    "low_drag": ("racing", "Low drag", "Lower drag brings higher top speeds and longer braking zones.", {"crash_ss": 1}),
+    "bigger_brakes": ("racing", "Bigger brakes", "Larger brakes shorten braking zones and create more late-braking passes.", {"crash_sr": -1}),
+    "bump_drafting": ("racing", "Bump drafting", "A body built to handle bump drafting, making pack racing more aggressive.", {"crash_ss": 2}),
+    "ride_height": ("racing", "Ride height", "Teams have to run at a set ride height, so setups matter more.", {"car_gap": 2}),
+    "safety": ("safety", "Cutting-edge safety", "The latest improvements in crash protection.", {"injury": -3}),
+    "more_data": ("safety", "More data", "Teams get far more telemetry and simulation tools.", {"car_gap": 2}),
+    "less_data": ("safety", "Less data", "Engineering data is limited, putting the focus back on driver feedback and crew chief instinct.", {"skill": 2}),
+    "new_tires": ("safety", "New tires", "A new tire compound and wheel design that brings tire falloff into play.", {"tire": 3}),
+    "energy_chassis": ("safety", "Energy-absorbing chassis", "A new chassis that absorbs more energy in a crash.", {"injury": -2}),
+    "fire_safety": ("safety", "Fire safety", "Upgraded fire suppression and a quicker way for the driver to get out of the car.", {"injury": -1}),
+    "digital_dash": ("safety", "Digital dash", "A new digital dashboard with live strategy data for the driver.", {"pit_penalty": -2}),
+    "smart_sensors": ("safety", "Smart sensors", "The car reports damage to the pit crew in real time.", {"engine": -1}),
+    "no_driver_aids": ("safety", "Driver aids banned", "Traction control and other driver aids are explicitly banned, putting the car fully in the driver's hands.", {"skill": 2}),
+    "cooler_cockpit": ("safety", "Cooler cockpit", "Improved cockpit cooling reduces driver fatigue in long, hot races.", {"crash": -1}),
+    "cost_cutting": ("business", "Cost cutting", "Designed to cut costs for teams.", {"costs": -2}),
+    "fleet_freedom": ("business", "Fleet freedom", "Designed to give teams more freedom in building their fleet.", {"car_gap": 1}),
+    "open_to_mfrs": ("business", "Open to new manufacturers", "Built so new manufacturers can join more easily.", {"new_mfr": 30}),
+    "supplier_parts": ("business", "Supplier parts", "More parts come from a single supplier, narrowing the gap between big and small teams.", {"car_gap": -3}),
+    "fewer_cars": ("business", "Fewer cars per team", "Teams are limited in how many cars they can build in a season.", {"costs": -1}),
+    "team_freedom": ("business", "More team freedom", "Teams can build and develop more of their own parts again.", {"car_gap": 2}),
+    "durability": ("business", "Durability", "Parts are built to last several races, rewarding care over speed.", {"engine": -2}),
+    "global_platform": ("business", "Global platform", "A shared platform built so the car can race in series around the world.", {"new_mfr": 20}),
+    "shared_platform": ("business", "Shared with other series", "The chassis is shared with NASCAR's other national series to cut costs.", {"costs": -1}),
+    "recycled": ("business", "Recycled materials", "Built largely from recycled and sustainable materials.", {"income": 1}),
+    "cheap_repairs": ("business", "Cheaper repairs", "Parts designed to be fixed or replaced quickly at the track.", {"costs": -1}),
+    "fan_engagement": ("business", "Fan engagement", "In-car cameras and live data built into the car for broadcasts.", {"income": 2}),
+    "single_car": ("business", "Single-car rule", "Teams get one primary car per season and have to repair it instead of building new ones.", {"costs": -2}),
+}
+# How a car is powered only moves forward.
+CAR_GEN_POWERTRAIN_STAGE = {"renewable": 1, "hybrid": 2, "hydrogen": 3, "electric": 4}
+# Features that need a combustion engine (none once the cars are electric).
+CAR_GEN_COMBUSTION_ONLY = {"smaller_engine", "more_hp", "lower_rpm", "hydrogen", "renewable", "mfr_engines"}
+# Pairs that contradict each other.
+CAR_GEN_OPPOSITES = [("more_data", "less_data"), ("spec_aero", "team_freedom"), ("supplier_parts", "team_freedom"),
+                     ("longer_wheelbase", "shorter_wheelbase")]
+
+# The real cars (start year, end year, name, description).
+REAL_CAR_GENERATIONS = {
+    1: (1949, 1966, "Gen 1", "\u201cStrictly stock\u201d: showroom sedans with few changes beyond safety equipment. A car's speed depended mostly on what the factory built."),
+    2: (1967, 1980, "Gen 2", "Purpose-built race cars under factory-style bodies. This era brought the aero wars, with the winged Dodge Daytona and Plymouth Superbird."),
+    3: (1981, 1991, "Gen 3", "Downsized to a 110-inch wheelbase to match smaller street cars. Bodies were still shaped from factory sheet metal, but more heavily modified."),
+    4: (1992, 2006, "Gen 4", "Aero matters: lower, sleeker bodies that were no longer stock sheet metal. Templates kept them close together, and wind-tunnel shaping decided speed."),
+    5: (2007, 2012, "Car of Tomorrow", "Safety-first design with a taller, wider, boxier body and a front splitter. It started with a rear wing and switched back to a spoiler in 2010."),
+    6: (2013, 2021, "Gen 6", "Brand identity returns: lighter cars with bodies styled to look more like their showroom models, plus more carbon-fiber parts."),
+    7: (2022, None, "Next Gen", "A spec chassis from single suppliers, 18-inch single-lug wheels, independent rear suspension, a sequential gearbox and a composite body with a rear diffuser."),
+}
+
+car_generation_features = {}   # "8": ["hybrid", "cost_cutting"]
+car_generation_names = {}      # "4": "The Template Car" (the user's names)
+
+
+def car_generation_default_name(gen):
+    gen = int(gen)
+    return REAL_CAR_GENERATIONS[gen][2] if gen in REAL_CAR_GENERATIONS else f"Gen-{gen}"
+
+
+def car_generation_name(gen=None):
+    gen = int(current_car_generation if gen is None else gen)
+    return (car_generation_names or {}).get(str(gen)) or car_generation_default_name(gen)
+
+
+def car_generation_feature_keys(gen=None):
+    gen = int(current_car_generation if gen is None else gen)
+    return list((car_generation_features or {}).get(str(gen)) or [])
+
+
+def _car_gen_powertrain_stage(upto_gen):
+    stage = 0
+    for g in range(8, int(upto_gen) + 1):
+        for k in car_generation_feature_keys(g):
+            stage = max(stage, CAR_GEN_POWERTRAIN_STAGE.get(k, 0))
+    return stage
+
+
+def pick_car_generation_features(gen, rng=None):
+    """1-3 features for a new car: one category each, none from the car
+    before it, no step back in powertrain, no contradictions."""
+    rng = rng or random
+    previous = set(car_generation_feature_keys(int(gen) - 1))
+    stage = _car_gen_powertrain_stage(int(gen) - 1)
+    count = rng.choices([1, 2, 3], weights=[40, 40, 20])[0]
+    cats = rng.sample(CAR_GEN_CATEGORIES, count)
+    chosen = []
+    for cat in cats:
+        options = []
+        for key, (c, *_rest) in CAR_GEN_FEATURES.items():
+            if c != cat or key in previous:
+                continue
+            if CAR_GEN_POWERTRAIN_STAGE.get(key, 99) <= stage:
+                continue   # no going back (or repeating) a powertrain step
+            if stage >= CAR_GEN_POWERTRAIN_STAGE["electric"] and key in CAR_GEN_COMBUSTION_ONLY:
+                continue
+            if any(key in pair and (set(pair) - {key}) & set(chosen) for pair in CAR_GEN_OPPOSITES):
+                continue
+            options.append(key)
+        if options:
+            pick = rng.choice(options)
+            chosen.append(pick)
+            if pick == "electric":
+                stage = CAR_GEN_POWERTRAIN_STAGE["electric"]
+    return chosen
+
+
+def car_gen_effect(key):
+    """The current car's total effect `key` (percent), 0 if none."""
+    total = 0.0
+    for f in car_generation_feature_keys():
+        total += (CAR_GEN_FEATURES.get(f) or (None, None, None, {}))[3].get(key, 0)
+    return total
+
+
+def car_gen_factor(key):
+    return 1.0 + car_gen_effect(key) / 100.0
+
+
+def apply_car_generation_dev_reset(gen):
+    """A new car's technology reset: teams' car ratings move toward the
+    league average."""
+    pct = sum((CAR_GEN_FEATURES[k][3].get("dev_reset", 0)) for k in car_generation_feature_keys(gen) if k in CAR_GEN_FEATURES)
+    if not pct:
+        return
+    active = [t for t in teams if not t.get("closed") and isinstance(t.get("car_rating"), (int, float))]
+    if not active:
+        return
+    mean = sum(t["car_rating"] for t in active) / len(active)
+    for t in active:
+        t["car_rating"] = int(round(t["car_rating"] + (mean - t["car_rating"]) * pct / 100.0))
+
+
+def car_generation_announcement(gen, year, features):
+    name = car_generation_name(gen)
+    if not features:
+        return f"NASCAR announces the new {name} Cup car for {year}."
+    parts = [CAR_GEN_FEATURES[k][2] for k in features]
+    return f"NASCAR announces the new {name} Cup car for {year}. " + " ".join(parts)
+
+
+# The Cup race being run (car-generation effects apply to Cup races only).
+_CUP_RACE_ACTIVE = {"on": False}
+
+
+def car_gen_cup_factor(key):
+    return car_gen_factor(key) if _CUP_RACE_ACTIVE["on"] else 1.0
+
+
+def car_gen_crash_factor(track_type):
+    if not _CUP_RACE_ACTIVE["on"]:
+        return 1.0
+    pct = car_gen_effect("crash")
+    if track_type == "superspeedway":
+        pct += car_gen_effect("crash_ss") + car_gen_effect("crash_is")
+    elif track_type == "intermediate":
+        pct += car_gen_effect("crash_is")
+    elif track_type in SHORT_TRACK_LIKE_TYPES or track_type == "road_course":
+        pct += car_gen_effect("crash_sr")
+    return 1.0 + pct / 100.0
+
+
+def car_gen_variance(track_type, base=25):
+    """Extra +/- spread on a Cup race performance: a little more passing."""
+    if not _CUP_RACE_ACTIVE["on"]:
+        return 0.0
+    pct = car_gen_effect("passing")
+    if track_type in SHORT_TRACK_LIKE_TYPES or track_type == "road_course":
+        pct += car_gen_effect("passing_sr")
+    if track_type in ("superspeedway", "intermediate"):
+        pct += car_gen_effect("random_is")
+    if pct <= 0:
+        return 0.0
+    return random.uniform(-1, 1) * base * pct / 100.0
+
+
+def car_gen_manufacturer_offsets():
+    """{make: rating points} pushing each make's cars from the league
+    average by the current car's manufacturer-gap effect."""
+    pct = car_gen_effect("mfr_gap") if _CUP_RACE_ACTIVE["on"] else 0
+    if not pct:
+        return {}
+    by_make = {}
+    for t in teams:
+        if t.get("closed") or not isinstance(t.get("car_rating"), (int, float)):
+            continue
+        by_make.setdefault(t.get("manufacturer"), []).append(t["car_rating"])
+    if not by_make:
+        return {}
+    allr = [r for rs in by_make.values() for r in rs]
+    mean = sum(allr) / len(allr)
+    return {m: (sum(rs) / len(rs) - mean) * pct / 100.0 for m, rs in by_make.items()}
+
+
+def car_generations_overview():
+    """Misc. Stats > Car Generations: every car, oldest first."""
+    gens = []
+    league_starts = sorted(int(y) for y in (new_car_generation_years or []))
+    cur = int(current_car_generation)
+    # League cars: 8.. in order of the years they arrived.
+    starts = {g: REAL_CAR_GENERATIONS[g][0] for g in REAL_CAR_GENERATIONS}
+    for i, y in enumerate(league_starts):
+        starts[8 + i] = y
+    if cur not in starts:
+        starts[cur] = current_car_generation_start_year
+    numbers = sorted(g for g in starts if g <= cur)
+    for i, g in enumerate(numbers):
+        start = starts[g]
+        nxt = starts.get(numbers[i + 1]) if i + 1 < len(numbers) else None
+        if g in REAL_CAR_GENERATIONS and REAL_CAR_GENERATIONS[g][1] and (nxt is None or g < 7):
+            end = REAL_CAR_GENERATIONS[g][1]
+        else:
+            end = (nxt - 1) if nxt else current_year
+        end = max(start, end)
+        feats = car_generation_feature_keys(g)
+        gens.append({
+            "gen": g, "name": car_generation_name(g), "default_name": car_generation_default_name(g),
+            "start": start, "end": end, "current": g == cur, "real": g < 7,
+            "description": REAL_CAR_GENERATIONS[g][3] if g in REAL_CAR_GENERATIONS else (
+                None if feats else "A new generation of Cup car."),
+            "features": [{"key": k, "name": CAR_GEN_FEATURES[k][1], "description": CAR_GEN_FEATURES[k][2]}
+                         for k in feats if k in CAR_GEN_FEATURES],
+        })
+    return gens

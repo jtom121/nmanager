@@ -7,14 +7,21 @@ import StarRating from './StarRating';
 import { DriverNameLink } from './DriverCardModal';
 import { TeamNameLink } from './TeamCardModal';
 
-/** Clickable manufacturer name, matching DriverNameLink/TeamNameLink. */
-export function ManufacturerNameLink({ name, onOpen }) {
-  if (!name) return null;
+/** Clickable manufacturer name, matching DriverNameLink/TeamNameLink.
+ * Without onOpen it opens the app-wide manufacturer pop-up
+ * (ManufacturerModalHost), so a make anywhere can be a link. */
+export function ManufacturerNameLink({ name, onOpen, children }) {
+  if (!name || name === 'Unknown' || name === '\u2014' || name === '—') return name || null;
+  const open = onOpen || openManufacturerAnywhere;
   return (
-    <button className="driver-name-link" onClick={() => onOpen(name)}>
-      {name}
+    <button className="driver-name-link" onClick={(e) => { e.stopPropagation(); open(name); }}>
+      {children || name}
     </button>
   );
+}
+
+export function openManufacturerAnywhere(name) {
+  window.dispatchEvent(new CustomEvent('nm-open-manufacturer', { detail: name }));
 }
 
 const fmt = (n) => (typeof n === 'number' ? n.toLocaleString('en-US') : (n ?? 0));

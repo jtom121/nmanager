@@ -2005,6 +2005,22 @@ def history_misc_points_leaders():
         return api.api_misc_points_leaders()
 
 
+@app.get("/api/history/misc/other-format-champions")
+def history_misc_other_format_champions():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_misc_other_format_champions()
+
+
+@app.get("/api/history/misc/car-generations")
+def history_misc_car_generations():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_car_generations()
+
+
 @app.get("/api/history/misc/crown-jewels")
 def history_misc_crown_jewels():
     require_active_game()
@@ -2996,6 +3012,11 @@ def series_settings():
 
 class SeriesSettingsRequest(BaseModel):
     data: Optional[dict] = None
+
+
+@app.post("/api/history/misc/car-generations/{gen}/name")
+def rename_car_generation(gen: int, req: SeriesSettingsRequest):
+    return _editor_make_change(lambda data: api.api_rename_car_generation(gen, (data or {}).get("name")), req.data or {})
 
 
 @app.get("/api/special-event/{key}/field")

@@ -1677,3 +1677,28 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
   .race-events-top .event-filters{ grid-area: filters; margin: 0.75rem 0 0.35rem; }
   .race-events-scroll{ grid-area: events; padding-top: 0.25rem; border-top: 1px solid var(--panel-light); }
 }
+
+/* Misc. Stats > Car Generations */
+.gen-strip{ display:flex; gap:0.375rem; overflow-x:auto; padding-bottom:0.25rem; margin-bottom:0.75rem; scrollbar-width:thin; }
+.gen-btn{ flex:1 0 6.5rem; display:flex; flex-direction:column; align-items:center; gap:0.15rem; padding:0.5rem 0.4rem;
+  background:var(--panel-light); border:1px solid transparent; border-radius:6px; color:var(--white); cursor:pointer; }
+.gen-btn-name{ font-family:'Saira Condensed', sans-serif; font-weight:700; letter-spacing:0.03em; text-transform:uppercase; white-space:nowrap; }
+.gen-btn-years{ font-size:0.75rem; opacity:0.85; }
+.gen-btn.active{ background:var(--gold); color:var(--navy-deep); }
+.gen-tile{ background:var(--panel); border:1px solid var(--panel-light); border-radius:8px; padding:0.9rem 1rem; }
+.gen-tile.current{ border-color:var(--gold); }
+.gen-tile-head{ display:flex; align-items:center; gap:0.5rem; }
+.gen-tile-name{ font-family:'Saira Condensed', sans-serif; font-weight:700; font-size:1.7rem; color:var(--heading); text-transform:uppercase; line-height:1.1; }
+.gen-pill{ font-size:0.7rem; padding:0 0.45rem; border:1px solid var(--gold); color:var(--gold); border-radius:10px; }
+.gen-feats{ display:flex; flex-direction:column; gap:0.375rem; margin:0.5rem 0 0.8rem; }
+.gen-feats div{ background:var(--navy); border-radius:6px; padding:0.4rem 0.6rem; }
+.gen-feats b{ color:var(--gold); font-weight:600; }
+.gen-grid{ display:grid; grid-template-columns:1fr 1.1fr 1fr; gap:1rem; }
+@media (max-width: 760px){ .gen-grid{ grid-template-columns:1fr; } }
+.gen-label{ color:var(--blue-text); font-size:0.75rem; letter-spacing:0.06em; margin:0.25rem 0 0.2rem; }
+.gen-stat{ font-family:'Saira Condensed', sans-serif; font-weight:700; font-size:1.8rem; line-height:1.1; margin-bottom:0.4rem; }
+.gen-scroll{ max-height:16rem; overflow-y:auto; border:1px solid var(--panel-light); border-radius:6px; }
+.gen-scroll th{ position:sticky; top:0; background:var(--panel); z-index:1; }
+.gen-bar-row{ display:flex; align-items:center; gap:0.4rem; margin:0.2rem 0; font-size:0.9rem; }
+.gen-bar-label{ width:5.5rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gen-bar{ height:0.6rem; border-radius:3px; display:inline-block; box-shadow:0 0 0 1px rgba(255,255,255,0.25); }

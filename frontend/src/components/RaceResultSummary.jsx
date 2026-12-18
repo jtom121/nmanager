@@ -390,7 +390,7 @@ export function RaceEventsModal({ title, events, rows, onClose, scheduledLaps, t
 
 // Points standings right after a race (top 10), with how many spots each
 // driver moved in it.
-export function PostRaceStandings({ rows, openDriver }) {
+export function PostRaceStandings({ rows, openDriver, label }) {
   if (!rows || !rows.length) return null;
   const move = (change) => {
     if (change == null) return <span className="muted">NEW</span>;
@@ -400,7 +400,7 @@ export function PostRaceStandings({ rows, openDriver }) {
   };
   return (
     <div style={{ marginTop: '1rem' }}>
-      <div className="section-heading" style={{ fontSize: '1.1rem' }}>POINTS STANDINGS — TOP 10</div>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>{label ? `${label} — TOP 10` : 'POINTS STANDINGS — TOP 10'}</div>
       <div className="table-scroll">
         <table>
           <thead><tr><th>Pos</th><th>+/-</th><th>#</th><th>Driver</th><th>Wins</th><th>Points</th></tr></thead>
@@ -524,7 +524,7 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
         </div>
       )}
 
-      {showFullResults && <PostRaceStandings rows={data.standings_after} openDriver={openDriver} />}
+      {showFullResults && <PostRaceStandings rows={data.standings_after} label={data.standings_label} openDriver={openDriver} />}
 
       {onClose && (
         <div className="cta-row">

@@ -113,6 +113,8 @@ STATE_VARS = [
     "special_event_progress",
     "finish_log_archive",
     "driver_timeline_notes",
+    "car_generation_features",
+    "car_generation_names",
     "track_location_overrides",
     "manufacturers_challenge_tracks",
     "manufacturer_color_overrides",
@@ -257,6 +259,8 @@ STATE_VARS = [
 # engine's pristine defaults (not whatever the previously loaded game left
 # in the module).
 SNAPSHOT_DEFAULT_VARS = {
+    "car_generation_features",
+    "car_generation_names",
     "series_settings",
     "cup_playoff_points",
     "extra_series_defs",

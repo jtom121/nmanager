@@ -5,6 +5,7 @@ import { Loading, ErrorBox } from './Common';
 import NumberBadge from './NumberBadge';
 import StarRating from './StarRating';
 import { TeamEditFields, carNumberConflicts, oneOffProblems } from '../pages/EditorPage';
+import { ManufacturerNameLink } from './ManufacturerCardModal';
 
 /**
  * Inline edit form shown inside TeamCardModal when the person clicks EDIT.
@@ -58,7 +59,7 @@ export function TeamProfileTop({ team, renderOwner }) {
     ['Team Rating', team.is_active && team.car_rating != null ? <StarRating value={team.car_rating} /> : null],
     ['Founded', team.founded_year],
     ['Closed', team.is_active ? null : team.closed_year],
-    ['Manufacturer', team.is_active ? team.manufacturer : null],
+    ['Manufacturer', team.is_active && team.manufacturer ? <ManufacturerNameLink name={team.manufacturer} /> : null],
     ['Headquarters', team.headquarters],
   ].filter(([, value]) => value !== null && value !== undefined && value !== '');
   const stats = [
@@ -270,7 +271,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
                 <ul className="list-clean">
                   {[...team.manufacturer_history].reverse().map((m, i) => (
                     <li key={i}>
-                      {m.manufacturer} &middot; {m.start_year === m.end_year ? m.start_year : `${m.start_year}\u2013${m.end_year}`}
+                      <ManufacturerNameLink name={m.manufacturer} /> &middot; {m.start_year === m.end_year ? m.start_year : `${m.start_year}\u2013${m.end_year}`}
                     </li>
                   ))}
                 </ul>

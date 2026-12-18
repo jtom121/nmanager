@@ -8,6 +8,7 @@ import { useNameCardModals } from '../components/useNameCardModals';
 import NumberBadge from '../components/NumberBadge';
 import StarRating from '../components/StarRating';
 import { hasCarNumber } from '../format';
+import { ManufacturerNameLink } from '../components/ManufacturerCardModal';
 
 const TABS = ['Teams', 'Drivers', 'Manufacturers', 'Ratings', 'Prospects', 'Free Agents'];
 
@@ -25,7 +26,7 @@ function TeamsTab({ openDriver, openTeam }) {
             <TeamNameLink name={team.name} onOpen={openTeam} />
           </div>
           <p className="muted" style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', flexWrap: 'wrap' }}>
-            {team.manufacturer} &middot; Car Rating: <StarRating value={team.car_rating} /> &middot; Team Strength: <StarRating value={team.rating} />
+            <ManufacturerNameLink name={team.manufacturer} /> &middot; Car Rating: <StarRating value={team.car_rating} /> &middot; Team Strength: <StarRating value={team.rating} />
           </p>
           <div className="table-scroll">
             <table>
@@ -82,7 +83,7 @@ function DriverSeriesTable({ title, rows, lower, openDriver, openTeam, numbersPe
                         style={{ display: 'inline-block', width: '0.55rem', height: '0.55rem', borderRadius: '50%', background: 'var(--yellow)', marginLeft: '0.4rem', verticalAlign: 'middle' }} />
                     )}
                   </td>
-                  <td>{college ? d.college : lower ? d.make : <TeamNameLink name={d.team} onOpen={openTeam} />}</td>
+                  <td>{college ? d.college : lower ? <ManufacturerNameLink name={d.make} /> : <TeamNameLink name={d.team} onOpen={openTeam} />}</td>
                   <td><StarRating value={d.rating} /></td>
                   <td>{d.age}</td>
                   <td>{d.career_wins}</td>
@@ -221,7 +222,7 @@ function FreeAgentsTab({ openDriver }) {
                 <td><DriverNameLink name={fa.name} onOpen={openDriver} /></td>
                 <td><StarRating value={fa.rating} /></td>
                 <td>{fa.age}</td>
-                <td>{fa.manufacturer}</td>
+                <td><ManufacturerNameLink name={fa.manufacturer} /></td>
                 <td><span className="tag">{fa.series}</span></td>
                 <td>{fa.wins}</td>
                 <td>{fa.starts}</td>

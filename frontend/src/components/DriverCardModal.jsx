@@ -11,6 +11,7 @@ import { CollegeNameLink } from './CollegeCardModal';
 import { DRIVER_STATS, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField, SeriesField } from '../pages/EditorPage';
 import ConfirmDialog, { isConfirmSkipped } from './ConfirmDialog';
 import { getSettings } from '../settings';
+import { ManufacturerNameLink } from './ManufacturerCardModal';
 
 const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
 
@@ -94,7 +95,7 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, onOpenColle
       [teamLabel, teamClickable
         ? <button className="driver-name-link" onClick={() => onOpenTeam(bio.team)}>{bio.team}</button>
         : bio.team],
-      ['Manufacturer', bio.manufacturer && bio.manufacturer !== 'Unknown' ? bio.manufacturer : null],
+      ['Manufacturer', bio.manufacturer && bio.manufacturer !== 'Unknown' ? <ManufacturerNameLink name={bio.manufacturer} /> : null],
       ['Car', car],
       ['Series', card.series],
       ['Cup Car', cupCar],

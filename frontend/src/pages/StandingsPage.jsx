@@ -157,9 +157,12 @@ export function CupStandingsTable({ data, openDriver, openTeam, past = false }) 
     <div>
       <div className="box-title">{data.chase_active && !past ? 'STANDINGS — THE CHASE' : 'STANDINGS'}</div>
       <StandingsViewToggle grid={grid} view={view} onChange={setView} />
-      {!past && !data.chase_active && data.regular_season_races_left > 0 && (
+      {!past && !data.chase_active && data.chase_enabled !== false && data.regular_season_races_left > 0 && (
         <p className="muted">
-          Top 16 in points qualify for the Chase. Regular-season races left: {data.regular_season_races_left}.
+          {data.chase_wild_cards > 0 && data.chase_wild_cards < (data.chase_field_size ?? 16)
+            ? `Top ${(data.chase_field_size ?? 16) - data.chase_wild_cards} in points and ${data.chase_wild_cards} wild card${data.chase_wild_cards === 1 ? '' : 's'} (most wins outside them) qualify for the ${data.chase_name || 'Chase'}.`
+            : `Top ${data.chase_field_size ?? 16} in points qualify for the ${data.chase_name || 'Chase'}.`}
+          {' '}Regular-season races left: {data.regular_season_races_left}.
         </p>
       )}
       <div className="table-scroll">

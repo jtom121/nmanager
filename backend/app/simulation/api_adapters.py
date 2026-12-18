@@ -2065,9 +2065,15 @@ def api_standings():
             "rookie": engine.is_rookie_driver(driver),
         })
     races_left = max(0, engine.REGULAR_SEASON_RACES - engine.current_race)
+    _fmt, _q, chase_races = engine.series_postseason("cup")
+    if chase_races and not engine.chase_active and len(engine.schedule) > chase_races:
+        races_left = max(0, len(engine.schedule) - chase_races - engine.current_race)
     _attach_current_number_colors(rows)
     return {
         "chase_active": engine.chase_active,
+        # The explainer line follows the league's settings.
+        **_cup_chase_explainer(),
+        "chase_wild_cards": int(engine.get_series_setting("cup", "wild_cards") or 0),
         "regular_season_races_left": races_left,
         "rows": rows,
         "stages_enabled": engine.stages_enabled,
@@ -2116,6 +2122,17 @@ def api_non_chase_standings():
         "rows": rows,
         "stages_enabled": engine.stages_enabled,
         "race_grid": _cup_race_grid(engine.race_history, engine.schedule),
+    }
+
+
+def _cup_chase_explainer():
+    """The Cup standings' "Top N qualify" line: the Cup Series' postseason
+    settings in effect (the Commissioner's, else the league's)."""
+    fmt, qualifiers, _races = engine.series_postseason("cup")
+    return {
+        "chase_enabled": fmt != "full_season" and bool(qualifiers),
+        "chase_field_size": qualifiers or engine.CHASE_FIELD_SIZE,
+        "chase_name": "Playoffs" if fmt == "playoffs" else "Chase",
     }
 
 
@@ -9656,7 +9673,7 @@ def _series_settings_row(key):
 
 # What a min age of 0 means for each series (its usual rules).
 DEFAULT_AGE_NOTES = {
-    "cup": "18 (younger drivers need to be elite)",
+    "cup": "18, a hard minimum (18-20 year-olds need to be elite)",
     "national": "18",
     "truck": "16, or 18 on intermediates and superspeedways",
     "arca": "by track: 15 on short tracks and road courses, 17 on 1-mile tracks, 18 on bigger ones",
@@ -9901,6 +9918,9 @@ def api_update_series_settings(key, data):
                     set_(key, name, value)
                     changed.append(f"{SERIES_SETTING_LABELS[name]} {value}")
         min_age, max_age = engine.get_series_setting(key, "min_age"), engine.get_series_setting(key, "max_age")
+        if key == "cup" and min_age and min_age < engine.MIN_CUP_DRIVER_AGE:
+            set_(key, "min_age", engine.MIN_CUP_DRIVER_AGE)   # 18 is a hard minimum in Cup
+            min_age = engine.MIN_CUP_DRIVER_AGE
         if min_age and max_age and max_age < min_age:
             raise ValueError("The max age can't be below the min age.")
         if "max_field_size" in data:
@@ -10349,9 +10369,12 @@ def api_editor_update_driver(name: str, updates: dict):
         for key in stat_keys:
             if key in updates:
                 try:
-                    driver_data[key] = int(updates[key])
+                    value = int(updates[key])
                 except (TypeError, ValueError):
-                    pass
+                    continue
+                if key == "age" and value < engine.MIN_CUP_DRIVER_AGE and engine.get_driver_team_name(driver_data.get("name")) not in (None, "", "Free Agent"):
+                    value = engine.MIN_CUP_DRIVER_AGE   # a Cup driver is at least 18
+                driver_data[key] = value
 
     def _apply_family():
         # "father"/"brothers" are stored directly on this record. "sons"
@@ -10491,6 +10514,8 @@ def api_editor_update_driver(name: str, updates: dict):
         target_team = next((t for t in engine.teams if t.get("name") == target_team_name), None)
         if not target_team:
             return None, f"Team '{target_team_name}' not found."
+        if (driver_data.get("age") or 99) < engine.MIN_CUP_DRIVER_AGE:
+            return None, f"{name} is {driver_data.get('age')}: Cup drivers must be at least {engine.MIN_CUP_DRIVER_AGE}."
         # Find an empty seat or the first non-player seat
         empty_seat = next((s for s in target_team.get("seats", []) if not s.get("driver") and not engine.is_inactive_seat(s)), None)
         if not empty_seat:
@@ -10910,6 +10935,8 @@ def api_editor_move_driver_to_team(driver_name: str, team_name: str, seat_number
 
     if not target_seat:
         return None, "No suitable seat found."
+    if driver_data.get("age", 99) < engine.MIN_CUP_DRIVER_AGE:
+        return None, f"{driver_name} is {driver_data.get('age')}: Cup drivers must be at least {engine.MIN_CUP_DRIVER_AGE}."
 
     # Vacate old seat
     engine.remove_driver_from_all_teams(driver_name)
@@ -10945,6 +10972,8 @@ def api_editor_promote_prospect_to_team(prospect_name: str, team_name: str, seat
         target_seat = next((s for s in seats if not s.get("driver") and not engine.is_inactive_seat(s)), None)
     if not target_seat:
         return None, "No suitable seat found."
+    if prospect_data.get("age", 99) < engine.MIN_CUP_DRIVER_AGE:
+        return None, f"{prospect_name} is {prospect_data.get('age')}: Cup drivers must be at least {engine.MIN_CUP_DRIVER_AGE}."
 
     engine.prospects.remove(prospect_data)
     new_driver = {
@@ -14545,3 +14574,205 @@ def _edit_college_race(change):
             raise ValueError("Pick a week still to come this season.")
         slot["week"] = week
         plan.sort(key=lambda s: s["week"])
+
+
+# --- Misc. Stats > Other Format Champions (0.0.16.2) -------------------------
+
+def _season_champion_under(races, fmt, field_size=16, chase_races=10):
+    """Who a finished Cup season's champion would have been under another
+    championship format, replayed from its saved results: "full_season"
+    (most points, no reset), "chase" (the top field_size after the regular
+    season reset to seed points, then most points), or "playoffs" (the same
+    field cut 75% / 50% / 25% at the round ends, then the best finisher of
+    the final four in the finale)."""
+    races = [r for r in races if r]
+    if not races:
+        return None
+    reg = len(races) - chase_races if fmt != "full_season" else len(races)
+    if fmt != "full_season" and (reg < 1 or field_size < 2):
+        return None
+    points, wins, top5, top10, fin, starts = {}, {}, {}, {}, {}, {}
+
+    def ranked(names):
+        return sorted(names, key=lambda d: (
+            -points.get(d, 0), -wins.get(d, 0),
+            (fin[d] / starts[d]) if starts.get(d) else 999.0,
+            -top5.get(d, 0), -top10.get(d, 0), d))
+
+    field, alive, playoff_round = [], [], 1
+    for idx, race in enumerate(races):
+        for r in race.get("results", []):
+            d = r.get("driver")
+            pos = r.get("position")
+            race_points = r.get("race_points", 0) or 0
+            points[d] = points.get(d, 0) + race_points
+            if idx == 0 and "owner_points" in r and race_points > 0:
+                points[d] += max(0, (r.get("owner_points") or 0) - race_points)   # Duel points
+            if isinstance(pos, int):
+                starts[d] = starts.get(d, 0) + 1
+                fin[d] = fin.get(d, 0) + pos
+                wins[d] = wins.get(d, 0) + (pos == 1)
+                top5[d] = top5.get(d, 0) + (pos <= 5)
+                top10[d] = top10.get(d, 0) + (pos <= 10)
+        for dq in race.get("disqualifications") or []:
+            if dq.get("points_penalty"):
+                points[dq.get("driver")] = points.get(dq.get("driver"), 0) - dq["points_penalty"]
+        if fmt == "full_season":
+            continue
+        if idx == reg - 1:
+            field = ranked([d for d in points if starts.get(d)])[:field_size]
+            alive = list(field)
+            for seed_points, d in zip(engine.build_seed_points_table(len(field)), field):
+                points[d] = seed_points
+            continue
+        if fmt == "playoffs" and idx >= reg and playoff_round < 4:
+            r1, r2, r3, _ = _owner_playoff_boundaries(chase_races)
+            if idx - reg == {1: r1, 2: r2, 3: r3}[playoff_round]:
+                target = max(4, round(len(field) * {1: 0.75, 2: 0.5, 3: 0.25}[playoff_round]))
+                alive = ranked(alive)[:target]
+                playoff_round += 1
+                if playoff_round < 4:
+                    for seed_points, d in zip(engine.build_seed_points_table(len(alive)), alive):
+                        points[d] = seed_points
+    if fmt == "full_season":
+        return ranked([d for d in points if starts.get(d)])[0]
+    if fmt == "playoffs":
+        finish = [r.get("driver") for r in races[-1].get("results", []) if r.get("driver") in alive]
+        return finish[0] if finish else (ranked(alive)[0] if alive else None)
+    return ranked(field)[0] if field else None
+
+
+def api_misc_other_format_champions():
+    """Misc. Stats > Other Format Champions: each finished Cup season's
+    champion, and who it would have been under the two championship
+    formats the league isn't using (of Full Season, Chase and Playoffs)."""
+    fmt_now, _q, _r = engine.series_postseason("cup")
+    label = {"full_season": "Full Season", "chase": "Chase", "playoffs": "Playoffs"}
+    others = [f for f in ("full_season", "chase", "playoffs") if f != fmt_now]
+    sizes = {
+        "chase": (int(engine.get_series_setting("cup", "chase_qualifiers") or 16),
+                  int(engine.get_series_setting("cup", "chase_races") or 10)),
+        "playoffs": (int(engine.get_series_setting("cup", "playoff_qualifiers") or 16),
+                     int(engine.get_series_setting("cup", "playoff_races") or 10)),
+    }
+    rows = []
+    tallies = {f: {} for f in others}
+    for year in sorted(engine.race_winner_history):
+        races = engine.race_winner_history.get(year) or []
+        if not any(races):
+            continue
+        standings = engine.standings_history.get(year) or []
+        champ = next((e for e in standings if e.get("position") == 1), None)
+        if not champ:
+            continue
+        by_driver = {e.get("driver"): e for e in standings}
+        row = {"year": year, "champion": _other_format_cell(champ.get("driver"), by_driver, races)}
+        for f in others:
+            q, n = sizes.get(f, (16, 10))
+            name = _season_champion_under(races, f, q, n)
+            row[f] = _other_format_cell(name, by_driver, races)
+            if name:
+                t = tallies[f].setdefault(name, {"driver": name, "titles": 0, "actual": 0})
+                t["titles"] += 1
+        rows.append(row)
+    actual = {}
+    for row in rows:
+        n = (row["champion"] or {}).get("driver")
+        if n:
+            actual[n] = actual.get(n, 0) + 1
+    leaders = {}
+    for f in others:
+        for t in tallies[f].values():
+            t["actual"] = actual.get(t["driver"], 0)
+        leaders[f] = sorted(tallies[f].values(), key=lambda t: (-t["titles"], -t["actual"], t["driver"]))[:10]
+    return {
+        "current_format": fmt_now, "current_label": label[fmt_now],
+        "formats": [{"key": f, "label": label[f],
+                     "note": (f"Top {sizes[f][0]}, last {sizes[f][1]} races" if f in sizes else "Most points, no reset")}
+                    for f in others],
+        "rows": list(reversed(rows)),
+        "leaders": leaders,
+    }
+
+
+def _other_format_cell(name, by_driver, races):
+    if not name:
+        return None
+    row = by_driver.get(name) or {}
+    number = row.get("number")
+    colors = row.get("number_colors")
+    if number in (None, ""):
+        for race in reversed([r for r in races if r]):
+            hit = next((x for x in race.get("results", []) if x.get("driver") == name), None)
+            if hit:
+                number, colors = hit.get("number"), _race_row_colors(hit)
+                break
+    return {"driver": name, "number": number,
+            "number_colors": colors or engine.get_historical_number_colors(number)}
+
+
+# --- Misc. Stats > Car Generations (0.0.16.5) --------------------------------
+
+def _real_champion_row(year):
+    rec = (engine.REAL_LIFE_CHAMPIONS.get(year) or {}).get("cup")
+    if not rec:
+        return None
+    number, driver, wins = rec
+    icon = engine.REAL_LIFE_CHAMPION_ICONS.get((year, driver))
+    colors = ({"bg": icon[1], "border": icon[2], "text": icon[3]} if icon
+              else dict(engine.REAL_LIFE_CHAMPION_NUMBER_COLORS))
+    return {"year": year, "driver": driver, "number": number, "number_colors": colors, "wins": wins}
+
+
+def api_car_generations():
+    out = []
+    for g in engine.car_generations_overview():
+        champions, wins, makes, races, first = [], {}, {}, 0, None
+        for year in range(g["start"], g["end"] + 1):
+            standings = engine.standings_history.get(year)
+            if standings:
+                c = next((e for e in standings if e.get("position") == 1), None)
+                if c:
+                    champions.append({"year": year, "driver": c.get("driver"), "number": c.get("number"),
+                                      "number_colors": c.get("number_colors") or engine.get_historical_number_colors(c.get("number")),
+                                      "wins": c.get("wins", 0)})
+            elif year < (engine.league_start_year or 2027):
+                row = _real_champion_row(year)
+                if row:
+                    champions.append(row)
+            season = engine.race_winner_history.get(year)
+            if season is None and year == engine.current_year:
+                season = engine.race_history
+            for idx, race in enumerate(season or []):
+                if not race or not race.get("winner"):
+                    continue
+                races += 1
+                if first is None:
+                    first = {"year": year, "race": race.get("race_name") or race.get("track"), "driver": race.get("winner")}
+                w = race.get("winner")
+                top = next((r for r in race.get("results", []) if r.get("driver") == w), {})
+                entry = wins.setdefault(w, {"driver": w, "wins": 0, "number": None, "number_colors": None})
+                entry["wins"] += 1
+                entry["number"] = race.get("winner_number") or top.get("number")
+                entry["number_colors"] = race.get("winner_number_colors") or _race_row_colors(top)
+                make = _manufacturer_for_team_year(top.get("team"), year) if top.get("team") else None
+                if make:
+                    makes[make] = makes.get(make, 0) + 1
+        out.append({**g, "races": races, "first_race": first,
+                    "champions": sorted(champions, key=lambda c: -c["year"]),
+                    "most_wins": sorted(wins.values(), key=lambda w: (-w["wins"], w["driver"])),
+                    "wins_by_make": [{"make": m, "wins": n, "color": engine.make_team_color(m)}
+                                     for m, n in sorted(makes.items(), key=lambda kv: -kv[1])]})
+    return out
+
+
+def api_rename_car_generation(gen, name):
+    gen = int(gen)
+    if gen < 1 or gen > int(engine.current_car_generation):
+        return None, "No such car generation."
+    name = " ".join(str(name or "").split())[:30]
+    if not name or name == engine.car_generation_default_name(gen):
+        engine.car_generation_names.pop(str(gen), None)
+    else:
+        engine.car_generation_names[str(gen)] = name
+    return api_car_generations(), None

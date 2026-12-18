@@ -515,7 +515,9 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
       )}
       <SettingRow label="Min/Max Age" note={`0 = the usual rules (min: ${row.default_min_age_note}; max: none).`}>
         <span className="inline-pair">
-          <Stepper label="min age" value={st.min_age} min={0} max={99} onCommit={(v) => set({ min_age: v })} />
+          <Stepper label="min age" value={row.key === 'cup' && st.min_age ? Math.max(18, st.min_age) : st.min_age}
+            min={row.key === 'cup' ? 0 : 0} max={99}
+            onCommit={(v) => set({ min_age: row.key === 'cup' && v > 0 && v < 18 ? 18 : v })} />
           <Stepper label="max age" value={st.max_age} min={0} max={99} onCommit={(v) => set({ max_age: v })} />
         </span>
       </SettingRow>

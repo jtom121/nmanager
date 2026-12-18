@@ -11,6 +11,7 @@ import RaceResultSummary, { RaceEventsModal, PostRaceStandings } from '../compon
 import NumberBadge from '../components/NumberBadge';
 import WeekendChallenge from '../components/WeekendChallenge';
 import { getSettings } from '../settings';
+import { ManufacturerNameLink } from '../components/ManufacturerCardModal';
 
 // Race results whose events already opened on their own (Watch Races), so
 // coming back to the results screen doesn't start them again. Each race you
@@ -51,7 +52,7 @@ function LowerSeriesEntryList({ list, openDriver }) {
                   <DriverNameLink name={e.driver} onOpen={openDriver} />
                   {e.status !== 'Full-time' && <span className="open-car-dot" title="Part-time" aria-label="Part-time" />}
                 </td>
-                <td>{(college ? e.college : e.make) || '\u2014'}</td>
+                <td>{college ? (e.college || '\u2014') : (e.make ? <ManufacturerNameLink name={e.make} /> : '\u2014')}</td>
               </tr>
             ))}
           </tbody>
@@ -715,7 +716,7 @@ function LowerLineupView({ data, title, openDriver }) {
                   <DriverNameLink name={r.driver} onOpen={openDriver} />
                   {r.status !== 'Full-time' && <span className="open-car-dot" title="Part-time" aria-label="Part-time" />}
                 </td>
-                <td>{(college ? r.college : r.make) || '—'}</td>
+                <td>{college ? (r.college || '—') : (r.make ? <ManufacturerNameLink name={r.make} /> : '—')}</td>
               </tr>
             ))}
           </tbody>
@@ -1075,7 +1076,7 @@ export function LowerSeriesResultView({ result, openDriver, autoWatch = false, d
           {(result.stage_2_results || []).length > 0 && <LowerSeriesStageTable title="STAGE 2 TOP 10" rows={result.stage_2_results} openDriver={openDriver} />}
         </div>
       )}
-      {full && <PostRaceStandings rows={result.standings_after} openDriver={openDriver} />}
+      {full && <PostRaceStandings rows={result.standings_after} label={result.standings_label} openDriver={openDriver} />}
       {full && result.fastest_lap && (
         <p className="muted" style={{ margin: '1rem 0 0' }}>
           Fastest Lap:{' '}

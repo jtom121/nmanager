@@ -3,6 +3,7 @@ import { HashRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { GameProvider, useGame } from './GameContext';
 import Layout from './components/Layout';
 import { Loading } from './components/Common';
+import ManufacturerModalHost from './components/ManufacturerModalHost';
 
 import MenuPage from './pages/MenuPage';
 import NascarNewsPage from './pages/NascarNewsPage';
@@ -148,6 +149,7 @@ export default function App() {
         <HashRouter>
           <UpdateBanner />
           <AppRoutes />
+          <ManufacturerModalHost />
         </HashRouter>
       </GameProvider>
     </EngineGate>

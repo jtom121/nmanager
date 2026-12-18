@@ -7,6 +7,7 @@ import { useNameCardModals } from '../../components/useNameCardModals';
 import NumberBadge from '../../components/NumberBadge';
 import StarRating from '../../components/StarRating';
 import { TeamProfileTop } from '../../components/TeamCardModal';
+import { ManufacturerNameLink } from '../../components/ManufacturerCardModal';
 
 export default function TeamLookup() {
   const [query, setQuery] = useState('');
@@ -177,7 +178,7 @@ export default function TeamLookup() {
               <ul className="list-clean">
                 {[...team.manufacturer_history].reverse().map((m, i) => (
                   <li key={i}>
-                    {m.manufacturer} &middot; {m.start_year === m.end_year ? m.start_year : `${m.start_year}\u2013${m.end_year}`}
+                    <ManufacturerNameLink name={m.manufacturer} /> &middot; {m.start_year === m.end_year ? m.start_year : `${m.start_year}\u2013${m.end_year}`}
                   </li>
                 ))}
               </ul>

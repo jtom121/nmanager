@@ -9,6 +9,7 @@ import { DriverNameLink } from './DriverCardModal';
 import { RaceEventsModal } from './RaceResultSummary';
 import { ErrorBox } from './Common';
 import { getSettings } from '../settings';
+import { ManufacturerNameLink } from './ManufacturerCardModal';
 
 
 function Badge({ r }) {
@@ -126,7 +127,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                 {(result.teams || []).map((t) => (
                   <tr key={t.team} className={t.position === 1 ? 'lead-row' : ''}>
                     <td className="pos-num">{t.position}</td>
-                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} />{t.team}</td>
+                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} /><ManufacturerNameLink name={t.team} /></td>
                     <td>{t.charity}</td>
                     <td>{t.points != null ? t.points : t.average_finish}</td>
                     <td>${(t.donation || 0).toLocaleString()}</td>
@@ -147,7 +148,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                 {(result.teams || []).map((t) => (
                   <tr key={t.team} className={t.position === 1 ? 'lead-row' : ''}>
                     <td className="pos-num">{t.position}</td>
-                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} />{t.team}</td>
+                    <td><span style={{ display: 'inline-block', width: '0.7em', height: '0.7em', background: t.color, borderRadius: 2, marginRight: '0.4em', boxShadow: '0 0 0 1px rgba(255,255,255,0.35)' }} /><ManufacturerNameLink name={t.team} /></td>
                     <td>{t.points}</td>
                     <td>{t.best}</td>
                   </tr>
@@ -227,7 +228,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                 <td><Badge r={r} /></td>
                 <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
                 {key === 'six_hours' && <><td>{r.class}</td><td>{r.class_position}</td></>}
-                {key === 'manufacturers' && <><td>{r.manufacturer}</td><td>{[21, 17, 14, 12, 10, 9, 8, 7, 6, 5, 4, 3][r.position - 1] || 0}</td></>}
+                {key === 'manufacturers' && <><td><ManufacturerNameLink name={r.manufacturer} /></td><td>{[21, 17, 14, 12, 10, 9, 8, 7, 6, 5, 4, 3][r.position - 1] || 0}</td></>}
                 {key === 'rally'
                   ? <td className={r.position === 1 ? '' : 'muted'}>{r.status === 'DNF' ? `DNF (${r.dnf})` : r.position === 1 ? r.time_text : fmtGap(r.gap)}</td>
                   : <td className={r.status && r.status !== 'Running' ? 'muted' : ''}>{r.status || 'Running'}</td>}
@@ -328,7 +329,7 @@ export function SpecialEventCard({ card, openDriver, onChanged, pageBusy }) {
                       <td><Badge r={r} /></td>
                       <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
                       {card.key === 'six_hours' && <><td>{r.class}</td><td className="muted">{r.series}</td></>}
-                      {card.key === 'manufacturers' && <td>{r.manufacturer}</td>}
+                      {card.key === 'manufacturers' && <td><ManufacturerNameLink name={r.manufacturer} /></td>}
                     </tr>
                   ))}
                 </tbody>
