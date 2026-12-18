@@ -307,23 +307,102 @@ def persist_current():
     """Write the league in progress to storage (or remove the file when
     there's none). Called by the worker shortly after anything changes.
     Streamed straight to the file (db.write_state_file), so it needs little
-    memory however long the league has run."""
-    global _keep_current_file
+    memory however long the league has run.
+
+    Past seasons (most of a long league) go in a file of their own that's
+    only rewritten when they change: a quick check of its contents decides,
+    so a small change (an Editor edit) writes and stores just the rest."""
+    global _keep_current_file, _last_archive_digest
     from app import db
     path = _current_path()
     if _main.CURRENT_STATE is None:
         if _keep_current_file:
             return False
-        for p in (path, _legacy_current_path()):
+        for p in [path, _legacy_current_path()] + _archive_files():
             if os.path.exists(p):
                 os.remove(p)
+        _last_archive_digest = None
         return False
-    db.write_state_file(path, {"format": "nmanager-current", "version": 2,
-                               "state": _main.CURRENT_STATE, "slot_name": _main.CURRENT_SLOT_NAME})
+    current, archive = _split_archive(_main.CURRENT_STATE)
+    digest = _archive_digest(archive) if archive else None
+    if digest and (digest != _last_archive_digest or not os.path.exists(_archive_path(digest))):
+        db.write_state_file(_archive_path(digest), {"format": "nmanager-archive", "version": 1, "state": archive})
+    db.write_state_file(path, {"format": "nmanager-current", "version": 3, "state": current,
+                               "slot_name": _main.CURRENT_SLOT_NAME, "archive": digest})
+    _last_archive_digest = digest
+    for p in _archive_files():
+        if not digest or os.path.basename(p) != os.path.basename(_archive_path(digest)):
+            os.remove(p)
     _keep_current_file = False
     if os.path.exists(_legacy_current_path()):
         os.remove(_legacy_current_path())
     return True
+
+
+_last_archive_digest = None
+ARCHIVE_PREFIX = "current-archive-"
+
+
+def _archive_path(digest):
+    return os.path.join(_data_dir, f"{ARCHIVE_PREFIX}{digest}.bin")
+
+
+def _archive_files():
+    try:
+        return [os.path.join(_data_dir, n) for n in os.listdir(_data_dir) if n.startswith(ARCHIVE_PREFIX)]
+    except OSError:
+        return []
+
+
+def _past_year(key, before):
+    y = key if isinstance(key, int) else (int(key) if isinstance(key, str) and key.isdigit() else None)
+    return y is not None and 1900 < y < before
+
+
+def _split_archive(state_dict):
+    """(current, archive): every year-keyed entry from before last season
+    goes in the archive; everything else (and anything unusual) stays."""
+    try:
+        before = int(state_dict.get("current_year")) - 1
+    except (TypeError, ValueError):
+        return state_dict, {}
+    current, archive = {}, {}
+    for name, value in state_dict.items():
+        if type(value) is dict and value:
+            past = {k: v for k, v in value.items() if _past_year(k, before)}
+            if past:
+                archive[name] = past
+                current[name] = {k: v for k, v in value.items() if k not in past}
+                continue
+        current[name] = value
+    return current, archive
+
+
+def _archive_digest(archive):
+    import hashlib
+    h = hashlib.blake2b(digest_size=12)
+    for name in sorted(archive):
+        for key, item in archive[name].items():
+            h.update(repr((name, key)).encode())
+            h.update(pickle.dumps(item, pickle.HIGHEST_PROTOCOL))
+    return h.hexdigest()
+
+
+def _merge_archive(payload):
+    """Put a current file's past seasons (its archive file) back in."""
+    global _last_archive_digest
+    from app import db
+    digest = payload.get("archive")
+    if not digest:
+        return payload
+    archive = db.read_state_file(_archive_path(digest))["state"]
+    live = payload["state"]
+    for name, past in archive.items():
+        merged = dict(past)
+        merged.update(live.get(name) or {})
+        live[name] = merged
+    _last_archive_digest = digest
+    return payload
 
 
 def _restore_after_failure():
@@ -347,7 +426,7 @@ def restore_current(_retry=True):
         return False
     try:
         if os.path.exists(path):
-            payload = db.read_state_file(path)
+            payload = _merge_archive(db.read_state_file(path))
         else:
             with open(legacy, "rb") as f:
                 payload = pickle.loads(zlib.decompress(f.read()))

@@ -13345,7 +13345,21 @@ def silly_series_keys():
 
 def _series_full_timers(key, year):
     """The series' full-time drivers in `year`: from its standings once it
-    has raced, else (this season, before it starts) the drivers lined up."""
+    has raced, else (this season, before it starts) the drivers lined up.
+    (Remembered for the length of one api_series_moves call.)"""
+    if _PROSPECT_FROZEN():
+        hit = _SERIES_FT_CACHE.get((key, year))
+        if hit is None:
+            hit = _SERIES_FT_CACHE[(key, year)] = _series_full_timers_uncached(key, year)
+        return hit
+    return _series_full_timers_uncached(key, year)
+
+
+def _PROSPECT_FROZEN():
+    return bool(engine._PROSPECT_INDEX.get("frozen"))
+
+
+def _series_full_timers_uncached(key, year):
     rows = [r for r in engine.get_lower_series_standings_rows(key, year=year) if r.get("starts")]
     if rows:
         return {r["driver"] for r in rows if r.get("full_time", True)}
@@ -13469,6 +13483,20 @@ def api_series_moves(year):
     """The season recap's popups: for each series, who's new full-time
     for year+1 (and from where), who lost a full-time ride (and where they
     went), and -- for the coming season -- the busiest part-timers."""
+    # Hundreds of driver lookups: build the indexes once (this took many
+    # seconds in the browser and could run it out of time / memory).
+    _SERIES_FT_CACHE.clear()
+    try:
+        with engine.frozen_prospect_index():
+            return _api_series_moves(year)
+    finally:
+        _SERIES_FT_CACHE.clear()
+
+
+_SERIES_FT_CACHE = {}
+
+
+def _api_series_moves(year):
     out = []
     upcoming = year + 1 == engine.current_year
     for key in silly_series_keys():

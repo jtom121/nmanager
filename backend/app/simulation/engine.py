@@ -8901,6 +8901,11 @@ def _prospect_by_name(driver_name):
     """The prospect dict by name, from an index rebuilt whenever the pool
     changes (which dicts are in it, or a rename) -- this was a scan of the
     whole pool, hundreds of thousands of times a season."""
+    if _PROSPECT_INDEX.get("frozen"):
+        # Inside a read-only lookup (frozen_prospect_index): the pool can't
+        # change, so skip re-checking it on every call.
+        found = _PROSPECT_INDEX["index"].get(driver_name)
+        return found if found is not None and found.get("name") == driver_name else None
     key = (id(prospects), history_revision, tuple(map(id, prospects)))
     if _PROSPECT_INDEX["key"] != key:
         index = {}
@@ -8915,6 +8920,27 @@ def _prospect_by_name(driver_name):
         _PROSPECT_INDEX["key"] = None
         return next((p for p in prospects if p.get("name") == driver_name), None)
     return None
+
+
+class frozen_prospect_index:
+    """`with frozen_prospect_index():` -- for read-only API lookups that
+    ask about hundreds of drivers: the prospect index is built once and
+    trusted for the duration."""
+    def __enter__(self):
+        self.was = _PROSPECT_INDEX.get("frozen")
+        if not self.was:
+            index = {}
+            for p in prospects:
+                index.setdefault(p.get("name"), p)
+            _PROSPECT_INDEX["index"], _PROSPECT_INDEX["key"] = index, None
+            _PROSPECT_INDEX["frozen"] = True
+        return self
+
+    def __exit__(self, *exc):
+        if not self.was:
+            _PROSPECT_INDEX["frozen"] = False
+            _PROSPECT_INDEX["key"] = None
+        return False
 
 
 def get_lower_series_source(driver_name):
