@@ -776,8 +776,8 @@ def _session_to_dict(session, race_index):
         },
         "qualifying_done": session["qualifying_done"],
         "race_done": session["race_done"],
-        "qualifying_results": _attach_current_number_colors(session.get("qualifying_results", [])),
-        "dnq_results": _attach_current_number_colors(session.get("dnq_results", [])),
+        "qualifying_results": _attach_race_result_number_colors([dict(r) for r in session.get("qualifying_results", [])], engine.current_year, race_index),
+        "dnq_results": _attach_race_result_number_colors([dict(r) for r in session.get("dnq_results", [])], engine.current_year, race_index),
         "race_results": _attach_race_result_number_colors(session.get("race_results", []), engine.current_year, race_index),
         "stage_1_results": _attach_race_result_number_colors(session.get("stage_1_results", []), engine.current_year, race_index),
         "stage_2_results": _attach_race_result_number_colors(session.get("stage_2_results", []), engine.current_year, race_index),
@@ -1027,7 +1027,8 @@ def _qualifying_run_order(session):
     rows.sort(key=lambda row: (row["points"], row["_tie"]))
     for row in rows:
         row.pop("_tie", None)
-    _attach_current_number_colors(rows)
+    # The scheme each car runs this race (patriotic, pink, throwback...).
+    _attach_race_result_number_colors(rows, engine.current_year, session.get("race_index"))
     return rows
 
 
@@ -1085,17 +1086,30 @@ def api_race_weekend_run_qualifying(pending_session: dict):
                           else _qualifying_run_order(session),
         "rained_out": bool(session.get("qualifying_rained_out")),
         "qualifying_format": session.get("qualifying_format", "time_trials"),
-        "heats": _heat_rows(session.get("heat_results")),
+        "heats": _heat_rows(session.get("heat_results"), race_index=session.get("race_index")),
     }
     return result, session
 
 
-def _heat_rows(heats):
-    """Heat races for the page: each heat's finishing order, with badges."""
+def _heat_rows(heats, race_index=None, colors_by_driver=None):
+    """Heat races for the page: each heat's finishing order, with badges
+    in the colors each car runs that weekend (a lower series' own colors,
+    or the Cup race's schemes)."""
     out = []
     for heat in heats or []:
         rows = [dict(r) for r in heat.get("results") or []]
-        _attach_current_number_colors(rows)
+        if colors_by_driver is not None:
+            for r in rows:
+                hit = colors_by_driver.get(r.get("driver"))
+                if hit:
+                    r["number"], r["number_colors"] = hit
+            _attach_current_number_colors([r for r in rows if not r.get("number_colors")])
+        elif race_index is not None:
+            for r in rows:
+                r.pop("number_colors", None)
+            _attach_race_result_number_colors(rows, engine.current_year, race_index)
+        else:
+            _attach_current_number_colors(rows)
         out.append({"heat": heat.get("heat"), "results": rows})
     return out
 
@@ -13240,7 +13254,8 @@ def api_lower_series_qualify(series, slot=None):
                          "driver": name, "make": e.get("make"), "dnq": name in dnq,
                          "status": "Full-time" if e.get("full_time") else ("Part-time" if e.get("scores_points") else "Guest")})
         return {"series": series, "rained_out": lineup["rained_out"], "lineup": college_tag(series, rows),
-                "qualifying_format": lineup.get("format") or "time_trials", "heats": _heat_rows(lineup.get("heats")),
+                "qualifying_format": lineup.get("format") or "time_trials",
+                "heats": _heat_rows(lineup.get("heats"), colors_by_driver={n: (e.get("number"), e.get("number_colors")) for n, e in field.items()}),
                 "chase_drivers": _lower_series_chase_driver_names(series)}
     result = _with_slot(series, slot, build)
     if not result:
@@ -13836,7 +13851,7 @@ def _special_event_field_unsorted(key):
         return {"key": key, "entries": [{k: r.get(k) for k in ("driver", "number", "number_colors", "class", "series", "charity_team", "manufacturer")}
                                         for r in rows]}
     if key == "prelude":
-        names, _s = engine.prelude_field()
+        return {"key": key, "entries": engine.prelude_entry_rows()}
     elif key == "rally":
         names, _s = engine.rally_field()
     elif key == "manufacturers":

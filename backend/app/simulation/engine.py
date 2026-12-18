@@ -2818,6 +2818,36 @@ def assign_number_colors(driver_name=None, number=None, exclude_seat=None, prefe
     return pick_badge_scheme(pool)
 
 
+def factory_team_make(team_data):
+    """The make a manufacturer's own factory team represents (its cars run
+    that maker's colors), else None. The long-established teams that
+    happen to be a make's factory partner (Wood Brothers, Kaulig) keep
+    their own looks."""
+    if not team_data or team_data.get("closed"):
+        return None
+    name = team_data.get("name")
+    if name in ("Wood Brothers Racing", "Kaulig Racing"):
+        return None
+    if team_data.get("is_manufacturer_factory_team") or name in FACTORY_TEAM_MANUFACTURER_BY_NAME:
+        return team_data.get("manufacturer") or FACTORY_TEAM_MANUFACTURER_BY_NAME.get(name)
+    return None
+
+
+def apply_factory_team_colors():
+    """Factory teams' Cup cars carry their manufacturer's colors."""
+    for team_data in teams:
+        make = factory_team_make(team_data)
+        if not make:
+            continue
+        badge = _make_badge(make)
+        for seat in team_data.get("seats", []):
+            if seat.get("number_colors") != badge:
+                if seat.get("number_colors"):
+                    record_number_color_history(seat.get("number"), seat.get("number_colors"))
+                seat["number_colors"] = dict(badge)
+            seat["_number_colors_driver"] = seat.get("driver")
+
+
 def sync_number_colors(new_driver_reroll_chance=20):
     """Keep every active seat's number_colors current: assigns colors to
     any seat that doesn't have them yet, and gives a seat whose driver has
@@ -2846,6 +2876,7 @@ def sync_number_colors(new_driver_reroll_chance=20):
                 record_number_color_history(seat.get("number"), seat.get("number_colors"))
                 seat["number_colors"] = assign_number_colors(driver_name, number=seat.get("number"), exclude_seat=seat, prefer_alt=True)
             seat["_number_colors_driver"] = driver_name
+    apply_factory_team_colors()
 
 
 def did_number_win_race_in_season(number, year):
@@ -2984,7 +3015,11 @@ def get_alt_number_colors(driver_name, seed_key):
 def race_uses_alt_number_colors(driver_name, seed_key, chance_denominator=3):
     """~1/3 of races (by default), a given car runs an alternate/throwback
     scheme in the results -- deterministic per (race, driver) so it's
-    stable no matter how many times the result is viewed or re-saved."""
+    stable no matter how many times the result is viewed or re-saved.
+    A manufacturer's factory car always runs its maker's colors."""
+    team_data, _seat = find_team_and_seat(driver_name)
+    if team_data and factory_team_make(team_data):
+        return False
     rng = random.Random(f"alt-roll:{seed_key}:{driver_name}")
     return rng.randrange(chance_denominator) == 0
 
@@ -48716,6 +48751,32 @@ def _prelude_teams_and_heats():
     prog = {"year": current_year, "heats": heat_results, "lineup": lineup, "team_of": team_of}
     special_event_progress["prelude"] = prog
     return prog
+
+
+def prelude_team_of():
+    """{driver: Prelude team} this year: the draw the heats use (the same
+    seeded shuffle), known before they run so the entry list shows it."""
+    prog = (special_event_progress or {}).get("prelude")
+    if prog and prog.get("year") == current_year:
+        return dict(prog["team_of"])
+    rng = random.Random(f"{league_salt()}prelude-run:{current_year}")
+    names, _sources = prelude_field()
+    shuffled = list(names)
+    rng.shuffle(shuffled)
+    return {n: PRELUDE_TEAMS[i % 4]["key"] for i, n in enumerate(shuffled)}
+
+
+def prelude_entry_rows():
+    """The Prelude's entry list in its charity teams' colors."""
+    team_by_key = {t["key"]: t for t in PRELUDE_TEAMS}
+    rows = []
+    for n, k in prelude_team_of().items():
+        team = team_by_key[k]
+        r = _special_row(n)
+        r["number_colors"] = _prelude_badge(team)
+        r["charity_team"] = team["name"]
+        rows.append(r)
+    return rows
 
 
 def prelude_heats_view():
