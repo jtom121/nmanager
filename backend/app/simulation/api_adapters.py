@@ -4527,6 +4527,9 @@ def api_driver_lookup(driver_name: str):
             "superspeedway": ss,
             "road_course": road,
         }
+        pop = engine.popularity_rating(driver_name)
+        if pop is not None:
+            ratings["popularity"] = pop
         # Identify standout track type
         track_scores = {
             "intermediate": inter,
@@ -5722,6 +5725,25 @@ def build_offseason_recap(year, events, recap):
         who = f"The {age}-year-old" if isinstance(age, int) else _recap_last_name(driver)
         extensions.append({"headline": f"{driver} re-signs with {team}.",
                            "detail": f"{who} signs a contract extension to stay in the {number} car through {year + years}.",
+                           **_recap_car_badge(team, number, (after, before))})
+
+    # Extensions announced during the season (the offseason honours them,
+    # so they have no offseason event of their own).
+    listed = {x["headline"].split(" re-signs with ")[0] for x in extensions}
+    for deal in getattr(engine, "announced_deals", None) or []:
+        if deal.get("year") != year or deal.get("kind") != "extension" or deal.get("status") == "fell_through":
+            continue
+        driver, team, number, years = deal.get("driver"), deal.get("team"), deal.get("number"), int(deal.get("years") or 1)
+        if not driver or driver in listed:
+            continue
+        data = engine.get_driver_data(driver) or next(
+            (r for r in engine.retired_drivers_history or [] if r.get("name") == driver), {})
+        age = None
+        if isinstance(data.get("age"), int):
+            age = data["age"] - max(0, engine.current_year - (year + 1))
+        who = f"The {age}-year-old" if isinstance(age, int) else _recap_last_name(driver)
+        extensions.append({"headline": f"{driver} re-signs with {team}.",
+                           "detail": f"{who} signed a contract extension during the season to stay in the {number} car through {year + years}.",
                            **_recap_car_badge(team, number, (after, before))})
 
     minor = []
@@ -14819,3 +14841,54 @@ def api_rename_car_generation(gen, name):
     else:
         engine.car_generation_names[str(gen)] = name
     return api_car_generations(), None
+
+
+
+def _mpd_badge(year, name):
+    """(number, colors) a Most Popular Driver ran that season."""
+    entry = next((e for e in (engine.standings_history.get(year) or []) if e.get("driver") == name), None)
+    if entry and entry.get("number") not in (None, ""):
+        number = entry.get("number")
+        return number, entry.get("number_colors") or engine.get_historical_number_colors(number)
+    if (year, name) == (2026, "Kyle Busch"):
+        return "8", engine.get_historical_number_colors("8")
+    icon = engine.REAL_LIFE_CHAMPION_ICONS.get((year, name))
+    if icon:
+        return icon[0], {"bg": icon[1], "border": icon[2], "text": icon[3]}
+    return engine.get_hof_number(name)
+
+
+def _has_driver_page(name):
+    return (engine.get_driver_data(name) is not None or name in engine.driver_yearly_stats
+            or name in engine.career_stats or any(r.get("name") == name for r in engine.retired_drivers_history))
+
+
+def api_misc_most_popular_driver():
+    """Misc. Stats > Most Popular Driver: each season's winner (real life's
+    before the league), the all-time leaders, and today's fan favorites."""
+    engine.ensure_mpd_history()
+    awards = engine.mpd_award_years()
+    rows = []
+    for year in sorted(awards, reverse=True):
+        name = awards[year]
+        number, colors = _mpd_badge(year, name)
+        rec = (engine.most_popular_driver_history or {}).get(year) or {}
+        rows.append({"year": year, "driver": name, "number": number, "number_colors": colors,
+                     "linked": _has_driver_page(name), "league": bool(rec)})
+    counts = {}
+    for year, name in awards.items():
+        counts.setdefault(name, []).append(year)
+    leaders = sorted(({"driver": n, "linked": _has_driver_page(n), "awards": len(ys), "first": min(ys), "last": max(ys)} for n, ys in counts.items()),
+                     key=lambda t: (-t["awards"], -t["last"], t["driver"]))[:15]
+    engine.seed_driver_popularity()
+    retired = {r.get("name") for r in engine.retired_drivers_history if r.get("name")}
+    active = [d.get("name") for d in engine.drivers if d.get("name") and d.get("name") not in retired]
+    favorites = []
+    for name in sorted((n for n in active if n in engine.driver_popularity),
+                       key=lambda n: -engine.driver_popularity[n])[:10]:
+        number, colors = engine.get_driver_career_number(name)
+        card_number = engine.get_driver_number(name) if hasattr(engine, "get_driver_number") else None
+        favorites.append({"driver": name, "linked": True, "popularity": engine.popularity_rating(name),
+                          "awards": len(counts.get(name, [])), "number": card_number or number,
+                          "number_colors": engine.get_number_colors_for_driver(name) if card_number else colors})
+    return {"rows": rows, "leaders": leaders, "favorites": favorites}

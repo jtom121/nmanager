@@ -142,6 +142,11 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, onOpenColle
                 {driver.ratings[key] !== undefined && driver.ratings[key] !== null ? <StarRating value={driver.ratings[key]} /> : '\u2014'}
               </div>
             ))}
+            {driver.ratings.popularity !== undefined && driver.ratings.popularity !== null && (
+              <div className="driver-profile-row" title="Fan popularity">
+                <strong>Popularity</strong>: <StarRating value={driver.ratings.popularity} />
+              </div>
+            )}
           </div>
         )}
       </div>}
@@ -604,6 +609,12 @@ const COUNTRY_CODES = {
   'South Africa': 'ZA', Sweden: 'SE', Austria: 'AT', Poland: 'PL', Finland: 'FI', Russia: 'RU', India: 'IN',
   China: 'CN', 'South Korea': 'KR', Greece: 'GR', Switzerland: 'CH', Denmark: 'DK', Norway: 'NO', Portugal: 'PT',
   Venezuela: 'VE', Colombia: 'CO', Chile: 'CL', Uruguay: 'UY', Thailand: 'TH', Malaysia: 'MY', Monaco: 'MC',
+  Israel: 'IL', Hungary: 'HU', Philippines: 'PH', UAE: 'AE', 'United Arab Emirates': 'AE', 'Northern Ireland': 'GB',
+  Ukraine: 'UA', Turkey: 'TR', Indonesia: 'ID', Peru: 'PE', Romania: 'RO', 'Saudi Arabia': 'SA', Iceland: 'IS',
+  Slovakia: 'SK', Slovenia: 'SI', Croatia: 'HR', Serbia: 'RS', Luxembourg: 'LU', Estonia: 'EE', Latvia: 'LV',
+  Lithuania: 'LT', 'Dominican Republic': 'DO', Cuba: 'CU', Jamaica: 'JM', 'Costa Rica': 'CR', Panama: 'PA',
+  Guatemala: 'GT', Vietnam: 'VN', Singapore: 'SG', Taiwan: 'TW', Qatar: 'QA', Bahrain: 'BH', Egypt: 'EG',
+  Morocco: 'MA', Nigeria: 'NG', Kenya: 'KE',
 };
 // England/Scotland/Wales use the subdivision-flag tag sequences.
 const SUBDIVISION_FLAGS = { England: 'gbeng', Scotland: 'gbsct', Wales: 'gbwls' };

@@ -15061,6 +15061,7 @@ def merge_title_lines(driver_name, accomplishments):
         years_part, medal_part = line.split(" Olympic ", 1)
         medal_years[f" Olympic {medal_part}"] = [int(t) for t in re.findall(r"\b(?:19|20)\d\d\b", years_part)]
     wanted += list(medal_years.items())
+    wanted.append((MPD_SUFFIX, mpd_years(driver_name)))
     for suffix, years in wanted:
         if not years:
             continue
@@ -15073,7 +15074,8 @@ def merge_title_lines(driver_name, accomplishments):
         if suffix == " NASCAR Cup Series Champion":
             lines.insert(0, line)
         else:
-            last = max((i for i, a in enumerate(lines) if "Champion" in a or "Rookie of the Year" in a), default=-1)
+            last = max((i for i, a in enumerate(lines) if "Champion" in a or "Rookie of the Year" in a
+                        or a.endswith(MPD_SUFFIX)), default=-1)
             lines.insert(last + 1, line)
     return lines
 
@@ -23399,6 +23401,10 @@ def rename_driver_everywhere(old_name, new_name):
     history_revision += 1
     if not old_name or not new_name or old_name == new_name:
         return
+    # Most Popular Driver awards follow him too, real-life ones included.
+    ensure_mpd_history()
+    if not real_mpd_names:
+        real_mpd_names.update(REAL_MPD_HISTORY)
     for var_name in DRIVER_RENAME_STATE_VARS:
         current_value = globals().get(var_name)
         if current_value is None:
@@ -36908,6 +36914,11 @@ def offseason():
             record_college_season()
     except Exception:
         pass
+    # The fans' Most Popular Driver vote for the season just finished.
+    try:
+        update_popularity_and_vote_mpd(current_year)
+    except Exception:
+        pass
     release_temporary_injury_substitutes_to_free_agents()
     heal_injuries_at_season_end()
     ensure_team_owners()
@@ -37586,6 +37597,10 @@ def get_driver_accomplishments(driver_name):
 
     if rookie_years:
         accomplishments.append(f"{format_year_list(rookie_years)} NASCAR Cup Series Rookie of the Year")
+    ensure_mpd_history()
+    mpd = mpd_years(driver_name)
+    if mpd:
+        accomplishments.append(f"{format_year_list(mpd)}{MPD_SUFFIX}")
     # Every other series' championships, in the series' display order.
     titles = dict(series_champions_by_driver().get(driver_name) or {})
     titles["national"] = sorted(set(titles.get("national") or []) | set(national_years))
@@ -40943,6 +40958,743 @@ EV_FOREIGN_COUNTRY_WEIGHTS.update({
     "Poland": 3, "South Africa": 2, "Russia": 2, "Greece": 1, "Puerto Rico": 2,
 })
 EUROPEAN_COUNTRY_WEIGHTS.update({"Russia": 1.0, "Sweden": 1.2, "Greece": 0.6, "Austria": 1.2, "Finland": 1.0})
+FOREIGN_COUNTRIES[:] = list(FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
+
+
+# --- More nationalities (NMBeta-0.0.17.1) ---------------------------------------
+COUNTRY_REGIONS.update({
+    "Colombia": {"Bogotá": 26, "Antioquia": 18, "Valle del Cauca": 12, "Atlántico": 7, "Santander": 6,
+                 "Cundinamarca": 7, "Bolívar": 5, "Risaralda": 4, "Caldas": 4, "Tolima": 3, "Boyacá": 3},
+    "Scotland": {"Glasgow": 18, "Edinburgh": 16, "Fife": 9, "Aberdeenshire": 9, "Lanarkshire": 10,
+                 "Ayrshire": 8, "Highland": 6, "Perth and Kinross": 5, "Dundee": 5, "Stirling": 4,
+                 "Dumfries and Galloway": 4, "Scottish Borders": 4},
+    "Israel": {"Tel Aviv": 22, "Central District": 20, "Haifa": 14, "Jerusalem": 14, "Southern District": 10,
+               "Northern District": 10},
+    "Denmark": {"Capital Region": 32, "Central Jutland": 22, "Southern Denmark": 20, "Zealand": 14,
+                "North Jutland": 10},
+    "Switzerland": {"Zürich": 18, "Bern": 12, "Vaud": 10, "Aargau": 8, "Geneva": 8, "St. Gallen": 6,
+                    "Lucerne": 6, "Ticino": 5, "Valais": 5, "Basel": 6, "Fribourg": 4, "Graubünden": 3},
+    "Portugal": {"Lisbon": 26, "Porto": 20, "Braga": 9, "Setúbal": 8, "Aveiro": 7, "Faro": 6, "Leiria": 5,
+                 "Coimbra": 5, "Viseu": 4, "Santarém": 4, "Madeira": 3, "Azores": 2},
+    "Venezuela": {"Caracas": 24, "Zulia": 14, "Miranda": 12, "Carabobo": 12, "Lara": 8, "Aragua": 8,
+                  "Anzoátegui": 6, "Bolívar": 5, "Táchira": 5, "Mérida": 4},
+    "Chile": {"Santiago": 40, "Valparaíso": 12, "Biobío": 10, "Maule": 6, "Araucanía": 6, "O'Higgins": 6,
+              "Los Lagos": 5, "Coquimbo": 5, "Antofagasta": 5},
+    "Thailand": {"Bangkok": 34, "Chonburi": 12, "Nonthaburi": 8, "Chiang Mai": 8, "Buriram": 6, "Phuket": 5,
+                 "Nakhon Ratchasima": 6, "Khon Kaen": 5, "Rayong": 5, "Songkhla": 4},
+    "Norway": {"Oslo": 22, "Viken": 18, "Vestland": 12, "Rogaland": 10, "Trøndelag": 10, "Innlandet": 7,
+               "Vestfold og Telemark": 7, "Agder": 6, "Møre og Romsdal": 5, "Nordland": 3},
+    "Hungary": {"Budapest": 32, "Pest": 14, "Győr-Moson-Sopron": 8, "Hajdú-Bihar": 7, "Borsod-Abaúj-Zemplén": 7,
+                "Csongrád-Csanád": 6, "Fejér": 6, "Bács-Kiskun": 6, "Baranya": 5, "Veszprém": 5, "Zala": 4},
+    "Wales": {"Cardiff": 18, "Swansea": 12, "Newport": 8, "Gwynedd": 7, "Carmarthenshire": 8, "Powys": 6,
+              "Pembrokeshire": 6, "Bridgend": 6, "Wrexham": 7, "Anglesey": 4, "Conwy": 5, "Ceredigion": 4},
+    "Northern Ireland": {"Belfast": 28, "Antrim": 18, "Down": 18, "Armagh": 10, "Londonderry": 12,
+                         "Tyrone": 9, "Fermanagh": 5},
+    "Malaysia": {"Kuala Lumpur": 24, "Selangor": 24, "Johor": 12, "Penang": 10, "Perak": 7, "Sarawak": 6,
+                 "Sabah": 6, "Negeri Sembilan": 5, "Kedah": 4, "Malacca": 4},
+    "Philippines": {"Metro Manila": 34, "Cebu": 12, "Calabarzon": 14, "Central Luzon": 10, "Davao": 8,
+                    "Western Visayas": 7, "Northern Mindanao": 5, "Ilocos": 5, "Bicol": 4},
+    "UAE": {"Dubai": 40, "Abu Dhabi": 34, "Sharjah": 12, "Ajman": 5, "Ras Al Khaimah": 5, "Fujairah": 3,
+            "Umm Al Quwain": 1},
+})
+_UK_LAST_SCOT = [
+    "Smith", "Brown", "Wilson", "Campbell", "Stewart", "Thomson", "Robertson", "Anderson", "MacDonald", "Scott",
+    "Reid", "Murray", "Taylor", "Clark", "Ross", "Watson", "Morrison", "Paterson", "Young", "Mitchell", "Fraser",
+    "Walker", "Graham", "Henderson", "Hamilton", "Johnston", "Duncan", "Kerr", "McKenzie", "Gray", "Cameron",
+    "Hunter", "Ferguson", "Kennedy", "Grant", "MacLeod", "Bell", "Allan", "Black", "Sinclair", "Sutherland",
+    "Munro", "Mackay", "Forbes", "Buchanan", "Lindsay", "Crawford", "Drummond", "Gordon", "Irvine", "Dunlop",
+    "Wallace", "McGregor", "McLaren", "McRae", "Docherty", "Lawson", "Baird", "Logan", "Rennie",
+]
+NATIONALITY_NAMES.update({
+    "Colombia": (
+        ["Juan Pablo", "Santiago", "Sebastián", "Andrés", "Carlos", "Juan David", "Juan Camilo", "Daniel",
+         "Alejandro", "Felipe", "Nicolás", "Mateo", "Samuel", "Tatiano", "Gabriel", "Esteban", "Julián",
+         "Mauricio", "Jorge", "Diego", "Óscar", "Fernando", "Ricardo", "Camilo", "Iván", "Hernán", "Gustavo",
+         "Luis", "Jhon", "Wilmer", "Brayan", "Cristian"],
+        ["Valentina", "Mariana", "Daniela", "Sofía", "Isabella", "Laura", "Natalia", "Juliana", "Paula",
+         "Catalina", "Camila", "Manuela", "Luisa", "Tatiana", "Ángela"],
+        ["Montoya", "Rodríguez", "Gómez", "González", "Martínez", "García", "López", "Hernández", "Sánchez",
+         "Ramírez", "Pérez", "Díaz", "Muñoz", "Rojas", "Moreno", "Jiménez", "Vargas", "Castro", "Ospina",
+         "Restrepo", "Cárdenas", "Valencia", "Arango", "Mejía", "Zuluaga", "Echeverri", "Gutiérrez", "Uribe",
+         "Henao", "Londoño", "Botero", "Quintero", "Salazar", "Duque", "Cortés", "Osorio", "Patiño", "Betancur",
+         "Toro", "Giraldo", "Calderón", "Villa", "Cifuentes", "Escobar", "Correa", "Bedoya"],
+    ),
+    "Scotland": (
+        ["Callum", "Euan", "Ross", "Fraser", "Lewis", "Jamie", "Craig", "Gordon", "Scott", "Ewan", "Kyle",
+         "Hamish", "Alasdair", "Angus", "Duncan", "Iain", "Gregor", "Calum", "Finlay", "Logan", "Lachlan",
+         "Rory", "Kenny", "Stuart", "Dario", "Colin", "Allan", "Paul", "Murray", "Blair", "Grant", "Struan"],
+        ["Isla", "Eilidh", "Morag", "Kirsty", "Ailsa", "Fiona", "Catriona", "Mhairi", "Shona", "Rhona", "Iona",
+         "Skye", "Freya", "Kirsten", "Lorna"],
+        _UK_LAST_SCOT,
+    ),
+    "Israel": (
+        ["Alon", "Yonatan", "Itai", "Omer", "Noam", "Eitan", "Ariel", "Daniel", "Guy", "Tomer", "Yuval", "Nadav",
+         "Amit", "Roee", "Ido", "Ofek", "Lior", "Matan", "Shai", "Uri", "Gal", "Yoav", "Avi", "Erez", "Asaf",
+         "Dor", "Elad", "Barak", "Oren", "Ron"],
+        ["Noa", "Shira", "Maya", "Tamar", "Yael", "Michal", "Talia", "Hila", "Dana", "Roni", "Adi", "Liat",
+         "Orly", "Noya", "Inbar"],
+        ["Cohen", "Levi", "Mizrahi", "Peretz", "Biton", "Dahan", "Avraham", "Friedman", "Azoulay", "Malka",
+         "Katz", "Yosef", "David", "Amar", "Ohayon", "Hadad", "Gabay", "Ben-David", "Shapiro", "Golan",
+         "Day", "Ashkenazi", "Shalom", "Klein", "Barak", "Segal", "Rosenberg", "Weiss", "Harari", "Navon",
+         "Tal", "Ben-Ami", "Carmeli", "Elbaz", "Sasson", "Ziv", "Nir", "Shamir", "Erez", "Gur"],
+    ),
+    "Denmark": (
+        ["Mikkel", "Frederik", "Mads", "Rasmus", "Christian", "Kasper", "Magnus", "Kevin", "Jens", "Nicklas",
+         "Lasse", "Søren", "Anders", "Jesper", "Emil", "Oliver", "Malthe", "Tobias", "Jonas", "Casper", "Nikolaj",
+         "Tom", "Jan", "Michael", "Martin", "Thomas", "Benjamin", "Sebastian", "Marco", "Andreas"],
+        ["Freja", "Ida", "Sofie", "Emma", "Clara", "Mathilde", "Signe", "Line", "Maja", "Laura", "Caroline",
+         "Astrid", "Karoline", "Nanna", "Julie"],
+        ["Jensen", "Nielsen", "Hansen", "Pedersen", "Andersen", "Christensen", "Larsen", "Sørensen", "Rasmussen",
+         "Jørgensen", "Petersen", "Madsen", "Kristensen", "Olsen", "Thomsen", "Christiansen", "Poulsen",
+         "Johansen", "Møller", "Mortensen", "Magnussen", "Frederiksen", "Laursen", "Holm",
+         "Lund", "Kjær", "Bach", "Dam", "Schmidt", "Mikkelsen", "Østergaard", "Vestergaard", "Bruun", "Lauritsen",
+         "Krogh", "Steffensen", "Thygesen", "Damgaard", "Fisker"],
+    ),
+    "Switzerland": (
+        ["Luca", "Noah", "Leon", "Nico", "Fabio", "Jonas", "Simon", "Marco", "Sébastien", "Romain", "Nicolas",
+         "Lucas", "Mathieu", "Raphael", "Alessandro", "Edoardo", "Neel", "Jonathan", "Patrick", "Reto", "Urs",
+         "Beat", "Thomas", "Daniel", "Michael", "Yannick", "Kevin", "Philipp", "Lukas", "Gian", "Ralph", "Marcel"],
+        ["Mia", "Lea", "Laura", "Anna", "Nina", "Chiara", "Léa", "Céline", "Sara", "Simona", "Rahel", "Fabienne",
+         "Jana", "Elena", "Noémie"],
+        ["Müller", "Meier", "Schmid", "Keller", "Weber", "Huber", "Schneider", "Meyer", "Steiner", "Fischer",
+         "Gerber", "Brunner", "Baumann", "Frei", "Zimmermann", "Moser", "Widmer", "Wyss", "Graf", "Roth",
+         "Buemi", "Fässler", "Jani", "Mortara", "Regazzoni", "Siffert", "Rossi", "Bernasconi", "Ferrari",
+         "Favre", "Rochat", "Bonvin", "Perret", "Girard", "Clerc", "Rey", "Chevalley", "Delétraz", "Marti",
+         "Kessler", "Zbinden", "Hug", "Imhof", "Bühler", "Aebischer"],
+    ),
+    "Portugal": (
+        ["João", "Tiago", "Miguel", "Pedro", "Rodrigo", "Diogo", "Francisco", "Afonso", "Duarte", "Gonçalo",
+         "Rafael", "Martim", "Tomás", "Bruno", "Ricardo", "Nuno", "Rui", "Filipe", "André", "Hélio", "Álvaro",
+         "Henrique", "Vasco", "Simão", "Luís", "Fernando", "Paulo", "Sérgio", "Carlos", "Jorge"],
+        ["Beatriz", "Inês", "Mariana", "Leonor", "Matilde", "Carolina", "Ana", "Margarida", "Sofia", "Joana",
+         "Rita", "Catarina", "Teresa", "Marta", "Filipa"],
+        ["Silva", "Santos", "Ferreira", "Pereira", "Oliveira", "Costa", "Rodrigues", "Martins", "Jesus", "Sousa",
+         "Fernandes", "Gonçalves", "Gomes", "Lopes", "Marques", "Alves", "Almeida", "Ribeiro", "Pinto",
+         "Carvalho", "Teixeira", "Moreira", "Correia", "Mendes", "Nunes", "Soares", "Vieira", "Monteiro",
+         "Cardoso", "Rocha", "Neves", "Coelho", "Cruz", "Cunha", "Pires", "Ramos", "Reis", "Simões", "Antunes",
+         "Matos", "Fonseca", "Machado", "Félix", "Mota", "Parente", "Castro"],
+    ),
+    "Venezuela": (
+        ["José", "Luis", "Carlos", "Jesús", "Miguel", "Pastor", "Johnny", "Rodolfo", "Ernesto", "Alejandro",
+         "Daniel", "Gabriel", "Andrés", "Sebastián", "Eduardo", "Rafael", "Ricardo", "Jhonny", "Yeferson",
+         "Wilmer", "Ronald", "Freddy", "Alexis", "Héctor", "Omar", "Leonardo", "Samuel", "Diego", "Manuel",
+         "Javier"],
+        ["María", "Andreína", "Valentina", "Daniela", "Gabriela", "Mariangel", "Yolimar", "Karina", "Stefanía",
+         "Oriana", "Fabiola", "Alejandra", "Isabel", "Rosmary", "Carolina"],
+        ["Maldonado", "Cecotto", "Rodríguez", "González", "Pérez", "Hernández", "García", "Martínez", "López",
+         "Díaz", "Sánchez", "Romero", "Rojas", "Torres", "Ramírez", "Flores", "Rivas", "Suárez", "Mendoza",
+         "Chacón", "Briceño", "Contreras", "Villegas", "Guerrero", "Marcano", "Salazar", "Medina", "Bracho",
+         "Urdaneta", "Palacios", "Colmenares", "Zambrano", "Molina", "Montilla", "Peña", "Linares", "Blanco",
+         "Herrera", "Paredes", "Ochoa"],
+    ),
+    "Chile": (
+        ["Eliseo", "Benjamín", "Vicente", "Agustín", "Martín", "Matías", "Tomás", "Joaquín", "Sebastián",
+         "Cristóbal", "Felipe", "Diego", "Nicolás", "Ignacio", "Francisco", "Maximiliano", "Pablo", "Rodrigo",
+         "Gonzalo", "Andrés", "Eduardo", "Jorge", "Juan Carlos", "Claudio", "Álvaro", "Patricio", "Raimundo",
+         "Bastián", "Esteban", "Gabriel"],
+        ["Sofía", "Isidora", "Florencia", "Antonia", "Catalina", "Javiera", "Martina", "Fernanda", "Constanza",
+         "Josefa", "Valentina", "Trinidad", "Camila", "Francisca", "Amanda"],
+        ["González", "Muñoz", "Rojas", "Díaz", "Pérez", "Soto", "Contreras", "Silva", "Martínez", "Sepúlveda",
+         "Morales", "Rodríguez", "López", "Fuentes", "Hernández", "Torres", "Araya", "Flores", "Espinoza",
+         "Valenzuela", "Castillo", "Tapia", "Reyes", "Gutiérrez", "Castro", "Pizarro", "Álvarez", "Vásquez",
+         "Sánchez", "Fernández", "Salas", "Salinas", "Bravo", "Cárdenas", "Figueroa", "Vergara", "Riquelme",
+         "Salgado", "Ibáñez", "Larraín", "Errázuriz", "Matte", "Undurraga", "Kast"],
+    ),
+    "Thailand": (
+        ["Tanart", "Somchai", "Nattapong", "Kittisak", "Chaiwat", "Anucha", "Pongsakorn", "Thanapat", "Teerapat",
+         "Sarawut", "Kritsada", "Wichai", "Nattawut", "Phanuwat", "Arthit", "Suphachai", "Tanapon", "Pakin",
+         "Sasakorn", "Kantadhee", "Tin", "Kiattisak", "Phiraphong", "Nuttapol", "Chanon", "Panthep", "Ratchanon",
+         "Thanakrit", "Weerapat", "Siwakorn"],
+        ["Siriporn", "Ploy", "Nattaya", "Kanokwan", "Pimchanok", "Supaporn", "Arunee", "Chompoo", "Mali",
+         "Pornthip", "Ratchanee", "Sukanya", "Waraporn", "Kamonchanok", "Pailin"],
+        ["Sathienthirakul", "Srirachakorn", "Chaiyaporn", "Thongchai", "Saetang", "Rattanakul", "Wongsawat",
+         "Siriwat", "Kittikorn", "Boonmee", "Sukprasert", "Thammasat", "Chantharat", "Phanthong", "Charoenkul",
+         "Jaroensuk", "Somsri", "Kaewkla", "Prasertsak", "Wattanakul", "Sombat", "Chaisiri", "Intarachai",
+         "Ruangsri", "Sangthong", "Pattanapong", "Panyarachun", "Sukjai", "Wanichkul", "Thanomsak",
+         "Kongsuk", "Phromma", "Yodmanee", "Limsakul", "Suwannarat", "Chokchai", "Nakprasert", "Wongchai"],
+    ),
+    "Norway": (
+        ["Dennis", "Ole", "Lars", "Henrik", "Martin", "Magnus", "Jonas", "Sondre", "Kristian", "Andreas",
+         "Eirik", "Håkon", "Sindre", "Vegard", "Espen", "Petter", "Thomas", "Stian", "Jakob", "Emil", "Mathias",
+         "Aksel", "Sander", "Tobias", "Fredrik", "Mats", "Torbjørn", "Bjørn", "Knut", "Anders"],
+        ["Nora", "Ingrid", "Emma", "Sara", "Thea", "Maja", "Ida", "Hanna", "Kari", "Silje", "Marte", "Ingeborg",
+         "Synnøve", "Tuva", "Live"],
+        ["Hansen", "Johansen", "Olsen", "Larsen", "Andersen", "Pedersen", "Nilsen", "Kristiansen", "Jensen",
+         "Karlsen", "Johnsen", "Pettersen", "Eriksen", "Berg", "Haugen", "Hagen", "Johannessen", "Andreassen",
+         "Jacobsen", "Dahl", "Jørgensen", "Halvorsen", "Henriksen", "Lund", "Sørensen", "Strand", "Solberg",
+         "Bakken", "Moen", "Lie", "Aas", "Holm", "Christiansen", "Iversen", "Ruud", "Hauger", "Solheim",
+         "Fjeld", "Bråten", "Kvamme", "Christensen", "Engebretsen"],
+    ),
+    "Hungary": (
+        ["Bence", "Máté", "Levente", "Dominik", "Ádám", "Dániel", "Gergő", "Péter", "Norbert", "Zsolt", "Tamás",
+         "Balázs", "Gábor", "László", "Attila", "Zoltán", "Csaba", "Krisztián", "Martin", "Botond", "Marcell",
+         "Kristóf", "Bálint", "Barnabás", "Richárd", "Róbert", "István", "Ferenc", "Tibor", "Viktor"],
+        ["Hanna", "Anna", "Zsófia", "Lili", "Luca", "Réka", "Eszter", "Dóra", "Boglárka", "Petra", "Nóra",
+         "Viktória", "Kinga", "Fanni", "Zsuzsanna"],
+        ["Nagy", "Kovács", "Tóth", "Szabó", "Horváth", "Varga", "Kiss", "Molnár", "Németh", "Farkas", "Balogh",
+         "Papp", "Takács", "Juhász", "Lakatos", "Mészáros", "Oláh", "Simon", "Rácz", "Fekete", "Szilágyi",
+         "Török", "Fehér", "Balázs", "Gál", "Kis", "Szűcs", "Kocsis", "Orsós", "Pintér", "Fodor", "Szalai",
+         "Sipos", "Magyar", "Lukács", "Gulyás", "Biró", "Király", "Michelisz", "Baumgartner", "Bodnár",
+         "Hegedűs", "Vass", "Bognár"],
+    ),
+    "Wales": (
+        ["Rhys", "Dylan", "Owain", "Gareth", "Tomos", "Iwan", "Gethin", "Huw", "Dafydd", "Aled", "Carwyn",
+         "Emyr", "Ioan", "Llŷr", "Osian", "Elis", "Cai", "Morgan", "Evan", "Ryan", "Liam", "Jack", "Callum",
+         "Lewis", "Jac", "Sion", "Geraint", "Ieuan", "Bryn", "Steffan"],
+        ["Seren", "Cerys", "Ffion", "Sian", "Megan", "Bethan", "Catrin", "Nia", "Mali", "Elin", "Rhian",
+         "Gwen", "Lowri", "Angharad", "Carys"],
+        ["Jones", "Davies", "Williams", "Evans", "Thomas", "Roberts", "Lewis", "Hughes", "Morgan", "Griffiths",
+         "Edwards", "Owen", "Price", "Rees", "Jenkins", "Phillips", "Powell", "Lloyd", "Pugh", "Parry",
+         "Howells", "Bowen", "Pritchard", "Watkins", "Vaughan", "Prosser", "Llewellyn", "Gwynne", "Rowlands",
+         "Meredith", "Probert", "Bevan", "Prys", "Wyn", "Ellis", "Harries", "Matthews", "Hopkins", "James",
+         "Cadwaladr"],
+    ),
+    "Northern Ireland": (
+        ["Conor", "Ryan", "Jack", "Ciarán", "Eoin", "Niall", "Darren", "Gareth", "Kyle", "Mark", "Adam",
+         "Callum", "Rory", "Seán", "Aaron", "Jamie", "Matthew", "Lewis", "Ross", "Daniel", "Eddie", "Kenny",
+         "Colin", "Neil", "Shane", "Stephen", "Paddy", "Dáire", "Fionn", "Oisín"],
+        ["Aoife", "Niamh", "Erin", "Sinéad", "Orla", "Caoimhe", "Emma", "Grace", "Rachel", "Megan", "Ciara",
+         "Clodagh", "Roisin", "Shannon", "Bronagh"],
+        ["Wilson", "Campbell", "Kelly", "Johnston", "Moore", "Thompson", "Smith", "Anderson", "Murray", "Stewart",
+         "Quinn", "McLaughlin", "Robinson", "Doherty", "Graham", "Hamilton", "Martin", "Bell", "Irvine",
+         "Patterson", "McCann", "McCormick", "O'Neill", "Gallagher", "McKee", "Boyd", "Hughes", "Watson",
+         "McCullough", "Kerr", "Dunlop", "Irwin", "Eaton", "McGuinness", "Magee", "Mulholland", "Devlin",
+         "Hegarty", "Logue", "McCaughey", "Rea", "Agnew", "Getty", "Mawhinney"],
+    ),
+    "Malaysia": (
+        ["Jazeman", "Fairuz", "Alex", "Nabil", "Hafizh", "Aiman", "Amir", "Haziq", "Faris", "Syafiq", "Danial",
+         "Irfan", "Akid", "Najiy", "Adam", "Arif", "Izzat", "Hakim", "Wei Ming", "Jun Hao", "Kai Wen", "Zhi Hao",
+         "Darren", "Ryan", "Arjun", "Kumar", "Raj", "Faizal", "Zulkifli", "Azman"],
+        ["Nur Aisyah", "Siti", "Nurul", "Farah", "Aina", "Alya", "Hannah", "Mei Ling", "Xin Yi", "Jia Hui",
+         "Priya", "Kavitha", "Sofea", "Nadia", "Amira"],
+        ["Jaafar", "Fauzy", "Yoong", "Abdullah", "Ismail", "Ibrahim", "Hassan", "Rahman", "Razak", "Aziz",
+         "Hamzah", "Yusof", "Osman", "Salleh", "Kamaruddin", "Mohamad", "Zainal", "Rosli", "Halim", "Nordin",
+         "Tan", "Lim", "Lee", "Wong", "Ng", "Chong", "Ong", "Teh", "Goh", "Chan", "Leong", "Yap", "Koh",
+         "Raja", "Nair", "Pillai", "Subramaniam", "Krishnan", "Muthu", "Selvaraj", "Ghazali", "Sulaiman"],
+    ),
+    "Philippines": (
+        ["Juan", "Jose", "Mark", "John Paul", "Miguel", "Gabriel", "Carlos", "Paolo", "Rafael", "Joshua",
+         "Angelo", "Christian", "Jerome", "Kevin", "Marco", "Bryan", "Jericho", "Enzo", "Andrei", "Kyle",
+         "Bong", "Dindo", "Jun", "Ramon", "Emmanuel", "Daniel", "Vincent", "Nico", "Luigi", "Rico"],
+        ["Maria", "Angelica", "Kristine", "Jasmine", "Bea", "Nicole", "Patricia", "Andrea", "Camille", "Princess",
+         "Kim", "Joy", "Trisha", "Mika", "Isabel"],
+        ["Santos", "Reyes", "Cruz", "Bautista", "Ocampo", "Garcia", "Mendoza", "Torres", "Tomas", "Andrada",
+         "Castillo", "Flores", "Villanueva", "Ramos", "Castro", "Rivera", "Aquino", "Navarro", "Salazar",
+         "Mercado", "De Leon", "Dela Cruz", "Del Rosario", "Gonzales", "Lopez", "Pascual", "Dizon", "Soriano",
+         "Manalo", "Mallari", "Lacson", "Tolentino", "Macaraeg", "Panganiban", "Sarmiento", "Valdez",
+         "Quizon", "Agustin", "Fernandez", "Lim", "Tan", "Co", "Sy", "Yap"],
+    ),
+    "UAE": (
+        ["Mohammed", "Ahmed", "Khalid", "Rashid", "Saeed", "Hamdan", "Sultan", "Abdulla", "Saif", "Omar",
+         "Majid", "Hamad", "Faisal", "Ali", "Khalifa", "Mansoor", "Zayed", "Obaid", "Humaid", "Juma", "Yousef",
+         "Hazza", "Nasser", "Salem", "Thani", "Ebrahim", "Hassan", "Marwan", "Rashed", "Mubarak"],
+        ["Fatima", "Mariam", "Aisha", "Shamma", "Noura", "Hessa", "Maitha", "Latifa", "Amna", "Alia", "Mozah",
+         "Reem", "Sara", "Hind", "Shaikha"],
+        ["Al Dhaheri", "Al Mazrouei", "Al Shamsi", "Al Ketbi", "Al Suwaidi", "Al Mansoori", "Al Nuaimi",
+         "Al Hammadi", "Al Falasi", "Al Qubaisi", "Al Marri", "Al Romaithi", "Al Kaabi", "Al Ameri", "Al Mehairi",
+         "Al Zaabi", "Al Blooshi", "Al Mheiri", "Al Hosani", "Al Shehhi", "Al Muhairi", "Al Neyadi", "Al Hashemi",
+         "Al Tayer", "Al Mulla", "Al Habtoor", "Al Ghurair", "Lootah", "Belhoul", "Bin Sulayem",
+         "Al Rumaithi", "Al Mutawa", "Al Jaziri"],
+    ),
+})
+FOREIGN_PROSPECT_COUNTRY_WEIGHTS.update({
+    "Colombia": 2, "Scotland": 2, "Denmark": 1.5, "Switzerland": 1.5, "Portugal": 1.2, "Venezuela": 1.2,
+    "Wales": 1, "Chile": 1, "Thailand": 1, "Norway": 1, "Israel": 0.8, "Hungary": 0.8, "Northern Ireland": 0.8,
+    "Malaysia": 0.8, "Philippines": 0.6, "UAE": 0.5,
+})
+EV_FOREIGN_COUNTRY_WEIGHTS.update({
+    "Switzerland": 4, "Denmark": 3, "Scotland": 3, "Portugal": 3, "Colombia": 2, "Norway": 2, "Israel": 2,
+    "Hungary": 2, "Chile": 1.5, "Venezuela": 1.5, "Wales": 1.5, "Thailand": 1.5, "Malaysia": 1.5,
+    "Northern Ireland": 1, "UAE": 1, "Philippines": 1,
+})
+EUROPEAN_COUNTRY_WEIGHTS.update({
+    "Scotland": 1.0, "Denmark": 1.0, "Switzerland": 1.0, "Portugal": 1.2, "Norway": 0.8, "Hungary": 0.8,
+    "Wales": 0.6, "Northern Ireland": 0.4, "Israel": 0.4,
+})
+FOREIGN_COUNTRIES[:] = list(FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
+
+
+# --- More nationalities (NMBeta-0.0.17.2) ---------------------------------------
+COUNTRY_REGIONS.update({
+    "Ukraine": {"Kyiv": 24, "Kharkiv": 10, "Odesa": 9, "Dnipropetrovsk": 10, "Lviv": 9, "Zaporizhzhia": 5,
+                "Vinnytsia": 4, "Poltava": 4, "Kyiv Oblast": 7, "Ivano-Frankivsk": 3, "Zakarpattia": 3},
+    "Uruguay": {"Montevideo": 46, "Canelones": 16, "Maldonado": 8, "Salto": 5, "Colonia": 5, "Paysandú": 5,
+                "San José": 4, "Rivera": 4, "Soriano": 3, "Durazno": 2},
+    "Monaco": {"Monte Carlo": 40, "La Condamine": 22, "Fontvieille": 14, "Monaco-Ville": 10, "Larvotto": 8,
+               "Moneghetti": 6},
+    "Turkey": {"Istanbul": 34, "Ankara": 12, "İzmir": 10, "Bursa": 7, "Antalya": 6, "Kocaeli": 5, "Konya": 4,
+               "Adana": 4, "Gaziantep": 4, "Eskişehir": 3, "Mersin": 3, "Trabzon": 2},
+    "Indonesia": {"Jakarta": 24, "West Java": 18, "East Java": 14, "Central Java": 10, "Banten": 7, "Bali": 6,
+                  "North Sumatra": 6, "Yogyakarta": 4, "South Sulawesi": 4, "Riau": 3, "East Kalimantan": 3},
+    "Peru": {"Lima": 50, "Arequipa": 9, "La Libertad": 8, "Piura": 6, "Cusco": 5, "Lambayeque": 5, "Junín": 5,
+             "Callao": 6, "Ica": 3, "Puno": 3},
+    "Romania": {"Bucharest": 24, "Cluj": 9, "Timiș": 8, "Iași": 7, "Constanța": 7, "Brașov": 7, "Prahova": 6,
+                "Ilfov": 5, "Bihor": 5, "Argeș": 5, "Sibiu": 4, "Dolj": 4, "Galați": 4},
+    "Saudi Arabia": {"Riyadh": 34, "Makkah": 26, "Eastern Province": 20, "Madinah": 8, "Asir": 4, "Qassim": 4,
+                     "Tabuk": 2, "Ha'il": 2},
+    "Iceland": {"Capital Region": 64, "Southern Peninsula": 8, "South": 9, "Northeast": 9, "West": 5,
+                "Westfjords": 2, "East": 3},
+    "Slovakia": {"Bratislava": 18, "Košice": 15, "Prešov": 15, "Žilina": 13, "Nitra": 12, "Banská Bystrica": 11,
+                 "Trnava": 10, "Trenčín": 10},
+    "Slovenia": {"Central Slovenia": 28, "Drava": 16, "Savinja": 13, "Gorizia": 6, "Upper Carniola": 10,
+                 "Southeast Slovenia": 7, "Coastal–Karst": 6, "Mura": 6, "Lower Sava": 4, "Carinthia": 4},
+    "Croatia": {"Zagreb": 28, "Split-Dalmatia": 13, "Primorje-Gorski Kotar": 8, "Osijek-Baranja": 8,
+                "Istria": 6, "Zadar": 5, "Varaždin": 5, "Dubrovnik-Neretva": 4, "Sisak-Moslavina": 4, "Šibenik-Knin": 3},
+    "Serbia": {"Belgrade": 34, "South Bačka": 12, "Nišava": 7, "Šumadija": 6, "Srem": 6, "Mačva": 5,
+               "Zlatibor": 5, "Raška": 5, "North Bačka": 4, "Kolubara": 3},
+    "Luxembourg": {"Luxembourg City": 34, "Esch-sur-Alzette": 20, "Differdange": 9, "Dudelange": 8, "Ettelbruck": 6,
+                   "Diekirch": 5, "Mersch": 6, "Grevenmacher": 5, "Wiltz": 4, "Echternach": 3},
+    "Estonia": {"Harju": 44, "Tartu": 12, "Ida-Viru": 9, "Pärnu": 7, "Lääne-Viru": 5, "Viljandi": 4, "Rapla": 3,
+                "Võru": 3, "Saare": 3, "Jõgeva": 2},
+    "Latvia": {"Riga": 36, "Pierīga": 20, "Kurzeme": 12, "Zemgale": 12, "Vidzeme": 10, "Latgale": 10},
+    "Lithuania": {"Vilnius": 30, "Kaunas": 20, "Klaipėda": 12, "Šiauliai": 9, "Panevėžys": 8, "Alytus": 5,
+                  "Marijampolė": 5, "Utena": 4, "Telšiai": 4, "Tauragė": 3},
+    "Dominican Republic": {"Santo Domingo": 34, "Santiago": 16, "La Vega": 7, "San Cristóbal": 7, "Puerto Plata": 6,
+                           "La Romana": 5, "San Pedro de Macorís": 5, "Duarte": 4, "La Altagracia": 4, "Espaillat": 3},
+    "Cuba": {"Havana": 32, "Santiago de Cuba": 14, "Holguín": 11, "Camagüey": 8, "Villa Clara": 8, "Matanzas": 7,
+             "Pinar del Río": 6, "Cienfuegos": 5, "Granma": 6, "Guantánamo": 4},
+    "Jamaica": {"Kingston": 26, "St. Andrew": 18, "St. Catherine": 18, "Clarendon": 8, "St. James": 7,
+                "Manchester": 6, "St. Ann": 6, "Westmoreland": 4, "Portland": 3, "St. Elizabeth": 4},
+    "Costa Rica": {"San José": 34, "Alajuela": 22, "Heredia": 12, "Cartago": 12, "Puntarenas": 8, "Guanacaste": 7,
+                   "Limón": 5},
+    "Panama": {"Panama City": 46, "Panamá Oeste": 18, "Chiriquí": 11, "Colón": 8, "Coclé": 6, "Veraguas": 5,
+               "Herrera": 3, "Los Santos": 3},
+    "Guatemala": {"Guatemala City": 40, "Quetzaltenango": 10, "Escuintla": 8, "Sacatepéquez": 7, "Alta Verapaz": 7,
+                  "Huehuetenango": 6, "Chimaltenango": 6, "Petén": 4, "Izabal": 4},
+    "Vietnam": {"Ho Chi Minh City": 34, "Hanoi": 30, "Da Nang": 8, "Hai Phong": 8, "Can Tho": 6, "Binh Duong": 6,
+                "Dong Nai": 5, "Khanh Hoa": 3},
+    "Singapore": {"Central Region": 30, "East Region": 20, "North-East Region": 20, "West Region": 20,
+                  "North Region": 10},
+    "Taiwan": {"Taipei": 22, "New Taipei": 20, "Taichung": 15, "Kaohsiung": 14, "Taoyuan": 12, "Tainan": 9,
+               "Hsinchu": 6, "Changhua": 4},
+    "Qatar": {"Doha": 60, "Al Rayyan": 26, "Al Wakrah": 8, "Al Khor": 4, "Umm Salal": 2},
+    "Bahrain": {"Capital": 40, "Muharraq": 22, "Northern": 22, "Southern": 16},
+    "Egypt": {"Cairo": 34, "Giza": 18, "Alexandria": 18, "Qalyubia": 6, "Sharqia": 5, "Dakahlia": 5,
+              "Port Said": 4, "Red Sea": 3, "Luxor": 3, "Aswan": 2, "Ismailia": 2},
+    "Morocco": {"Casablanca-Settat": 30, "Rabat-Salé-Kénitra": 18, "Fès-Meknès": 13, "Marrakesh-Safi": 13,
+                "Tanger-Tétouan-Al Hoceïma": 12, "Souss-Massa": 8, "Oriental": 6},
+    "Nigeria": {"Lagos": 32, "Abuja": 14, "Rivers": 10, "Kano": 8, "Oyo": 8, "Enugu": 6, "Anambra": 6, "Kaduna": 5,
+                "Delta": 6, "Ogun": 5},
+    "Kenya": {"Nairobi": 40, "Mombasa": 12, "Kiambu": 10, "Nakuru": 10, "Kisumu": 7, "Uasin Gishu": 6,
+              "Machakos": 5, "Nyeri": 5, "Kajiado": 5},
+})
+NATIONALITY_NAMES.update({
+    "Ukraine": (
+        ["Oleksandr", "Andriy", "Dmytro", "Serhiy", "Mykola", "Maksym", "Artem", "Bohdan", "Yaroslav", "Taras",
+         "Volodymyr", "Ivan", "Denys", "Vitaliy", "Roman", "Yuriy", "Oleh", "Pavlo", "Vladyslav", "Danylo",
+         "Kyrylo", "Nazar", "Ihor", "Ostap", "Rostyslav", "Vasyl"],
+        ["Anastasia", "Olena", "Iryna", "Kateryna", "Yulia", "Oksana", "Sofia", "Daryna", "Viktoria", "Solomiya",
+         "Khrystyna", "Marta", "Natalia"],
+        ["Shevchenko", "Kovalenko", "Bondarenko", "Tkachenko", "Kravchenko", "Boyko", "Melnyk", "Kovalchuk",
+         "Oliynyk", "Shevchuk", "Polishchuk", "Lysenko", "Moroz", "Marchenko", "Savchenko", "Rudenko", "Petrenko",
+         "Klymenko", "Pavlenko", "Ponomarenko", "Kuzmenko", "Levchenko", "Hrytsenko", "Tkachuk", "Romanyuk",
+         "Kravets", "Koval", "Savchuk", "Vasylenko", "Ivanov", "Kovalevsky", "Zhuravsky", "Yaremchuk", "Didenko",
+         "Bilous", "Honcharenko", "Fedorov"],
+    ),
+    "Uruguay": (
+        ["Santiago", "Matías", "Martín", "Federico", "Agustín", "Nicolás", "Juan Manuel", "Gonzalo", "Diego",
+         "Facundo", "Rodrigo", "Sebastián", "Joaquín", "Franco", "Ignacio", "Gastón", "Marcelo", "Pablo", "Bruno",
+         "Thiago", "Maximiliano", "Mauricio", "Gustavo", "Álvaro"],
+        ["Sofía", "Valentina", "Lucía", "Agustina", "Camila", "Florencia", "Micaela", "Martina", "Paula",
+         "Victoria", "Carolina", "Josefina", "Emilia"],
+        ["Rodríguez", "González", "Fernández", "Pérez", "García", "López", "Martínez", "Sosa", "Silva", "Suárez",
+         "Pereira", "Díaz", "Núñez", "Álvarez", "Romero", "Méndez", "Olivera", "Acosta", "Cabrera", "Ferreira",
+         "Benítez", "Castro", "Cardozo", "Larrosa", "Píriz", "Techera", "Correa", "Bentancur", "Viera", "Arrieta",
+         "Etchegaray", "Borges", "Mendiola", "Aguerre", "Labandeira"],
+    ),
+    "Monaco": (
+        ["Charles", "Louis", "Arthur", "Lorenzo", "Stéphane", "Olivier", "Philippe", "Thomas", "Clément", "Hugo",
+         "Raphaël", "Alexandre", "Pierre", "Antoine", "Julien", "Sébastien", "Matteo", "Marco", "Nicolas",
+         "Gabriel", "Enzo", "Maxime"],
+        ["Charlotte", "Camille", "Pauline", "Alessia", "Chiara", "Juliette", "Léa", "Margaux", "Clara", "Sophie",
+         "Giulia", "Inès"],
+        ["Leclerc", "Chiron", "Rossi", "Gastaldi", "Médecin", "Notari", "Pastor", "Marsan", "Boisson", "Bertrand",
+         "Rinaldi", "Ferrero", "Giordano", "Fissore", "Bianchi", "Colle", "Lorenzi", "Barral", "Crovetto",
+         "Allavena", "Bellando", "Campana", "Garino", "Lanteri", "Novella", "Orecchia", "Palmaro", "Pallanca",
+         "Rey", "Solamito", "Vatrican", "Bosio", "Cellario", "Fautrier"],
+    ),
+    "Turkey": (
+        ["Mehmet", "Mustafa", "Ahmet", "Ali", "Hüseyin", "Emre", "Burak", "Can", "Cem", "Kerem", "Mert", "Arda",
+         "Yusuf", "Eren", "Efe", "Berk", "Onur", "Oğuz", "Kaan", "Serkan", "Tolga", "Umut", "Barış", "Doruk",
+         "Ayhan", "Salih"],
+        ["Zeynep", "Elif", "Ayşe", "Defne", "Ecrin", "Ebru", "Selin", "Merve", "Büşra", "Derya", "İrem", "Esra",
+         "Gizem"],
+        ["Yılmaz", "Kaya", "Demir", "Şahin", "Çelik", "Yıldız", "Yıldırım", "Öztürk", "Aydın", "Özdemir", "Arslan",
+         "Doğan", "Kılıç", "Aslan", "Çetin", "Kara", "Koç", "Kurt", "Özkan", "Şimşek", "Polat", "Erdoğan",
+         "Güneş", "Aksoy", "Tekin", "Avcı", "Ünal", "Korkmaz", "Bulut", "Keskin", "Toprak", "Ertürk", "Parlak",
+         "Altun", "Bozkurt", "Tuncer"],
+    ),
+    "Indonesia": (
+        ["Rio", "Sean", "Presley", "Andika", "Rizky", "Fajar", "Bayu", "Dimas", "Arief", "Hendra", "Agus",
+         "Budi", "Dwi", "Eko", "Fikri", "Gilang", "Hadi", "Irfan", "Joko", "Kevin", "Raka", "Reza", "Satria",
+         "Teguh", "Wahyu", "Yoga"],
+        ["Putri", "Dewi", "Siti", "Ayu", "Rina", "Intan", "Nadia", "Sari", "Wulan", "Indah", "Citra", "Maya",
+         "Kartika"],
+        ["Haryanto", "Gelael", "Martono", "Prasetyo", "Wijaya", "Santoso", "Gunawan", "Setiawan", "Kusuma",
+         "Hidayat", "Saputra", "Nugroho", "Pratama", "Suryadi", "Halim", "Susanto", "Purnomo", "Wibowo",
+         "Hartono", "Sutanto", "Simanjuntak", "Siregar", "Nasution", "Harahap", "Lubis", "Rahman", "Kurniawan",
+         "Firmansyah", "Ramadhan", "Hakim", "Tanjung", "Sitompul", "Wirawan", "Sinaga"],
+    ),
+    "Peru": (
+        ["Juan Carlos", "José", "Luis", "Carlos", "Jorge", "Miguel", "Diego", "Renzo", "Rodrigo", "Gonzalo",
+         "Mateo", "Sebastián", "Gianfranco", "Piero", "Alonso", "Bruno", "Christian", "Fabrizio", "Eduardo",
+         "Ricardo", "Matías", "Nicolás", "César", "Jhonatan"],
+        ["María", "Valeria", "Camila", "Daniela", "Andrea", "Lucía", "Fiorella", "Milagros", "Rosa", "Ximena",
+         "Alessandra", "Mariana", "Gabriela"],
+        ["Quispe", "Flores", "Sánchez", "Rodríguez", "García", "Rojas", "Huamán", "Mamani", "Chávez", "Ramírez",
+         "Torres", "Mendoza", "Vásquez", "Castillo", "Díaz", "Espinoza", "Ruiz", "Gutiérrez", "Salazar", "Romero",
+         "Cárdenas", "Zevallos", "Paredes", "Villanueva", "Cueto", "Fernández", "Gonzales", "Benavides",
+         "Prado", "Aliaga", "Bustamante", "Dibós", "Fuller", "Montenegro"],
+    ),
+    "Romania": (
+        ["Andrei", "Alexandru", "Mihai", "Ionuț", "Cristian", "Florin", "Gabriel", "Răzvan", "Bogdan", "Ștefan",
+         "Adrian", "Marius", "Vlad", "Radu", "Cătălin", "Daniel", "Sorin", "Mircea", "Tudor", "Victor", "Lucian",
+         "Matei", "David", "Robert", "Ovidiu", "Dragoș"],
+        ["Maria", "Elena", "Ioana", "Andreea", "Alexandra", "Ana", "Bianca", "Cristina", "Diana", "Raluca",
+         "Alina", "Simona", "Irina"],
+        ["Popescu", "Ionescu", "Popa", "Pop", "Constantin", "Stan", "Dumitru", "Stoica", "Gheorghe", "Matei",
+         "Ciobanu", "Rusu", "Munteanu", "Dinu", "Mocanu", "Lungu", "Moldovan", "Marin", "Tudor", "Lazăr",
+         "Neagu", "Sava", "Ursu", "Florea", "Barbu", "Nistor", "Voicu", "Toma", "Dobre", "Enache", "Vasilescu",
+         "Georgescu", "Radulescu", "Tănase", "Cristea", "Mihăilescu", "Bălan"],
+    ),
+    "Saudi Arabia": (
+        ["Mohammed", "Abdullah", "Abdulaziz", "Faisal", "Khalid", "Saud", "Fahad", "Turki", "Sultan", "Nawaf",
+         "Bandar", "Majed", "Saleh", "Yazeed", "Rakan", "Naif", "Omar", "Ahmed", "Ibrahim", "Hamad", "Mishal",
+         "Talal", "Waleed", "Ziyad"],
+        ["Noura", "Sara", "Reem", "Lama", "Haya", "Dana", "Jawaher", "Lulwa", "Amal", "Ghadah", "Hessa", "Abeer",
+         "Rahaf"],
+        ["Al Otaibi", "Al Qahtani", "Al Ghamdi", "Al Zahrani", "Al Harbi", "Al Shahrani", "Al Dossari",
+         "Al Mutairi", "Al Anazi", "Al Shammari", "Al Juhani", "Al Malki", "Al Subaie", "Al Rashid", "Al Faisal",
+         "Al Saud", "Al Thunayan", "Al Sheikh", "Al Amri", "Al Asmari", "Al Omari", "Al Hazmi", "Al Shehri",
+         "Al Sulaiman", "Al Muqrin", "Bin Laden", "Al Jumaih", "Al Rajhi", "Al Turki", "Al Khaldi"],
+    ),
+    "Iceland": (
+        ["Jón", "Sigurður", "Guðmundur", "Gunnar", "Ólafur", "Einar", "Kristján", "Magnús", "Stefán", "Jóhann",
+         "Björn", "Arnar", "Aron", "Atli", "Birkir", "Daníel", "Elvar", "Hákon", "Hilmar", "Kári", "Ragnar",
+         "Sindri", "Snorri", "Þór", "Viktor", "Egill"],
+        ["Guðrún", "Anna", "Sigríður", "Kristín", "Margrét", "Helga", "Sara", "Katrín", "Ásdís", "Birna",
+         "Embla", "Hrafnhildur", "Sóley"],
+        ["Jónsson", "Sigurðsson", "Guðmundsson", "Gunnarsson", "Ólafsson", "Einarsson", "Kristjánsson",
+         "Magnússon", "Stefánsson", "Jóhannsson", "Björnsson", "Arnarsson", "Helgason", "Halldórsson",
+         "Þórsson", "Ragnarsson", "Kárason", "Pálsson", "Árnason", "Karlsson", "Friðriksson", "Sveinsson",
+         "Ingólfsson", "Haraldsson", "Hauksson", "Bjarnason", "Gíslason", "Hallgrímsson", "Eiríksson",
+         "Snorrason", "Egilsson", "Þorsteinsson"],
+    ),
+    "Slovakia": (
+        ["Marek", "Peter", "Martin", "Tomáš", "Michal", "Jakub", "Lukáš", "Juraj", "Matej", "Samuel", "Filip",
+         "Adam", "Ján", "Patrik", "Dominik", "Richard", "Róbert", "Andrej", "Miroslav", "Ľubomír", "Branislav",
+         "Matúš", "Šimon", "Daniel"],
+        ["Zuzana", "Lucia", "Katarína", "Simona", "Petra", "Monika", "Natália", "Veronika", "Ema", "Sofia",
+         "Nina", "Kristína", "Barbora"],
+        ["Horváth", "Kováč", "Varga", "Tóth", "Nagy", "Baláž", "Szabó", "Molnár", "Balog", "Lukáč", "Novák",
+         "Polák", "Kollár", "Németh", "Hudák", "Gajdoš", "Oravec", "Mráz", "Krajčír", "Kučera", "Šimko",
+         "Hruška", "Mihálik", "Kováčik", "Šimon", "Bartoš", "Michálek", "Majerník", "Kollárik", "Jurčo",
+         "Konečný", "Biely", "Sloboda", "Švec", "Ďuriš", "Matuška"],
+    ),
+    "Slovenia": (
+        ["Luka", "Nik", "Jan", "Žiga", "Matic", "Rok", "Tadej", "Primož", "Jure", "Anže", "Gašper", "Miha",
+         "Blaž", "Matej", "Aljaž", "Tilen", "Jaka", "Andraž", "Domen", "Žan", "Urban", "Klemen", "Uroš", "Tim"],
+        ["Ana", "Eva", "Nika", "Maja", "Sara", "Lara", "Tjaša", "Urša", "Špela", "Neža", "Zala", "Mojca", "Tina"],
+        ["Novak", "Horvat", "Kovačič", "Krajnc", "Zupančič", "Potočnik", "Kovač", "Mlakar", "Kos", "Vidmar",
+         "Golob", "Turk", "Kralj", "Zupan", "Bizjak", "Hribar", "Korošec", "Rozman", "Kotnik", "Oblak",
+         "Petek", "Kastelic", "Žagar", "Kolar", "Košir", "Pogačar", "Roglič", "Dončić", "Furlan", "Medved",
+         "Jerman", "Hočevar", "Kavčič", "Zorko"],
+    ),
+    "Croatia": (
+        ["Luka", "Ivan", "Marko", "Josip", "Petar", "Matej", "Filip", "Ante", "Mateo", "Karlo", "Domagoj", "Tomislav",
+         "Dario", "Hrvoje", "Nikola", "Stjepan", "Mislav", "Krešimir", "Zvonimir", "Bruno", "Dino", "Fran",
+         "Lovro", "Toni"],
+        ["Ana", "Lucija", "Petra", "Ivana", "Marija", "Nika", "Mia", "Lana", "Katarina", "Martina", "Dora", "Ema",
+         "Tea"],
+        ["Horvat", "Kovačević", "Babić", "Marić", "Jurić", "Novak", "Kovačić", "Knežević", "Vuković", "Marković",
+         "Petrović", "Matić", "Tomić", "Pavlović", "Kovač", "Božić", "Blažević", "Grgić", "Pavić", "Radić",
+         "Perić", "Šarić", "Lovrić", "Vidović", "Perković", "Modrić", "Rakitić", "Brozović", "Ćorluka",
+         "Mandžukić", "Bašić", "Galić", "Jukić", "Barišić"],
+    ),
+    "Serbia": (
+        ["Nikola", "Stefan", "Marko", "Luka", "Lazar", "Aleksandar", "Miloš", "Nemanja", "Filip", "Uroš", "Vuk",
+         "Dušan", "Milan", "Dragan", "Bojan", "Đorđe", "Vladimir", "Ivan", "Petar", "Jovan", "Novak", "Strahinja",
+         "Ognjen", "Mihajlo"],
+        ["Milica", "Jelena", "Ana", "Jovana", "Marija", "Teodora", "Sara", "Katarina", "Ivana", "Nevena",
+         "Dragana", "Tamara", "Mina"],
+        ["Jovanović", "Petrović", "Nikolić", "Marković", "Đorđević", "Stojanović", "Ilić", "Stanković", "Pavlović",
+         "Milošević", "Popović", "Živković", "Todorović", "Kostić", "Ristić", "Mitrović", "Savić", "Lazić",
+         "Obradović", "Kovačević", "Đoković", "Tadić", "Vasić", "Simić", "Lukić", "Vučić", "Radovanović",
+         "Bogdanović", "Mladenović", "Janković", "Stevanović", "Milić", "Dimitrijević", "Ranković"],
+    ),
+    "Luxembourg": (
+        ["Luc", "Ben", "Tom", "Max", "Gilles", "Laurent", "Yves", "Marc", "Paul", "Jean", "Pit", "Lex", "Noah",
+         "Leo", "Charel", "Gil", "Mick", "Joé", "Dylan", "Kevin", "Christophe", "Steve"],
+        ["Emma", "Léa", "Sophie", "Mia", "Anne", "Lisa", "Laura", "Nathalie", "Jil", "Lynn", "Joëlle", "Carole"],
+        ["Schmit", "Muller", "Weber", "Hoffmann", "Wagner", "Thill", "Schmitz", "Schroeder", "Reuter", "Klein",
+         "Kieffer", "Becker", "Kremer", "Faber", "Theis", "Weis", "Ries", "Hansen", "Schiltz", "Majerus",
+         "Steichen", "Wirtz", "Kayser", "Scholtes", "Thilges", "Bettendorf", "Feltgen", "Nilles", "Hilger",
+         "Pauly", "Goedert", "Molitor"],
+    ),
+    "Estonia": (
+        ["Ott", "Martin", "Markus", "Rasmus", "Robert", "Kristjan", "Karl", "Siim", "Rauno", "Mart", "Tanel",
+         "Raido", "Andres", "Priit", "Kaspar", "Mihkel", "Oliver", "Sander", "Joonas", "Henri", "Georg",
+         "Egon", "Ralf", "Marten"],
+        ["Liis", "Kadri", "Triin", "Maarja", "Kristiina", "Helen", "Kerli", "Laura", "Grete", "Mari", "Anu",
+         "Eliise", "Sofia"],
+        ["Tamm", "Saar", "Sepp", "Mägi", "Kask", "Kukk", "Rebane", "Ilves", "Pärn", "Koppel", "Tänak", "Järveoja",
+         "Lepik", "Kuusk", "Oja", "Raudsepp", "Vaher", "Kallas", "Luik", "Lill", "Kaasik", "Põder", "Kivi",
+         "Teder", "Laur", "Mölder", "Aasa", "Kangur", "Org", "Aru", "Paju", "Toom", "Aron", "Vaht"],
+    ),
+    "Latvia": (
+        ["Jānis", "Andris", "Mārtiņš", "Kristaps", "Edgars", "Roberts", "Artūrs", "Raivis", "Reinis", "Rūdolfs",
+         "Toms", "Kārlis", "Gints", "Ivars", "Dāvis", "Rihards", "Valters", "Emīls", "Oskars", "Niks", "Aigars",
+         "Ēriks"],
+        ["Anna", "Laura", "Elīna", "Kristīne", "Līga", "Ieva", "Sanita", "Marta", "Evija", "Dace", "Alise",
+         "Paula", "Agnese"],
+        ["Bērziņš", "Kalniņš", "Ozoliņš", "Jansons", "Ozols", "Liepiņš", "Krūmiņš", "Balodis", "Eglītis",
+         "Pētersons", "Zariņš", "Vītols", "Kļaviņš", "Kārkliņš", "Lācis", "Siliņš", "Vanags", "Mednis",
+         "Grīnbergs", "Kalējs", "Zvirbulis", "Strautiņš", "Dombrovskis", "Porziņģis", "Upītis", "Āboliņš",
+         "Ābele", "Priedītis", "Kalnietis", "Saulītis"],
+    ),
+    "Lithuania": (
+        ["Lukas", "Matas", "Jonas", "Mantas", "Tomas", "Dovydas", "Rokas", "Domantas", "Karolis", "Paulius",
+         "Mindaugas", "Darius", "Vytautas", "Tadas", "Justas", "Kajus", "Nojus", "Gustas", "Žygimantas",
+         "Arnas", "Ignas", "Benediktas"],
+        ["Emilija", "Gabija", "Austėja", "Ugnė", "Kotryna", "Rūta", "Eglė", "Ieva", "Greta", "Lukrecija",
+         "Viltė", "Goda", "Miglė"],
+        ["Kazlauskas", "Jankauskas", "Petrauskas", "Stankevičius", "Vasiliauskas", "Žukauskas", "Butkus",
+         "Paulauskas", "Urbonas", "Kavaliauskas", "Balčiūnas", "Navickas", "Ramanauskas", "Sabonis", "Jasikevičius",
+         "Valančiūnas", "Petraitis", "Rimkus", "Mockus", "Adomaitis", "Bružas", "Jonaitis", "Kairys", "Lukšys",
+         "Marcinkus", "Šimkus", "Vaitkus", "Žemaitis", "Gudaitis", "Baranauskas"],
+    ),
+    "Dominican Republic": (
+        ["José", "Luis", "Juan", "Carlos", "Pedro", "Rafael", "Miguel", "Ángel", "Manny", "Vladimir", "Julio",
+         "Starlin", "Wander", "Fernando", "Wilmer", "Yordano", "Erick", "Johan", "Francisco", "Ramón", "Albert",
+         "Rubén", "Héctor", "Elvis"],
+        ["María", "Yokasta", "Rosanna", "Carolina", "Massiel", "Yahaira", "Paola", "Isabel", "Yanelis", "Nicole",
+         "Gabriela", "Wendy", "Esmeralda"],
+        ["Rodríguez", "Pérez", "Martínez", "García", "Reyes", "Ramírez", "Santana", "De la Cruz", "Peña",
+         "Jiménez", "Báez", "Rosario", "Almonte", "Guerrero", "Marte", "Mejía", "Tejada", "Encarnación", "Batista",
+         "Ventura", "Polanco", "Mota", "Abreu", "Taveras", "Ortiz", "Castillo", "Soto", "Feliz", "Familia",
+         "Pujols", "Cabrera", "Medrano", "Hiciano"],
+    ),
+    "Cuba": (
+        ["Yoan", "Yasiel", "Osvaldo", "Alexei", "Yuniel", "José", "Luis", "Carlos", "Raúl", "Ernesto", "Lázaro",
+         "Reinaldo", "Yordan", "Alejandro", "Adrián", "Dayán", "Orlando", "Yunior", "Frank", "Rolando",
+         "Ariel", "Leonys", "Dariel", "Yasmany"],
+        ["Yaimara", "Yanelis", "Dayana", "Yuleisy", "Marisleysis", "Odalys", "Yudith", "Lisandra", "Mailén",
+         "Lianet", "Danae", "Ileana", "Arianna"],
+        ["Rodríguez", "González", "Hernández", "Pérez", "García", "Díaz", "Martínez", "Fernández", "López",
+         "Álvarez", "Ramírez", "Castro", "Cabrera", "Morales", "Gómez", "Suárez", "Valdés", "Cepeda", "Chapman",
+         "Despaigne", "Moncada", "Céspedes", "Gourriel", "Abreu", "Puig", "Iglesias", "Linares", "Pestano",
+         "Echevarría", "Ponce", "Quintana", "Mesa", "Sotolongo"],
+    ),
+    "Jamaica": (
+        ["Andre", "Ryan", "Shane", "Kemar", "Damion", "Omar", "Jermaine", "Ricardo", "Odane", "Tyrone",
+         "Dwayne", "Romario", "Leon", "Christopher", "Marlon", "Kevin", "Nathaniel", "Junior", "Devon",
+         "Kirk", "Rohan", "Delroy", "Asafa", "Yohan"],
+        ["Shelly-Ann", "Shericka", "Elaine", "Kimberly", "Tanisha", "Simone", "Natoya", "Kerine", "Shanice",
+         "Kadian", "Tamika", "Chantelle", "Danielle"],
+        ["Brown", "Williams", "Campbell", "Smith", "Clarke", "Johnson", "Thompson", "Morgan", "Reid", "Gordon",
+         "Grant", "Henry", "Lewis", "Bailey", "McKenzie", "Walker", "Wright", "Robinson", "Stewart", "Francis",
+         "Gayle", "Powell", "Blake", "Fraser", "Bolt", "Daley", "Gooden", "Facey", "Whyte", "Allen", "Edwards",
+         "Ferguson", "Barrett", "Dacres"],
+    ),
+    "Costa Rica": (
+        ["José", "Luis", "Carlos", "Andrés", "Esteban", "Daniel", "Diego", "Fabián", "Sebastián", "Kevin",
+         "Mauricio", "Óscar", "Randall", "Jefferson", "Bryan", "Joel", "Allan", "Keylor", "Jonathan", "Pablo",
+         "Ricardo", "Álvaro"],
+        ["María", "Valeria", "Daniela", "Fernanda", "Natalia", "Mariana", "Gabriela", "Andrea", "Sofía", "Raquel",
+         "Melissa", "Priscilla", "Katherine"],
+        ["Rodríguez", "Vargas", "Jiménez", "Mora", "Rojas", "González", "Sánchez", "Hernández", "Ramírez", "Castro",
+         "Araya", "Solís", "Alvarado", "Quesada", "Chaves", "Zúñiga", "Arias", "Salazar", "Navas", "Campbell",
+         "Brenes", "Calvo", "Chacón", "Fallas", "Murillo", "Ulate", "Villalobos", "Cordero", "Esquivel",
+         "Montero", "Badilla", "Barrantes"],
+    ),
+    "Panama": (
+        ["José", "Luis", "Carlos", "Juan", "Rolando", "Ricardo", "Fernando", "Eduardo", "Jorge", "Rubén",
+         "Alberto", "Aníbal", "Gilberto", "Ismael", "Omar", "Abdiel", "Erick", "Jaime", "Francisco", "Mariano",
+         "Román", "Iván"],
+        ["María", "Ana", "Gabriela", "Yineth", "Itzel", "Lorena", "Massiel", "Mariela", "Karla", "Daniela",
+         "Andrea", "Atheyna", "Melissa"],
+        ["González", "Rodríguez", "Pérez", "Sánchez", "Castillo", "Martínez", "Batista", "De Gracia", "Herrera",
+         "Vásquez", "Ríos", "Moreno", "Cedeño", "Pinzón", "Arosemena", "Chiari", "Quintero", "Torres", "Delgado",
+         "Jaén", "Saldaña", "Tejada", "Barahona", "Murillo", "Navarro", "Samudio", "Villarreal", "Brandao",
+         "Durán", "Alemán", "Carrera"],
+    ),
+    "Guatemala": (
+        ["José", "Juan", "Carlos", "Luis", "Mario", "Óscar", "Pablo", "Rodrigo", "Diego", "Andrés", "Sebastián",
+         "Fernando", "Gustavo", "Kevin", "Erick", "Jorge", "Héctor", "Roberto", "Ricardo", "Francisco",
+         "Mateo", "Eduardo"],
+        ["María", "Ana", "Sofía", "Andrea", "Lucía", "Gabriela", "Mariela", "Ximena", "Paola", "Valeria",
+         "Karla", "Alejandra", "Daniela"],
+        ["López", "García", "Pérez", "Hernández", "González", "Rodríguez", "Morales", "Ramírez", "Cruz", "Méndez",
+         "Juárez", "Castillo", "Reyes", "Gómez", "Ajú", "Chávez", "Barrios", "Orellana", "Monzón", "Herrera",
+         "Arévalo", "Cifuentes", "Paiz", "Castañeda", "Escobar", "Rivera", "Recinos", "Marroquín", "Solórzano",
+         "Valdez", "Toledo", "Figueroa"],
+    ),
+    "Vietnam": (
+        ["Minh", "Huy", "Khang", "Bao", "Phuc", "Anh", "Nam", "Long", "Duc", "Hung", "Tuan", "Quang", "Thanh",
+         "Hieu", "Dat", "Khoa", "Vinh", "Tri", "Son", "Hoang", "Trung", "Thinh", "Kiet", "Tai"],
+        ["Linh", "Mai", "Lan", "Ngoc", "Trang", "Thao", "Huong", "Hoa", "Vy", "My", "Nhi", "Thu", "Ha"],
+        ["Nguyen", "Tran", "Le", "Pham", "Hoang", "Huynh", "Phan", "Vu", "Vo", "Dang", "Bui", "Do", "Ho", "Ngo",
+         "Duong", "Ly", "Truong", "Dinh", "Lam", "Mai", "Trinh", "Doan", "Cao", "Luong", "Ta", "Quach", "Ha",
+         "Kieu", "Tang", "Luu"],
+    ),
+    "Singapore": (
+        ["Wei Jie", "Jun Wei", "Zhi Hao", "Jia Hao", "Ryan", "Marcus", "Darren", "Benjamin", "Joshua", "Nathan",
+         "Ethan", "Aloysius", "Muhammad", "Iskandar", "Haikal", "Danish", "Arjun", "Rohan", "Vikram", "Daniel",
+         "Gerald", "Melvin", "Clement", "Shawn"],
+        ["Hui Min", "Jia Hui", "Xin Yi", "Rachel", "Michelle", "Cheryl", "Nurul", "Siti", "Aisha", "Priya",
+         "Shalini", "Natalie", "Joanne"],
+        ["Tan", "Lim", "Lee", "Ng", "Ong", "Wong", "Goh", "Chua", "Chan", "Koh", "Teo", "Ang", "Yeo", "Tay", "Ho",
+         "Low", "Toh", "Sim", "Chong", "Chia", "Seah", "Phua", "Quek", "Foo", "Kumar", "Pillai", "Rajan", "Nair",
+         "Abdullah", "Rahman", "Ismail", "Hassan", "Yusof", "Osman"],
+    ),
+    "Taiwan": (
+        ["Wei-Lun", "Chia-Hao", "Chih-Wei", "Yu-Ting", "Po-Han", "Cheng-Yu", "Tsung-Han", "Kuan-Ting", "Yi-Hsuan",
+         "Shih-Chieh", "Chun-Hung", "Hsin-Yu", "Jui-Lin", "Ming-Che", "Tzu-Hao", "Yen-Chun", "Ting-Wei",
+         "Hao-Yu", "Pin-Jui", "Bo-Wen", "Jack", "Kevin", "Eric", "Allen"],
+        ["Yu-Chen", "Hsin-Yi", "Shu-Fen", "Ya-Ting", "Pei-Shan", "Chia-Ying", "Yi-Ling", "Hui-Ju", "Wen-Ting",
+         "Mei-Ling", "Tzu-Yu", "Pin-Yu", "Chien-Ju"],
+        ["Chen", "Lin", "Huang", "Chang", "Lee", "Wang", "Wu", "Liu", "Tsai", "Yang", "Hsu", "Cheng", "Hsieh",
+         "Kuo", "Hung", "Tseng", "Chiu", "Liao", "Lai", "Chou", "Yeh", "Su", "Chuang", "Lu", "Chiang", "Ho",
+         "Lo", "Kao", "Chu", "Pan", "Chien", "Fang"],
+    ),
+    "Qatar": (
+        ["Nasser", "Abdulaziz", "Khalifa", "Hamad", "Tamim", "Jassim", "Mohammed", "Abdulla", "Ali", "Saad",
+         "Faisal", "Khalid", "Ahmed", "Ghanim", "Mubarak", "Rashid", "Fahad", "Hassan", "Yousef", "Salman",
+         "Thani", "Mansour"],
+        ["Moza", "Al Mayassa", "Hind", "Maryam", "Noor", "Aljazi", "Dana", "Hessa", "Fatima", "Sheikha", "Lolwa",
+         "Reem", "Shaikha"],
+        ["Al Attiyah", "Al Thani", "Al Kuwari", "Al Mannai", "Al Khater", "Al Sulaiti", "Al Naimi", "Al Marri",
+         "Al Kaabi", "Al Obaidli", "Al Hajri", "Al Muhannadi", "Al Emadi", "Al Mohannadi", "Al Ansari",
+         "Al Sada", "Al Malki", "Al Dosari", "Al Jaber", "Al Khulaifi", "Al Mahmoud", "Al Baker", "Al Hitmi",
+         "Al Fardan"],
+    ),
+    "Bahrain": (
+        ["Salman", "Hamad", "Khalid", "Ali", "Mohammed", "Ahmed", "Hassan", "Hussain", "Isa", "Abdulla",
+         "Nasser", "Faisal", "Rashid", "Yusuf", "Jaffar", "Sayed", "Mahmood", "Ebrahim", "Fawaz", "Majid",
+         "Sami", "Qassim"],
+        ["Fatima", "Zainab", "Maryam", "Noor", "Sara", "Latifa", "Hala", "Amina", "Dana", "Reem", "Shaikha",
+         "Lulwa", "Batool"],
+        ["Al Khalifa", "Al Mahmood", "Al Sayed", "Al Mannai", "Al Zayani", "Al Moayyed", "Kanoo", "Fakhro",
+         "Al Jishi", "Al Arrayed", "Al Hashimi", "Al Doseri", "Al Rumaihi", "Al Alawi", "Al Qassab", "Al Musallam",
+         "Al Shirawi", "Al Ansari", "Al Bassam", "Al Hammadi", "Al Noaimi", "Al Ghanem", "Al Saad", "Janahi"],
+    ),
+    "Egypt": (
+        ["Mohamed", "Ahmed", "Mahmoud", "Mostafa", "Omar", "Youssef", "Karim", "Amr", "Hassan", "Ali", "Khaled",
+         "Tarek", "Sherif", "Hesham", "Ramy", "Islam", "Adham", "Ziad", "Hazem", "Seif", "Yassin", "Marwan",
+         "Kareem", "Fady"],
+        ["Nour", "Mariam", "Salma", "Fatma", "Yasmin", "Habiba", "Aya", "Sara", "Rana", "Dina", "Mai", "Malak",
+         "Farida"],
+        ["Hassan", "Ibrahim", "Mohamed", "Ali", "Mahmoud", "Mostafa", "El Sayed", "Abdel Rahman", "Salah",
+         "Farouk", "Fathy", "Gamal", "Hamdy", "Kamal", "Mansour", "Nasser", "Osman", "Ramadan", "Saad",
+         "Sharaf", "Soliman", "Zaki", "El Masry", "Hegazy", "Shawky", "Abdelaziz", "Fouad", "Helmy", "Lotfy",
+         "Naguib", "Rizk", "Tawfik", "Wahba"],
+    ),
+    "Morocco": (
+        ["Youssef", "Mohamed", "Amine", "Mehdi", "Hamza", "Anas", "Ayoub", "Ilyas", "Adam", "Achraf", "Hakim",
+         "Karim", "Omar", "Rachid", "Nabil", "Soufiane", "Zakaria", "Othmane", "Badr", "Reda", "Yassine",
+         "Walid", "Saad", "Hicham"],
+        ["Fatima Zahra", "Salma", "Khadija", "Imane", "Meryem", "Hajar", "Aya", "Sara", "Nadia", "Laila",
+         "Ghita", "Yasmine", "Hiba"],
+        ["El Amrani", "Benali", "Alaoui", "Bennani", "El Idrissi", "Tazi", "Berrada", "Fassi", "Chraibi",
+         "El Fassi", "Lahlou", "Benjelloun", "Sekkat", "Kettani", "El Mansouri", "Ouazzani", "Hakimi", "Ziyech",
+         "Amrabat", "Boufal", "En-Nesyri", "Saiss", "Bounou", "Ait", "Bouzid", "Cherkaoui", "Bakkali", "Naciri",
+         "Raji", "Slaoui", "Zniber", "Belhaj"],
+    ),
+    "Nigeria": (
+        ["Chinedu", "Emeka", "Oluwaseun", "Tunde", "Ifeanyi", "Chukwuemeka", "Babatunde", "Segun", "Obinna",
+         "Kelechi", "Femi", "Kayode", "Uche", "Ahmed", "Ibrahim", "Musa", "Abubakar", "Samuel", "David", "Daniel",
+         "Victor", "Ademola", "Olumide", "Tobi"],
+        ["Chioma", "Ngozi", "Adaeze", "Funmilayo", "Folake", "Amaka", "Blessing", "Aisha", "Zainab", "Temitope",
+         "Ifeoma", "Yetunde", "Kemi"],
+        ["Okafor", "Okeke", "Adeyemi", "Okonkwo", "Eze", "Nwosu", "Ogunleye", "Adebayo", "Bello", "Abubakar",
+         "Ibrahim", "Mohammed", "Balogun", "Oyelaran", "Afolabi", "Nwachukwu", "Obi", "Uzor", "Chukwu", "Ojo",
+         "Akinola", "Olawale", "Onyekachi", "Iheanacho", "Osimhen", "Ndidi", "Okoro", "Ekwueme", "Danjuma",
+         "Usman", "Lawal", "Okoye", "Anyanwu"],
+    ),
+    "Kenya": (
+        ["Brian", "Kevin", "Dennis", "Collins", "Victor", "Eliud", "David", "Samuel", "Peter", "John", "Joseph",
+         "Daniel", "Emmanuel", "Felix", "Kipchoge", "Baldev", "Carl", "Ian",
+         "Paul", "Patrick", "Hamza"],
+        ["Faith", "Mercy", "Grace", "Wanjiku", "Akinyi", "Achieng", "Njeri", "Mary", "Esther", "Joyce", "Beatrice",
+         "Hellen", "Purity"],
+        ["Otieno", "Ochieng", "Odhiambo", "Kamau", "Mwangi", "Njoroge", "Kariuki", "Wanjala", "Kiprop", "Kiptoo",
+         "Kipchumba", "Cheruiyot", "Rotich", "Mutua", "Musyoka", "Omondi", "Owino", "Onyango", "Kimani", "Macharia",
+         "Gitau", "Wekesa", "Barasa", "Chege", "Ndegwa", "Tundo", "Chager", "Kipkemboi", "Langat", "Korir",
+         "Maina", "Mugo"],
+    ),
+})
+
+
+def _slovak_female(s):
+    if s.endswith("ý"):
+        return s[:-1] + "á"
+    if s == "Biely":
+        return "Biela"
+    if s.endswith("a"):
+        return s[:-1] + "ová"
+    return s + "ová"
+
+
+def _ukrainian_female(s):
+    if s.endswith("sky"):
+        return s[:-3] + "ska"
+    if s.endswith(("ov", "ev", "in")):
+        return s + "a"
+    return s
+
+
+def _latvian_female(s):
+    if s.endswith("ņš"):
+        return s[:-1] + "a"
+    if s.endswith("ons"):
+        return s[:-1] + "e"
+    if s.endswith("is"):
+        return s[:-2] + "e"
+    if s.endswith("s"):
+        return s[:-1] + "a"
+    return s
+
+
+def _lithuanian_female(s):
+    if s.endswith("as"):
+        return s[:-2] + "aitė"
+    if s.endswith("ius"):
+        return s[:-3] + "iūtė"
+    if s.endswith("is") or s.endswith("ys"):
+        return s[:-2] + "ytė"
+    if s.endswith("us"):
+        return s[:-2] + "utė"
+    return s
+
+
+def _icelandic_female(s):
+    return s[:-3] + "dóttir" if s.endswith("son") else s
+
+
+for _country, _fn in (("Slovakia", _slovak_female), ("Ukraine", _ukrainian_female), ("Latvia", _latvian_female),
+                      ("Lithuania", _lithuanian_female), ("Iceland", _icelandic_female)):
+    _m, _f, _l = NATIONALITY_NAMES[_country][:3]
+    NATIONALITY_NAMES[_country] = (_m, _f, _l, [_fn(x) for x in _l])
+
+FOREIGN_PROSPECT_COUNTRY_WEIGHTS.update({
+    "Ukraine": 1, "Turkey": 1, "Indonesia": 1, "Romania": 1, "Dominican Republic": 1, "Uruguay": 0.8,
+    "Peru": 0.8, "Slovakia": 0.8, "Cuba": 0.8, "Croatia": 0.7, "Serbia": 0.7, "Slovenia": 0.6, "Jamaica": 0.6,
+    "Costa Rica": 0.6, "Guatemala": 0.6, "Vietnam": 0.6, "Taiwan": 0.6, "Saudi Arabia": 0.5, "Estonia": 0.5,
+    "Lithuania": 0.5, "Panama": 0.5, "Egypt": 0.5, "Morocco": 0.5, "Nigeria": 0.5, "Monaco": 0.4, "Latvia": 0.4,
+    "Singapore": 0.4, "Kenya": 0.4, "Iceland": 0.3, "Luxembourg": 0.3, "Qatar": 0.3, "Bahrain": 0.3,
+})
+EV_FOREIGN_COUNTRY_WEIGHTS.update({
+    "Monaco": 2, "Turkey": 1.5, "Romania": 1.5, "Ukraine": 1.5, "Uruguay": 1.5, "Indonesia": 1.5, "Slovakia": 1.2,
+    "Estonia": 1.2, "Croatia": 1, "Serbia": 1, "Slovenia": 1, "Peru": 1, "Saudi Arabia": 1, "Taiwan": 1,
+    "Lithuania": 1, "Latvia": 0.8, "Luxembourg": 0.8, "Singapore": 0.8, "Qatar": 0.8, "Bahrain": 0.8,
+    "Dominican Republic": 0.6, "Cuba": 0.5, "Jamaica": 0.5, "Costa Rica": 0.6, "Panama": 0.5, "Guatemala": 0.6,
+    "Vietnam": 0.6, "Egypt": 0.6, "Morocco": 0.6, "Nigeria": 0.5, "Kenya": 0.6, "Iceland": 0.5,
+})
+EUROPEAN_COUNTRY_WEIGHTS.update({
+    "Ukraine": 0.8, "Romania": 0.8, "Slovakia": 0.6, "Turkey": 0.5, "Slovenia": 0.5, "Croatia": 0.5,
+    "Serbia": 0.5, "Monaco": 0.4, "Estonia": 0.4, "Lithuania": 0.4, "Latvia": 0.3, "Luxembourg": 0.3,
+    "Iceland": 0.2,
+})
 FOREIGN_COUNTRIES[:] = list(FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
 
 
@@ -45076,6 +45828,25 @@ FLAG_NUMBER_COLORS = {
     "Colombia": ("#FCD116", "#003893", "#CE1126"), "Venezuela": ("#FFCC00", "#00247D", "#CF142B"),
     "Chile": ("#0039A6", "#FFFFFF", "#D52B1E"), "Thailand": ("#2D2A4A", "#FFFFFF", "#A51931"),
     "Hungary": ("#CE2939", "#FFFFFF", "#477050"), "Ukraine": ("#0057B7", "#FFD700", "#FFD700"),
+    "Israel": ("#FFFFFF", "#0038B8", "#0038B8"), "Northern Ireland": ("#FFFFFF", "#CE1124", "#012169"),
+    "Malaysia": ("#010066", "#FFCC00", "#CC0001"), "Philippines": ("#0038A8", "#FCD116", "#CE1126"),
+    "UAE": ("#00732F", "#FFFFFF", "#FF0000"),
+    "Uruguay": ("#FFFFFF", "#0038A8", "#FCD116"), "Monaco": ("#CE1126", "#FFFFFF", "#FFFFFF"),
+    "Turkey": ("#E30A17", "#FFFFFF", "#FFFFFF"), "Indonesia": ("#FF0000", "#FFFFFF", "#FFFFFF"),
+    "Peru": ("#D91023", "#FFFFFF", "#FFFFFF"), "Romania": ("#002B7F", "#FCD116", "#CE1126"),
+    "Saudi Arabia": ("#006C35", "#FFFFFF", "#FFFFFF"), "Iceland": ("#02529C", "#FFFFFF", "#DC1E35"),
+    "Slovakia": ("#FFFFFF", "#0B4EA2", "#EE1C25"), "Slovenia": ("#FFFFFF", "#005DA4", "#ED1C24"),
+    "Croatia": ("#FF0000", "#FFFFFF", "#171796"), "Serbia": ("#C6363C", "#FFFFFF", "#0C4076"),
+    "Luxembourg": ("#00A1DE", "#FFFFFF", "#EF3340"), "Estonia": ("#0072CE", "#FFFFFF", "#000000"),
+    "Latvia": ("#9E3039", "#FFFFFF", "#FFFFFF"), "Lithuania": ("#FDB913", "#006A44", "#C1272D"),
+    "Dominican Republic": ("#002D62", "#FFFFFF", "#CE1126"), "Cuba": ("#002A8F", "#FFFFFF", "#CF142B"),
+    "Jamaica": ("#009B3A", "#FED100", "#000000"), "Costa Rica": ("#002B7F", "#FFFFFF", "#CE1126"),
+    "Panama": ("#FFFFFF", "#005293", "#D21034"), "Guatemala": ("#4997D0", "#FFFFFF", "#FFFFFF"),
+    "Vietnam": ("#DA251D", "#FFFF00", "#FFFF00"), "Singapore": ("#EF3340", "#FFFFFF", "#FFFFFF"),
+    "Taiwan": ("#FE0000", "#FFFFFF", "#000095"), "Qatar": ("#8A1538", "#FFFFFF", "#FFFFFF"),
+    "Bahrain": ("#CE1126", "#FFFFFF", "#FFFFFF"), "Egypt": ("#CE1126", "#FFFFFF", "#000000"),
+    "Morocco": ("#C1272D", "#FFFFFF", "#006233"), "Nigeria": ("#008751", "#FFFFFF", "#FFFFFF"),
+    "Kenya": ("#000000", "#FFFFFF", "#BB0000"),
 }
 
 
@@ -50662,3 +51433,241 @@ def car_generations_overview():
                          for k in feats if k in CAR_GEN_FEATURES],
         })
     return gens
+
+
+# =============================================================================
+# Most Popular Driver (NMBeta-0.0.17.3)
+# =============================================================================
+# Every Cup driver has a fan base (0-100, driver_popularity). It's earned by
+# winning, a racing family, being a woman in the sport and a personality
+# of their own -- and, like Bill Elliott, Dale Jr. or Chase Elliott, once
+# fans have picked a favorite they stick with him: a fan base grows fast
+# and fades slowly, and the reigning winner gets a head start in the vote.
+# Award only: popularity changes nothing on track or in the bank.
+driver_popularity = {}             # name -> fan base (0-100)
+real_mpd_names = {}                # REAL_MPD_HISTORY, copied once a driver is renamed
+most_popular_driver_history = {}   # year -> {"driver": name, "top5": [names]}
+
+MPD_SUFFIX = " NASCAR Cup Series Most Popular Driver"
+MPD_MIN_STARTS = 10
+MPD_INCUMBENT_BONUS = 10
+MPD_PAST_WIN_BONUS = 2             # per past award, up to MPD_PAST_WIN_CAP
+MPD_PAST_WIN_CAP = 8
+MPD_FEMALE_BONUS = 20
+
+REAL_MPD_HISTORY = {
+    1949: "Curtis Turner", 1952: "Lee Petty", 1953: "Lee Petty", 1954: "Lee Petty", 1955: "Tim Flock",
+    1956: "Curtis Turner", 1957: "Fireball Roberts", 1958: "Glen Wood", 1959: "Jack Smith", 1960: "Rex White",
+    1961: "Joe Weatherly", 1962: "Richard Petty", 1963: "Fred Lorenzen", 1964: "Richard Petty",
+    1965: "Fred Lorenzen", 1966: "Darel Dieringer", 1967: "Cale Yarborough", 1968: "Richard Petty",
+    1969: "Bobby Isaac", 1970: "Richard Petty", 1971: "Bobby Allison", 1972: "Bobby Allison",
+    1973: "Bobby Allison", 1974: "Richard Petty", 1975: "Richard Petty", 1976: "Richard Petty",
+    1977: "Richard Petty", 1978: "Richard Petty", 1979: "David Pearson", 1980: "Bobby Allison",
+    1981: "Bobby Allison", 1982: "Bobby Allison", 1983: "Bobby Allison",
+    **{y: "Bill Elliott" for y in (1984, 1985, 1986, 1987, 1988)},
+    1989: "Darrell Waltrip", 1990: "Darrell Waltrip",
+    **{y: "Bill Elliott" for y in range(1991, 2001)},
+    2001: "Dale Earnhardt", 2002: "Bill Elliott",
+    **{y: "Dale Earnhardt Jr." for y in range(2003, 2018)},
+    **{y: "Chase Elliott" for y in range(2018, 2026)},
+    2026: "Kyle Busch",
+}
+
+# Today's real drivers' fan bases when a league opens (everyone else's is
+# worked out from their record).
+REAL_POPULARITY_SEED = {
+    "Chase Elliott": 95, "Ryan Blaney": 76, "Kyle Larson": 72, "Bubba Wallace": 72, "Shane van Gisbergen": 70,
+    "Connor Zilisch": 68, "Denny Hamlin": 66, "Joey Logano": 64, "Ross Chastain": 64, "Brad Keselowski": 62,
+    "Christopher Bell": 62, "William Byron": 62, "Carson Hocevar": 60, "Chase Briscoe": 60, "Tyler Reddick": 58,
+    "Alex Bowman": 58, "Austin Dillon": 56, "Ty Gibbs": 56, "Daniel Suarez": 58, "Jimmie Johnson": 66,
+    "Erik Jones": 52, "Ricky Stenhouse Jr.": 54, "AJ Allmendinger": 54, "Kyle Busch": 70, "Corey Heim": 54,
+}
+# Real drivers from racing families (their family's standing with fans).
+REAL_RACING_FAMILY_APPEAL = {
+    "Chase Elliott": 15, "Dale Earnhardt Jr.": 15, "Kyle Petty": 15, "Adam Petty": 15, "Ryan Blaney": 9,
+    "Harrison Burton": 9, "Jeb Burton": 8, "Austin Dillon": 8, "Ty Dillon": 8, "Ty Gibbs": 8,
+    "John Hunter Nemechek": 7, "Todd Gilliland": 6, "Brad Keselowski": 5, "Chase Briscoe": 4, "Cole Custer": 4,
+    "Austin Cindric": 5, "Cody Ware": 4, "Kaz Grala": 4, "Kyle Busch": 3, "Kurt Busch": 3, "Bill Elliott": 3,
+}
+
+DRIVER_RENAME_STATE_VARS += ["real_mpd_names", "driver_popularity", "most_popular_driver_history"]
+
+
+def mpd_winner(year):
+    """The year's Most Popular Driver: the league's vote, or real life's
+    before the league began."""
+    rec = (most_popular_driver_history or {}).get(year) or (most_popular_driver_history or {}).get(str(year))
+    if rec:
+        return rec.get("driver") if isinstance(rec, dict) else rec
+    if year in REAL_MPD_HISTORY and is_real_life_history_year(year):
+        return (real_mpd_names or REAL_MPD_HISTORY).get(year)
+    return None
+
+
+def mpd_award_years():
+    """{year: winner} for every awarded season, real and league."""
+    years = {y for y in REAL_MPD_HISTORY if is_real_life_history_year(y)}
+    years |= {int(y) for y in (most_popular_driver_history or {})}
+    out = {}
+    for y in sorted(years):
+        w = mpd_winner(y)
+        if w:
+            out[y] = w
+    return out
+
+
+def mpd_years(driver_name):
+    return [y for y, w in mpd_award_years().items() if w == driver_name]
+
+
+def _driver_record_any(name):
+    return (get_driver_data(name)
+            or next((p for p in prospects if p.get("name") == name), None)
+            or next((r for r in retired_drivers_history if r.get("name") == name), None) or {})
+
+
+def _popularity_charisma(name):
+    """A driver's own personality with fans (stable for the career)."""
+    rng = random.Random(f"charisma:{league_rng_key()}:{name}")
+    return max(-12.0, min(12.0, rng.gauss(0, 6)))
+
+
+def _cup_career_wins(name, through=None):
+    return sum((row or {}).get("wins", 0) or 0 for y, row in (driver_yearly_stats.get(name) or {}).items()
+               if through is None or int(y) <= through)
+
+
+def _cup_titles_through(name, year):
+    return [y for y in cup_title_years(name) if int(y) <= year]
+
+
+def _family_appeal(name, year=None):
+    year = current_year if year is None else year
+    appeal = REAL_RACING_FAMILY_APPEAL.get(name, 0)
+    rec = _driver_record_any(name)
+    father = rec.get("father")
+    if father:
+        f_wins = _cup_career_wins(father, year)
+        f_titles = len(_cup_titles_through(father, year))
+        f_mpd = any(y <= year for y in mpd_years(father))
+        if f_mpd or f_titles:
+            appeal = max(appeal, 15)
+        elif f_wins >= 10:
+            appeal = max(appeal, 12)
+        else:
+            appeal = max(appeal, 8)
+    brothers = rec.get("brothers") or []
+    if isinstance(brothers, str):
+        brothers = [brothers]
+    if brothers:
+        appeal += 5 if any(_cup_career_wins(b, year) for b in brothers) else 3
+    return appeal
+
+
+def _popularity_target(name, year):
+    """What a driver's fan base is heading toward after `year`."""
+    row = (driver_yearly_stats.get(name) or {}).get(year) or {}
+    wins = row.get("wins", 0) or 0
+    season = (min(wins, 8) * 3 + (row.get("top5", 0) or 0) * 0.5 + (row.get("top10", 0) or 0) * 0.25
+              + min(3.0, (row.get("laps_led", 0) or 0) / 500.0) + (3 if row.get("made_chase") else 0)
+              + (12 if year in cup_title_years(name) else 0))
+    titles = len(_cup_titles_through(name, year))
+    career = min(14.0, _cup_career_wins(name, year) * 0.25) + min(10.0, titles * 3.0)
+    rec = _driver_record_any(name)
+    target = 30 + season * 0.9 + career + _family_appeal(name, year) + _popularity_charisma(name)
+    if rec.get("gender") == "female":
+        target += MPD_FEMALE_BONUS
+    if (rec.get("age") or 99) - (current_year - year) <= 25 and wins and name not in _retired_names():
+        target += 4   # a young winner is the new thing
+    return max(5.0, min(100.0, target))
+
+
+def _retired_names():
+    return {r.get("name") for r in retired_drivers_history if r.get("name")}
+
+
+def ensure_mpd_history():
+    """An older save: hold the votes for the seasons it already finished
+    (from their real results), so the award has no gap."""
+    done = {int(y) for y in most_popular_driver_history}
+    finished = sorted(int(y) for y in standings_history if int(y) < current_year and standings_history[y])
+    if not finished or finished[-1] in done:
+        return
+    driver_popularity.clear()
+    most_popular_driver_history.clear()
+    first = finished[0]
+    for name, years in driver_yearly_stats.items():
+        if name in REAL_POPULARITY_SEED and first in (years or {}):
+            driver_popularity[name] = float(REAL_POPULARITY_SEED[name])
+    for y in finished:
+        update_popularity_and_vote_mpd(y)
+
+
+def seed_driver_popularity():
+    """Fan bases for everyone racing in Cup, the first time they're needed
+    (a new league, or an older save)."""
+    if driver_popularity:
+        return
+    year = current_year - 1
+    for d in drivers:
+        name = d.get("name")
+        if not name:
+            continue
+        if name in REAL_POPULARITY_SEED:
+            driver_popularity[name] = float(REAL_POPULARITY_SEED[name])
+        else:
+            driver_popularity[name] = round(_popularity_target(name, year) * 0.85, 2)
+
+
+def update_popularity_and_vote_mpd(year):
+    """Season's end: fan bases move toward what each Cup driver earned, then
+    the fans vote. Runs once per season."""
+    if year in most_popular_driver_history:
+        return None
+    if year == current_year:
+        ensure_mpd_history()
+    seed_driver_popularity()
+    last = mpd_winner(year - 1)
+    recent = {mpd_winner(y) for y in (year - 1, year - 2, year - 3)}
+    eligible = []
+    for name, years in driver_yearly_stats.items():
+        row = (years or {}).get(year)
+        if not row or not (row.get("starts", 0) or 0):
+            continue
+        target = _popularity_target(name, year)
+        pop = driver_popularity.get(name)
+        if pop is None:
+            pop = target * 0.75
+        elif target > pop:
+            pop += (target - pop) * 0.4
+        else:
+            pop += (target - pop) * (0.07 if name in recent else 0.15)
+        driver_popularity[name] = round(max(1.0, min(100.0, pop)), 2)
+        if (row.get("starts", 0) or 0) >= MPD_MIN_STARTS:
+            eligible.append(name)
+    if not eligible:
+        return None
+    rng = random.Random(f"mpd:{league_rng_key()}:{year}")
+    past = {}
+    for y, w in mpd_award_years().items():
+        if y < year:
+            past[w] = past.get(w, 0) + 1
+    votes = {}
+    for name in eligible:
+        v = driver_popularity[name] + min(MPD_PAST_WIN_CAP, past.get(name, 0) * MPD_PAST_WIN_BONUS)
+        if name == last:
+            v += MPD_INCUMBENT_BONUS
+        votes[name] = v + rng.gauss(0, 5)
+    ranked = sorted(votes, key=lambda n: -votes[n])
+    most_popular_driver_history[year] = {"driver": ranked[0], "top5": ranked[:5]}
+    return ranked[0]
+
+
+def popularity_rating(name):
+    """A fan base on the ratings' scale (for the stars), or None."""
+    ensure_mpd_history()
+    seed_driver_popularity()
+    pop = (driver_popularity or {}).get(name)
+    if pop is None:
+        return None
+    return int(round(60 + pop * 0.39))

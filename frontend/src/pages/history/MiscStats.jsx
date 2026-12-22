@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import StarRating from '../../components/StarRating';
 import { api } from '../../api/client';
 import { useApiData, useSeriesInfo } from '../../api/useApiData';
 import { Loading, ErrorBox, EmptyState } from '../../components/Common';
@@ -27,6 +28,7 @@ const MISC_TABS = [
   '1-2 Finishes',
   'Regular Season Champs',
   'Other Format Champions',
+  'Most Popular Driver',
   'Points Leaders',
   'Car Generations',
   'Pole Awards',
@@ -1134,6 +1136,78 @@ function RegularSeasonChamps() {
 // Who'd have won each Cup title under the two championship formats the
 // league isn't using (Full Season, Chase, Playoffs), replayed from the
 // season's results.
+function MostPopularDriver() {
+  const { data, error, loading } = useApiData(() => api.historyMiscMostPopularDriver(), []);
+  const [dir, setDir] = useYearSort();
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} />;
+  if (!data || data.rows.length === 0) return <EmptyState>No Most Popular Driver has been voted yet.</EmptyState>;
+  // Real-life winners from before the game have no page to open.
+  const name = (r) => (r.linked ? <DriverNameLink name={r.driver} onOpen={openDriver} /> : r.driver);
+  const who = (r) => (
+    <span style={{ whiteSpace: 'nowrap' }}>
+      {r.number !== null && r.number !== undefined && r.number !== '' && (
+        <><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" />{' '}</>
+      )}
+      {name(r)}
+    </span>
+  );
+  return (
+    <div>
+      <div>
+        <div>
+          <div className="section-heading">WINNERS</div>
+          <YearSortToggle dir={dir} onChange={setDir} />
+          <div className="table-scroll" style={{ maxHeight: '32rem', overflowY: 'auto' }}>
+            <table className="freeze-year">
+              <thead><tr><th>Year</th><th>Driver</th></tr></thead>
+              <tbody>
+                {sortByYear(data.rows, dir).map((r) => (
+                  <tr key={r.year}><td>{r.year}</td><td>{who(r)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div style={{ marginTop: '1.5rem' }}>
+          <div className="section-heading">MOST AWARDS</div>
+          <table>
+            <thead><tr><th>Driver</th><th>Awards</th><th>Years</th></tr></thead>
+            <tbody>
+              {data.leaders.map((t) => (
+                <tr key={t.driver}>
+                  <td>{name(t)}</td>
+                  <td>{t.awards}</td>
+                  <td className="muted">{t.first === t.last ? t.first : `${t.first}\u2013${t.last}`}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {data.favorites.length > 0 && (
+            <>
+              <div className="section-heading" style={{ marginTop: '1rem' }}>FAN FAVORITES TODAY</div>
+              <table>
+                <thead><tr><th>Driver</th><th>Popularity</th><th>Awards</th></tr></thead>
+                <tbody>
+                  {data.favorites.map((f) => (
+                    <tr key={f.driver}>
+                      <td>{who(f)}</td>
+                      <td><StarRating value={f.popularity} /></td>
+                      <td>{f.awards || '--'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </div>
+      </div>
+      <Modals />
+    </div>
+  );
+}
+
 function OtherFormatChampions() {
   const { data, error, loading } = useApiData(() => api.historyMiscOtherFormatChampions(), []);
   const [dir, setDir] = useYearSort();
@@ -1802,6 +1876,7 @@ const MISC_COMPONENTS = {
   'Female Drivers': FemaleDrivers,
   'Regular Season Champs': RegularSeasonChamps,
   'Other Format Champions': OtherFormatChampions,
+  'Most Popular Driver': MostPopularDriver,
   'Car Generations': CarGenerations,
   'Points Leaders': PointsLeaders,
   'Pole Awards': PoleAwards,

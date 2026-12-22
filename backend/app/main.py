@@ -2013,6 +2013,14 @@ def history_misc_other_format_champions():
         return api.api_misc_other_format_champions()
 
 
+@app.get("/api/history/misc/most-popular-driver")
+def history_misc_most_popular_driver():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_misc_most_popular_driver()
+
+
 @app.get("/api/history/misc/car-generations")
 def history_misc_car_generations():
     require_active_game()

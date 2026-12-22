@@ -115,6 +115,9 @@ STATE_VARS = [
     "driver_timeline_notes",
     "car_generation_features",
     "car_generation_names",
+    "driver_popularity",
+    "real_mpd_names",
+    "most_popular_driver_history",
     "track_location_overrides",
     "manufacturers_challenge_tracks",
     "manufacturer_color_overrides",
@@ -259,6 +262,9 @@ STATE_VARS = [
 # engine's pristine defaults (not whatever the previously loaded game left
 # in the module).
 SNAPSHOT_DEFAULT_VARS = {
+    "driver_popularity",
+    "real_mpd_names",
+    "most_popular_driver_history",
     "car_generation_features",
     "car_generation_names",
     "series_settings",
@@ -340,6 +346,8 @@ INT_KEYED_DICT_VARS = {
     "race_winner_history",
     "lower_series_race_archive",
     "season_recap_history",
+    "most_popular_driver_history",
+    "real_mpd_names",
     "schedule_change_history",
     "silly_season_history",
     "manufacturer_change_history",
