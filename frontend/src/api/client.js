@@ -356,6 +356,7 @@ export const api = {
 
   // Standings / Schedule
   standings: () => get('/api/standings'),
+  standingsExtra: (kind, year) => get(`/api/standings/extra?kind=${kind}${year ? `&year=${year}` : ''}`),
   nonChaseStandings: () => get('/api/standings/non-chase'),
   chaseStats: () => get('/api/standings/chase-stats'),
   schedule: () => get('/api/schedule'),

@@ -5,6 +5,7 @@ import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, EmptyState } from '../components/Common';
 import SaveNamePrompt from '../components/SaveNamePrompt';
+import SortTable from '../components/SortTable';
 
 function formatTimestamp(iso) {
   try {
@@ -198,7 +199,7 @@ export default function SavesPage() {
         {saves && saves.length === 0 && <EmptyState>No saves yet. Start a league and save it to see it here.</EmptyState>}
         {saves && saves.length > 0 && (
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead>
                 <tr><th>Save Name</th><th>Year</th><th>Race</th><th>Last Saved</th><th></th></tr>
               </thead>
@@ -237,7 +238,7 @@ export default function SavesPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         )}
       </div>

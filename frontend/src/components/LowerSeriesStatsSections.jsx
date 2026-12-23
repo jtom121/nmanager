@@ -2,6 +2,7 @@ import React from 'react';
 import NumberBadge from './NumberBadge';
 import CareerTotalsLine from './CareerTotalsLine';
 import { useSeriesInfo } from '../api/useApiData';
+import SortTable from './SortTable';
 
 // Every lower series a driver may have raced -- shown even if the series has
 // since been turned off (a driver's stats there stay on their page).
@@ -51,7 +52,7 @@ export default function LowerSeriesStatsSections({ rows, totals }) {
             <div className="section-heading">{heading}</div>
             <CareerTotalsLine totals={totals && totals[series]} />
             <div className="table-scroll">
-              <table className="freeze-year">
+              <SortTable className="freeze-year">
                 <thead>
                   <tr>
                     <th>Year</th><th>#</th>{showPhases && <th>Conf.</th>}<th>Pts</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Pos</th>
@@ -73,7 +74,7 @@ export default function LowerSeriesStatsSections({ rows, totals }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortTable>
               {seriesRows.some((y) => y.in_progress) && (
                 <p className="muted" style={{ fontSize: '0.85rem', margin: '0.25rem 0 0' }}>* season in progress</p>
               )}

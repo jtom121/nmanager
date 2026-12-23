@@ -6,6 +6,7 @@ import NumberBadge from './NumberBadge';
 import StarRating from './StarRating';
 import { DriverNameLink } from './DriverCardModal';
 import { TeamNameLink } from './TeamCardModal';
+import SortTable from './SortTable';
 
 /** Clickable manufacturer name, matching DriverNameLink/TeamNameLink.
  * Without onOpen it opens the app-wide manufacturer pop-up
@@ -120,7 +121,7 @@ export default function ManufacturerCardModal({ manufacturer, onClose, onOpenDri
               <div>
                 <div className="section-heading">CURRENT DRIVERS</div>
                 <div className="table-scroll" style={{ maxHeight: '16.25rem', overflowY: 'auto' }}>
-                  <table>
+                  <SortTable>
                     <thead>
                       <tr><th>#</th><th>Driver</th><th>Team</th><th>Pts</th><th>Wins</th></tr>
                     </thead>
@@ -135,7 +136,7 @@ export default function ManufacturerCardModal({ manufacturer, onClose, onOpenDri
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortTable>
                 </div>
               </div>
             )}

@@ -4,6 +4,7 @@ import { useApiData, useSeriesInfo, refreshSeriesInfo } from '../api/useApiData'
 import { Loading, ErrorBox } from '../components/Common';
 import { useYearSort, sortByYear, YearSortToggle } from '../components/YearSort';
 import { ScheduleEditor } from './EditorPage';
+import SortTable from '../components/SortTable';
 
 function RulesPanel({ status, onRefresh }) {
   const [rules, setRules] = useState(status.rules);
@@ -103,7 +104,7 @@ function AuditLogPanel() {
       <div className="box-title">AUDIT LOG</div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>Year</th><th>Race</th><th>Action</th></tr></thead>
           <tbody>
             {entries.length === 0 && <tr><td colSpan={3} className="muted">No commissioner actions yet.</td></tr>}
@@ -115,7 +116,7 @@ function AuditLogPanel() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
@@ -360,7 +361,7 @@ function NationalitiesEditor({ row, countries, usStates, defaultShare, onSave, o
         Where the {row.name}'s newly generated drivers come from, as a share of each country. The shares are
         scaled to 100% when you save.
       </p>
-      <table style={{ maxWidth: '24rem' }}>
+      <SortTable style={{ maxWidth: '24rem' }}>
         <thead><tr><th>Country</th><th>%</th><th /></tr></thead>
         <tbody>
           {rows.map(([c, v], i) => (
@@ -372,7 +373,7 @@ function NationalitiesEditor({ row, countries, usStates, defaultShare, onSave, o
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
       <p className={Math.abs(total - 100) < 0.05 ? 'muted' : ''} style={{ margin: '0.25rem 0' }}>Total: {Math.round(total * 10) / 10}%</p>
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
         <select value={adding} onChange={(e) => setAdding(e.target.value)}>
@@ -451,7 +452,7 @@ function OwnCarScheduleEditor({ seriesKey, onClose }) {
         {' '}Untick a weekend to skip it (weekends already run stay as they were). Race names are set in the Editor's track editor.
       </p>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>Race</th><th>Week</th><th>Cup Race</th><th>{data.name}</th></tr></thead>
           <tbody>
             {data.weeks.map((w) => (
@@ -464,7 +465,7 @@ function OwnCarScheduleEditor({ seriesKey, onClose }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <ErrorBox error={saveError} />
       <div className="cta-row" style={{ marginTop: '0.75rem' }}>
@@ -1258,7 +1259,7 @@ function StartingDriversEditor({ detail, busy, call }) {
       )}
       {rows.length > 0 && (
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead><tr><th>Name</th><th>Age</th><th>Rating</th><th>Gender</th><th>Home</th><th>#</th><th /></tr></thead>
             <tbody>
               {rows.map((r) => (
@@ -1281,7 +1282,7 @@ function StartingDriversEditor({ detail, busy, call }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortTable>
         </div>
       )}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem', alignItems: 'flex-end', marginTop: '0.5rem' }}>
@@ -1417,7 +1418,7 @@ function CollegeEditor() {
       </div>
       <datalist id="college-tracks">{data.tracks.map((t) => <option key={t} value={t} />)}</datalist>
       <div className="table-scroll" style={{ maxHeight: '24rem', overflowY: 'auto' }}>
-        <table>
+        <SortTable>
           <thead><tr><th>Number</th><th>College</th><th>Conference</th><th>Location</th><th>Home Track</th><th>Type</th><th>Length (mi)</th><th>Color</th><th>Number Color</th><th /></tr></thead>
           <tbody>
             {shown.map(([c, i]) => (
@@ -1459,7 +1460,7 @@ function CollegeEditor() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
         <button type="button" className="opt-btn" onClick={() => setColleges((cs) => [...cs, blankCollege(filter === 'All' ? confNames[0] : filter)])}>Add College</button>
@@ -1472,7 +1473,7 @@ function CollegeEditor() {
         <>
           <div className="section-heading">THIS SEASON</div>
           <div className="table-scroll" style={{ maxHeight: '22rem', overflowY: 'auto' }}>
-            <table>
+            <SortTable>
               <thead><tr><th>Week</th><th>Conference</th><th>Race</th><th>Host</th></tr></thead>
               <tbody>
                 {data.schedule.map((r) => (
@@ -1493,7 +1494,7 @@ function CollegeEditor() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
           <p className="muted">Each season's schedule is drawn fresh from the colleges' home tracks; races already run can't change.</p>
         </>
@@ -1621,7 +1622,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
         <>
           <div className="section-heading">TRACKS</div>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>Track</th><th>Type</th><th>Length</th><th>Race</th><th>Laps</th><th /></tr></thead>
               <tbody>
                 {detail.tracks.length === 0 && <tr><td colSpan={6} className="muted">No tracks yet -- add one below.</td></tr>}
@@ -1636,7 +1637,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
           <div style={{ display: 'flex', gap: '0.375rem', flexWrap: 'wrap', alignItems: 'flex-end', margin: '0.5rem 0' }}>
             <label style={{ fontSize: '0.9rem' }}>Add:<br />
@@ -1676,7 +1677,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
             weekends are spread evenly across the Cup season; after that some of them move a few weeks each year. Leave a race's length blank to use the default from Settings.
           </p>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>#</th><th>Track</th><th>Length</th><th /></tr></thead>
               <tbody>
                 {rounds.length === 0 && <tr><td colSpan={4} className="muted">No races yet.</td></tr>}
@@ -1697,7 +1698,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
           <div style={{ display: 'flex', gap: '0.375rem', flexWrap: 'wrap', alignItems: 'flex-end', margin: '0.5rem 0' }}>
             <select value={addAt} onChange={(e) => setAddAt(e.target.value)}>
@@ -1725,7 +1726,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
               <div className="section-heading">RACE LENGTHS</div>
               <p className="muted" style={{ marginTop: 0 }}>Leave a race blank to use the default length from Settings.</p>
               <div className="table-scroll">
-                <table>
+                <SortTable>
                   <thead><tr><th>Week</th><th>Track</th><th>Length</th></tr></thead>
                   <tbody>
                     {(() => {
@@ -1740,7 +1741,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
                       ));
                     })()}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             </>
           )}
@@ -1755,14 +1756,14 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
         ? <p className="muted">No races this season.</p>
         : (
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>#</th><th>Cup week</th><th>Race</th></tr></thead>
               <tbody>
                 {detail.season.map((r) => (
                   <tr key={r.race_number}><td className="pos-num">{r.race_number}</td><td>{r.week}</td><td>{r.race_name}</td></tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         )}
       {!detail.builtin && !detail.has_raced && (

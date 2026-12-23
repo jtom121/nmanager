@@ -6,6 +6,7 @@ import { DriverNameLink } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import HofVoteModal from '../../components/HofVoteModal';
 import NumberBadge from '../../components/NumberBadge';
+import SortTable from '../../components/SortTable';
 
 function Plaque({ entry, knownNames, openDriver }) {
   const bio = entry.biography || {};
@@ -153,7 +154,7 @@ export default function HallOfFame() {
 
       {showAll && (
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead>
               <tr>
                 <th>#</th><th>Driver</th><th>Class</th>
@@ -183,7 +184,7 @@ export default function HallOfFame() {
                 );
               })}
             </tbody>
-          </table>
+          </SortTable>
         </div>
       )}
 

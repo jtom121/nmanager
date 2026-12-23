@@ -4,6 +4,7 @@ import { useApiData, useSeriesInfo } from '../../api/useApiData';
 import { Loading, ErrorBox } from '../../components/Common';
 import { DriverNameLink } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
+import SortTable from '../../components/SortTable';
 
 const SUB_TABS = [
   'Most Wins (Career)',
@@ -50,7 +51,7 @@ export default function AllTimeRecords() {
             <div className="box" key={title}>
               <div className="box-title">{title}</div>
               <div className="table-scroll">
-                <table>
+                <SortTable>
                   <thead>
                     <tr><th>#</th><th>Driver</th><th>Wins</th></tr>
                   </thead>
@@ -63,7 +64,7 @@ export default function AllTimeRecords() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             </div>
           ))}
@@ -84,7 +85,7 @@ export default function AllTimeRecords() {
                 <p className="muted">No champions yet.</p>
               ) : (
                 <div className="table-scroll">
-                  <table>
+                  <SortTable>
                     <thead>
                       <tr><th>#</th><th>Driver</th><th>Championships</th></tr>
                     </thead>
@@ -97,7 +98,7 @@ export default function AllTimeRecords() {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortTable>
                 </div>
               )}
             </div>
@@ -116,7 +117,7 @@ export default function AllTimeRecords() {
                 <p className="muted">No starts recorded yet.</p>
               ) : (
                 <div className="table-scroll">
-                  <table>
+                  <SortTable>
                     <thead>
                       <tr><th>#</th><th>Driver</th><th>Starts</th></tr>
                     </thead>
@@ -129,7 +130,7 @@ export default function AllTimeRecords() {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortTable>
                 </div>
               )}
             </div>

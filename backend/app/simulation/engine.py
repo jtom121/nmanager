@@ -6,6 +6,8 @@ import random
 import re
 import zlib
 
+from . import news_quotes
+
 #RACE SCHEDULE
 # The original 2026 schedule and reserve pools. Kept as they were: the
 # All-Star rotation's track list is built from them (saves store the
@@ -8109,6 +8111,29 @@ def start_lower_series_events(series, track, race_laps, scored, dnfs, variance, 
     return session
 
 
+def set_lower_series_lap_stats(series, race_slot, results, laps_led, race_laps, track_type):
+    """Laps led and laps down on each result row (left off when 0), for the
+    standings' Expand Stats. The laps down follow the Cup's pattern (see
+    assign_finish_lap_details), with their own seed: nothing else in the
+    race changes."""
+    rng = random.Random(f"laps-down:{league_salt()}{series}:{current_year}:{race_slot}")
+    (first_low, first_high), (most_low, most_high) = (
+        ((15, 22), (4, 14)) if track_type in SHORT_TRACK_LIKE_TYPES
+        else ((24, 33), (1, 4)) if track_type == "superspeedway"
+        else ((18, 27), (1, 8)) if track_type == "road_course" else ((19, 28), (1, 7)))
+    first, most, down = rng.randint(first_low, first_high), rng.randint(most_low, most_high), 0
+    for res in results:
+        led = laps_led.get(res["driver"], 0)
+        if led:
+            res["laps_led"] = led
+        if _result_is_dnf(res) or res.get("disqualified") or res["position"] < first:
+            continue
+        depth = (res["position"] - first + 1) / max(1, len(results) - first + 1)
+        down = max(down, round(depth * most + rng.choice((0, 0, 1))))
+        if down:
+            res["laps_down"] = min(down, max(0, race_laps - 1))
+
+
 def finish_lower_series_events(session, final_order, stage_winners, fastest_lap_driver):
     """Phase 2, once the finish is set: lead timeline, fastest lap, the
     lap-by-lap events and the post-race celebration and inspection."""
@@ -8607,6 +8632,7 @@ def _run_lower_series_race(series):
     # once the race events have handed out the laps led).
     laps_led = {r["driver"]: r.get("laps_led", 0) for r in (event_session or {}).get("race_results") or []}
     most_laps_name = max(laps_led, key=lambda n: laps_led[n]) if laps_led and max(laps_led.values()) > 0 else None
+    set_lower_series_lap_stats(series, race_slot, results, laps_led, race_laps, track.get("type"))
     for res in results:
         if not res.get("scores_points") or res.get("disqualified"):
             continue
@@ -8655,6 +8681,7 @@ def _run_lower_series_race(series):
         "full_results": results,
         "field_size": len(results),
         "race_laps": race_laps,
+        "lap_stats": True,
         "dnf_count": len(dnfs),
         "stage_winners": stage_winners,
         "bonus_points": bonus_points,
@@ -17655,20 +17682,23 @@ def build_standings_recap_article(sorted_standings):
 
 
 def build_points_battle_news(sorted_standings):
-    if sorted_standings and all(entry.get("points", 0) == 0 for entry in sorted_standings):
-        return _news_story("The points picture is still wide open as teams look for an early-season breakthrough.")
-
+    """A close fight for a spot that matters: the top five, or the last
+    Chase spots once the cut line is news."""
+    if not sorted_standings or all(entry.get("points", 0) == 0 for entry in sorted_standings):
+        return None
+    places = {1, 2, 3, 4, 5}
+    if news_bubble_season() and not chase_active:
+        places |= {CHASE_FIELD_SIZE - 1, CHASE_FIELD_SIZE}
     close_battles = []
     for i in range(len(sorted_standings) - 1):
         first = sorted_standings[i]
         second = sorted_standings[i + 1]
         gap = first["points"] - second["points"]
-        if gap <= 18:
-            place = i + 1
-            if place == 1:
-                position_text = "the points lead"
-            else:
-                position_text = f"{place}{get_ordinal_suffix(place)} in points"
+        place = i + 1
+        if place in places and 0 <= gap <= 18:
+            position_text = "the points lead" if place == 1 else f"{place}{get_ordinal_suffix(place)} in points"
+            if place == CHASE_FIELD_SIZE and place > 5:
+                position_text = f"the final {news_postseason_label()} spot"
             close_battles.append(
                 f"{first['driver']} and {second['driver']} are dead even in the battle for {position_text}, tied on points."
                 if gap == 0 else
@@ -17687,7 +17717,7 @@ def build_points_battle_news(sorted_standings):
         else:
             headline = f"{leader['driver']} enters the week leading {second['driver']} by {news_plural(gap2, 'point')} and {third['driver']} by {news_plural(gap3, 'point')}."
         return _news_story(headline, build_standings_recap_article(sorted_standings))
-    return _news_story("The points picture is still taking shape early in the season.")
+    return None
 
 
 
@@ -17815,8 +17845,8 @@ def build_chase_bubble_news(sorted_standings):
     if not news_chase_enabled():
         return None
     label = news_postseason_label()
-    if current_race == 0:
-        return _news_story(f"The {label} battle has not started yet, but teams know every point from Daytona forward could matter.")
+    if not news_bubble_season():
+        return None
     if chase_active:
         chase_entries = [entry for entry in sorted_standings if entry.get("driver") in chase_field]
         if len(chase_entries) >= 2:
@@ -17910,7 +17940,7 @@ def build_upcoming_race_news():
             return _news_story(headline, random.choice(versions))
     if track_type in SHORT_TRACK_LIKE_TYPES:
         headline = (f"Short-track tempers could flare in the {race_name}, especially among drivers fighting around the {news_postseason_label()} cutline."
-                    if news_chase_enabled() and 0 < current_race < REGULAR_SEASON_RACES else f"Short-track tempers could flare in the {race_name}.")
+                    if news_bubble_season() and 0 < current_race < REGULAR_SEASON_RACES else f"Short-track tempers could flare in the {race_name}.")
         eligible = list(get_news_eligible_driver_names())
         aggressive = sorted(drivers, key=lambda d: d.get("aggression", 0), reverse=True)
         aggressive = [d["name"] for d in aggressive if d.get("name") in eligible][:6]
@@ -18496,7 +18526,7 @@ def build_additional_realistic_news(sorted_standings):
                 ))
     # "Quietly consistent" isn't a multi-race winner (or the points leader).
     quiet_pool = [e for e in sorted_standings[1:10] if news_season_wins(e["driver"]) <= 1] if sorted_standings else []
-    if sorted_standings and len(sorted_standings) >= 10 and quiet_pool:
+    if sorted_standings and len(sorted_standings) >= 10 and quiet_pool and news_season_week() >= 8:
         climber = random.choice(quiet_pool)
         climber_pos = next((i + 1 for i, e in enumerate(sorted_standings) if e.get("driver") == climber["driver"]), None)
         options.append((
@@ -18512,7 +18542,7 @@ def build_additional_realistic_news(sorted_standings):
         # someone genuinely near the real bubble.
         bubble_window_start = max(0, CHASE_FIELD_SIZE - 8)
         bubble_window_end = min(len(sorted_standings), CHASE_FIELD_SIZE + 2)
-        if news_chase_enabled() and not chase_active and current_race < REGULAR_SEASON_RACES and bubble_window_end > bubble_window_start:
+        if news_bubble_season() and not chase_active and bubble_window_end > bubble_window_start:
             bubble_pick = random.choice(sorted_standings[bubble_window_start:bubble_window_end])
             options.append((
                 f"{bubble_pick['driver']} is trying to protect every point as the {news_postseason_label()} picture tightens.",
@@ -18525,7 +18555,7 @@ def build_additional_realistic_news(sorted_standings):
         # "Results haven't matched the effort lately": no top-10 in the last
         # three races.
         midpack_pool = [e for e in sorted_standings[12:20] if all(p > 10 for p in news_recent_finishes(e["driver"], 3))]
-        if len(sorted_standings) >= 20 and midpack_pool:
+        if len(sorted_standings) >= 20 and midpack_pool and news_season_week() >= 5:
             midpack_pick = random.choice(midpack_pool)
             team_name = get_driver_team_name(midpack_pick["driver"]) or "the team"
             options.append((
@@ -18628,7 +18658,7 @@ def build_additional_realistic_news(sorted_standings):
                     "\u201cWe built a program that travels well. That's been the goal from day one,\u201d a team representative said.",
                 ]
             ))
-        elif team_data.get("car_rating", 75) <= 76:
+        elif team_data.get("car_rating", 75) <= 76 and news_season_week() >= 8:
             options.append((
                 f"{team_data['name']} is searching for long-run speed as pressure builds from sponsors.",
                 [
@@ -18646,7 +18676,7 @@ def build_additional_realistic_news(sorted_standings):
         team_data = next((team for team in teams if team.get("name") == team_name), None)
         if team_data and driver.get("skill", 70) >= 86 and team_data.get("car_rating", 75) <= 80:
             high_skill_low_team.append((driver, team_data))
-    if high_skill_low_team:
+    if high_skill_low_team and silly_season_enabled and news_season_week() >= 12:
         driver, team_data = random.choice(high_skill_low_team)
         options.append((
             f"Garage insiders believe {driver['name']} could draw interest from stronger teams if {team_data['name']} cannot improve.",
@@ -20258,7 +20288,7 @@ def polish_news_text(text, nascar_race_names=None):
         text = text.replace("the " + name, name).replace("The " + name, name)
     text = _NEWS_SINGULAR_RE.sub(lambda m: "1 " + _NEWS_SINGULARS[m.group(1)], text)
     text = re.sub(r"(?<!\.)\.\.(?!\.)", ".", text)
-    text = re.sub(r"\b([Aa]) (?=(?:8|11|18|8\d)(?:st|nd|rd|th)\b)", lambda m: m.group(1) + "n ", text)
+    text = re.sub(r"\b([Aa]) (?=(?:8|11|18|8\d)(?:(?:st|nd|rd|th)\b|-))", lambda m: m.group(1) + "n ", text)
     text = re.sub(r"(?<=\w)s's\b", "s'", text)
     return text
 
@@ -21769,6 +21799,548 @@ def build_track_record_watch_news():
     return None
 
 
+# --- When stories can run, and what drivers say ---------------------------
+# Weeks here are races into a 36-race season; shorter and longer schedules
+# are scaled to match.
+
+def news_season_week():
+    """How far into the season it is, in races of a 36-race season."""
+    return current_race * 36 / max(1, len(schedule))
+
+
+def news_bubble_season():
+    """Who's in and who's out of the Chase is news for about the last ten
+    races of the regular season, and the Chase itself all the way through."""
+    if not news_chase_enabled():
+        return False
+    if chase_active:
+        return True
+    return REGULAR_SEASON_RACES * 0.6 <= current_race < REGULAR_SEASON_RACES
+
+
+# The earliest a story can run. Anything not listed can run any week (most
+# of those only have something to say when the season gives them a reason).
+NEWS_FIRST_WEEK = {
+    # Who's having what kind of season
+    "build_points_battle_news": 10, "build_multicar_internal_rivalry_news": 10, "build_teammate_order_news": 12,
+    "build_rookie_of_year_battle_news": 8, "build_manufacturer_battle_news": 8, "build_laps_led_leader_news": 8,
+    "build_stage_points_news": 10, "build_lower_series_spotlight_news": 8, "build_owner_driver_split_news": 12,
+    "build_multiple_win_season_watch_news": 8, "build_championship_window_news": 10, "build_playoff_format_news": 10,
+    "build_champion_defense_news": 10, "build_veteran_resurgence_news": 10, "build_sophomore_news": 10,
+    "build_bad_luck_news": 8, "build_manufacturer_drought_news": 10, "build_pole_conversion_news": 12,
+    "build_by_the_numbers_news": 6, "build_new_crew_chief_news": 7, "build_pit_crew_swap_news": 4,
+    # Silly Season talk
+    "build_hot_seat_news": 12, "build_contract_interest_news": 12, "build_contract_year_news": 12,
+    "build_free_agent_watch_news": 12, "build_retirement_news": 12, "build_manufacturer_switch_rumor_news": 12,
+    "build_team_expansion_news": 12, "build_charter_seller_news": 12, "build_inactive_team_charter_news": 12,
+    "build_new_investor_news": 10, "build_next_gen_prospect_hype_news": 8, "build_prospect_interest_news": 5,
+    "build_lower_rising_star_news": 12, "build_comeback_rumor_news": 8, "build_hof_ballot_preview_news": 24,
+}
+# Rumors start as a trickle in the late spring and pick up over the summer.
+NEWS_RUMOR_BUILDERS = {
+    "build_hot_seat_news", "build_contract_interest_news", "build_contract_year_news", "build_free_agent_watch_news",
+    "build_retirement_news", "build_manufacturer_switch_rumor_news", "build_team_expansion_news",
+    "build_charter_seller_news", "build_inactive_team_charter_news",
+}
+
+
+def _news_builder_name(builder):
+    """'build_hot_seat_news', also when it's wrapped in a lambda."""
+    if builder.__name__.startswith("build_"):
+        return builder.__name__
+    return next((n for n in builder.__code__.co_names if n.startswith("build_")), builder.__name__)
+
+
+def news_in_season(builder_name):
+    """Is it the right time of year for this story?"""
+    week = news_season_week()
+    if week < NEWS_FIRST_WEEK.get(builder_name, 0):
+        return False
+    if builder_name in NEWS_RUMOR_BUILDERS and week < 20:
+        return random.random() < 0.35 + 0.65 * (week - 12) / 8
+    return True
+
+
+def _recent_news_text():
+    """The text of the last several editions, to keep quotes from repeating."""
+    entries = list(nascar_news_history.values())[-14:] if nascar_news_history else []
+    return "\n".join(str(st.get("article") or "") for e in entries for st in e.get("stories") or [] if isinstance(st, dict)).replace("\u2019", "'")
+
+
+def _story_speaker(story, names):
+    """The driver a story is about: the first one its headline names, or
+    failing that, the first one in the article."""
+    for text in (str(story.get("headline") or ""), str(story.get("article") or "")):
+        found = [(text.find(n), -len(n), n) for n in names if n and n in text]
+        if found:
+            return min(found)[2]
+    return None
+
+
+def add_news_quotes(story, builder_name, recent=""):
+    """Swap a story's quotes for fresh versions, and give it one from a
+    driver when it doesn't have any. Standings updates don't get quotes."""
+    if not isinstance(story, dict):
+        return story
+    story = dict(story)
+    article = news_quotes.vary_quotes(story.get("article"), recent)
+    cup_names = get_news_eligible_driver_names()
+    names = set(cup_names) | {p.get("name") for p in prospects or []}
+    speaker = quote = None
+    who, options = news_quotes.ADDED_QUOTES.get(builder_name, (None, None))
+    if who == "driver":
+        speaker = _story_speaker(story, names)
+        if speaker and not news_quotes.quoted_by_name(article, [_ln(speaker)]):
+            quote = news_quotes.pick_fresh(options, recent)
+    elif who == "driver:any" or builder_name in news_quotes.RACE_WEEK_STORIES:
+        quoted = bool(article) and "\u201c" in article
+        if (who == "driver:any" and not quoted) or (quoted and not news_quotes.quoted_by_name(article, [_ln(n) for n in cup_names])):
+            ready = sorted(n for n in cup_names if not is_driver_injured(n) and not is_driver_suspended(n))
+            # A story about a team hears from one of its drivers.
+            team_name = next((tm.get("name") for tm in teams if tm.get("name") and tm["name"] in str(story.get("headline"))), None)
+            mates = [n for n in ready if team_name and get_driver_team_name(n) == team_name]
+            speaker = random.choice(mates or ready) if ready else None
+            quote = news_quotes.pick_fresh(options or (news_quotes.TEAM_QUOTES if mates else news_quotes.RACE_WEEK_QUOTES), recent)
+    elif who and not (article and "\u201c" in article):
+        speaker, quote = who, news_quotes.pick_fresh(options, recent)
+    if speaker and quote:
+        # The full name if the story hasn't mentioned this driver yet.
+        label = speaker if speaker == who or speaker not in f"{story.get('headline')} {article}" else _ln(speaker)
+        line = news_quotes.quote_paragraph(quote, label)
+        paras = article.split("\n\n") if article else [p for p in [_news_cup_season_line(speaker) if speaker != who else None] if p]
+        spot = next((i for i, p in enumerate(paras) if "\n" in p), len(paras))
+        paras.insert(min(spot, 1), line)
+        article = "\n\n".join(paras)
+    story["article"] = article
+    return story
+
+
+# --- Something unusual happened --------------------------------------------
+BIG_ONE_NEWS_CARS = 7            # a Cup wreck this big always makes the news
+BIG_ONE_OTHER_SERIES_CARS = 10
+UPSET_NEWS_DROUGHT = 72          # races since the winner's last win
+
+
+def _event_quote(kind, name, recent, verb="said"):
+    """A quote paragraph from this driver, for an EVENT_QUOTES kind."""
+    if not name:
+        return None
+    return news_quotes.quote_paragraph(news_quotes.pick_fresh(news_quotes.EVENT_QUOTES[kind], recent), _ln(name), verb)
+
+
+def _event_story(headline, paragraphs, category):
+    """A story that runs no matter what else is going on."""
+    story = _news_story(headline, paragraphs)
+    story["category"] = category
+    story["event"] = True
+    return story
+
+
+def _rolls_text(rolls):
+    return {1: "once", 2: "twice"}.get(rolls) or (f"{rolls} times" if rolls else "over")
+
+
+def race_winner_quote(winner):
+    """What last week's winner had to say, for the race report."""
+    return _event_quote("winner", winner, _recent_news_text())
+
+
+def _big_wreck_in(race, results, minimum):
+    """The biggest 'Big One' of a saved race: {"cars", "lap", "out"}."""
+    best = None
+    for ev in race.get("race_events") or []:
+        text = str(ev.get("text") or "")
+        m = re.search(r"(\d+) cars (?:involved|are caught up|collected)", text) or re.search(r"collects? (\d+) cars", text)
+        if "Big One" not in text or not m or int(m.group(1)) < minimum:
+            continue
+        if best is None or int(m.group(1)) > best["cars"]:
+            lap = ev.get("lap")
+            out = [r["driver"] for r in results if str(r.get("status") or "").startswith("DNF") and r.get("dnf_lap") == lap
+                   and r.get("driver") in text + " ".join(ev.get("drivers") or [])]
+            best = {"cars": int(m.group(1)), "lap": lap, "out": out}
+    return best
+
+
+def _photo_finish_paragraphs(row, race_name, passed, recent):
+    winner, second = row.get("winner"), row.get("runner_up")
+    margin = row.get("margin") or 0
+    third = row.get("third") if row.get("three_wide") else None
+    return [
+        random.choice([
+            f"They needed the camera to sort this one out. {winner} edged {second} by {margin:.3f} seconds in the {race_name}.",
+            f"After all those laps, the {race_name} came down to inches. {winner} beat {second} by {margin:.3f} seconds.",
+            f"Nobody in the grandstands knew who'd won. The replay said {winner}, by {margin:.3f} seconds over {second}.",
+        ]),
+        (f"{third} made it three-wide at the line and finished just {row.get('third_margin') or 0:.3f} seconds behind the winner." if third else None),
+        (f"{_ln(winner)} didn't have the lead until the last lap, when {get_pronoun(winner, 'subject')} got by {passed}." if passed else None),
+        _event_quote("photo_win", winner, recent),
+        _event_quote("photo_lose", second, recent),
+    ]
+
+
+def _flip_paragraphs(name, rolls, race_name, hurt, recent):
+    return [
+        random.choice([
+            f"There was a scary moment in the {race_name} when {name}'s car got upside down and rolled {_rolls_text(rolls)}.",
+            f"The garage went quiet during the {race_name} as {name}'s car left the ground and rolled {_rolls_text(rolls)} before coming to a stop.",
+            f"The replay is hard to watch. {name}'s car lifted off the track in the {race_name} and rolled {_rolls_text(rolls)}.",
+        ]),
+        (f"{_ln(name)} was hurt in the crash and taken to a local hospital." if hurt
+         else f"{_ln(name)} climbed out and was checked and released from the infield care center."),
+        None if hurt else _event_quote("flip", name, recent),
+        random.choice([
+            "NASCAR will take the car back to its R&D Center to study how it got airborne.",
+            "NASCAR said it will study the crash as part of its ongoing safety work.",
+            "NASCAR officials said they'll go over the car this week to see what can be learned from the crash.",
+        ]),
+    ]
+
+
+def _fight_story_parts(fight, track, race_name, recent):
+    """(headline, paragraphs) for {"text", "drivers"}."""
+    text = str(fight.get("text") or "").rstrip(".")
+    names = list(fight.get("drivers") or [])
+    paras = [
+        random.choice([
+            f"The racing was over at {track}, but not everybody was finished.",
+            f"The {race_name} didn't end at the checkered flag for everyone.",
+            f"Things got heated on pit road once the {race_name} was over.",
+        ]),
+        f"{text}.",
+    ]
+    if names:
+        paras.append(_event_quote("fight", names[0], recent))
+    if len(names) > 1:
+        paras.append(_event_quote("fight_other", names[1], recent))
+    paras.append(random.choice([
+        "NASCAR officials say they're reviewing what happened.",
+        "NASCAR said it would look at the video before deciding whether anybody hears from the league office.",
+        "NASCAR officials spoke with both teams afterward.",
+    ]))
+    return f"{text} at {track}.", paras
+
+
+def _big_wreck_paragraphs(wreck, race_name, winner, hurt, recent):
+    out = wreck["out"]
+    talkers = [n for n in out if n not in hurt]
+    random.shuffle(talkers)
+    if len(talkers) > 1 and _ln(talkers[0]) == _ln(talkers[1]):
+        talkers.pop(1)
+    first = _event_quote("big_one", talkers[0], recent) if talkers else None
+    second = _event_quote("big_one", talkers[1], recent + str(first)) if len(talkers) > 1 else None
+    return [
+        random.choice([
+            f"It only takes one. A {wreck['cars']}-car crash on lap {wreck['lap']} tore up the field in the {race_name}.",
+            f"Everybody in the garage was waiting for it, and it came on lap {wreck['lap']}. {wreck['cars']} cars were caught up in the biggest wreck of the {race_name}.",
+            f"Lap {wreck['lap']} of the {race_name} is going to keep the body shops busy. {wreck['cars']} cars were involved in the crash.",
+        ]),
+        (f"The day was over on the spot for {_join_list(out)}." if out else None),
+        first, second,
+        (f"{winner} went on to win the race." if winner else None),
+    ]
+
+
+def _injury_story_parts(row, race_name, series_text, recent):
+    name = row["driver"]
+    if row.get("career_ending"):
+        return (f"{name}'s career is over after the injuries {get_pronoun(name, 'subject')} suffered in the {series_text}{race_name}.", [
+            f"Doctors have advised {name} not to race again after a crash in the {race_name}.",
+            _event_quote("career_over", name, recent),
+            f"The garage is rallying around {_ln(name)} and {get_pronoun(name, 'possessive')} family."])
+    missed = row.get("races_missed", 1)
+    out_text = news_plural(missed, "race") if isinstance(missed, int) else str(missed)
+    sub_name = row.get("substitute")
+    return (f"{name} will miss {out_text} after being injured in the {series_text}{race_name}.", [
+        random.choice([
+            f"{name} was hurt in a crash in the {race_name} and is expected to be out for {out_text}.",
+            f"The news wasn't good for {name} this week. Doctors say {get_pronoun(name, 'subject')}'ll need to sit out {out_text} after a crash in the {race_name}.",
+        ]),
+        _event_quote("injury", name, recent),
+        (f"{sub_name} will fill in for {row.get('team') or 'the team'}." if sub_name and sub_name not in ("TBD", name)
+         else "The team will use a substitute driver in the meantime."),
+        f"{_ln(name)} won't be allowed to race in any series until doctors clear {get_pronoun(name, 'object')}."])
+
+
+def _suspension_story_parts(row, race_name, series_text, recent):
+    name, victim = row["driver"], row.get("victim")
+    races = row.get("races", row.get("length", 1))
+    races_text = news_plural(races, "race") if isinstance(races, int) else str(races)
+    off_track = row.get("reason") == "Off-track incident"
+    head = (f"NASCAR has suspended {name} for {races_text}" + (" after an off-track incident." if off_track
+            else f" for wrecking {victim} in the {series_text}{race_name}." if victim else f" after the {series_text}{race_name}."))
+    return head, [
+        ("NASCAR didn't go into detail, but said it won't tolerate what happened away from the track." if off_track else random.choice([
+            f"NASCAR looked at the video from the {race_name} and decided the contact was no accident.",
+            f"Rubbin' is racing, but NASCAR said what happened in the {race_name} went too far.",
+        ])),
+        _event_quote("suspended_off_track" if off_track else "suspended", name, recent),
+        _event_quote("victim", victim, recent) if victim and not off_track else None,
+        f"{_ln(name)} can't race in any NASCAR series until the suspension is served."]
+
+
+def build_cup_event_stories():
+    """Every unusual thing from last week's Cup race, each with its own
+    story: a first win or an upset, a photo finish, a win decided on the
+    last lap, flips, the Big One, a fight, injuries, suspensions and
+    disqualifications."""
+    race = _last_cup_race()
+    if not race or current_race < 1:
+        return []
+    recent = _recent_news_text()
+    results = race.get("results") or []
+    winner = race.get("winner")
+    track = race.get("track") or "the track"
+    race_name = race.get("race_name") or track
+    week = current_race - 1
+    number = str(race.get("race_number"))
+    mine = lambda r: r.get("year") == current_year and not r.get("series")
+    this_race = lambda r: mine(r) and str(r.get("race_number")) == number
+    injuries = [r for r in injury_history or [] if mine(r) and r.get("race_index") == week]
+    suspensions = [r for r in suspension_history or [] if mine(r) and r.get("race_index") == week]
+    hurt = {r["driver"] for r in injuries}
+    stories = []
+
+    # The winner nobody saw coming.
+    row = next((r for r in results if r.get("driver") == winner), {})
+    start = row.get("start")
+    if winner and race.get("first_time_winner"):
+        starts = _career(winner).get("starts", 0)
+        stories.append(_event_story(
+            random.choice([f"{winner} is a Cup Series winner for the first time after a breakthrough day at {track}.",
+                           f"First of many? {winner} gets {get_pronoun(winner, 'possessive')} first Cup win at {track}.",
+                           f"{winner} finally has that first Cup Series win." if starts >= 60 else f"{winner} breaks through for {get_pronoun(winner, 'possessive')} first Cup win at {track}."]),
+            [f"{winner} will never forget the {race_name}. " + (f"It took {news_plural(starts, 'start')}, but {_ln(winner)} is a Cup Series winner." if starts > 1 else f"{_ln(winner)} is a Cup Series winner."),
+             _event_quote("first_win", winner, recent),
+             (f"{_ln(winner)} started {_pos_text(start)} and drove the #{race.get('winner_number')} {row.get('team') or ''} car to Victory Lane.".replace("  ", " ") if isinstance(start, int) else None),
+             _news_cup_season_line(winner)], "FIRST WIN"))
+    elif winner:
+        races = _season_races()
+        before = next((e for e in (races[-2].get("standings_after") or []) if e.get("driver") == winner), {}) if len(races) >= 2 else {}
+        table = [e for e in (races[-2].get("standings_after") or [])] if len(races) >= 2 else []
+        # The saved table can stop short of the bottom of the standings.
+        place = before.get("position") or (len(table) + 1 if len(table) >= 22 else None)
+        since, won_before = 0, False
+        for _year, past in reversed(_all_cup_races()[:-1]):
+            if past.get("winner") == winner:
+                won_before = True
+                break
+            if any(r.get("driver") == winner for r in past.get("results") or []):
+                since += 1
+        if won_before and since >= UPSET_NEWS_DROUGHT:
+            kind = "upset"
+            head, why = f"{winner} ends a {since}-race drought with a win at {track}.", f"It had been {since} races since {winner} last stood in Victory Lane."
+        elif news_season_week() >= 8 and isinstance(place, int) and place >= 22:
+            kind = "upset"
+            head, why = f"Upset at {track}: {winner} came in {_pos_text(place)} in points and left with the trophy.", f"{winner} wasn't on many lists of drivers to watch in the {race_name}. {get_pronoun(winner, 'subject').capitalize()} came in {_pos_text(place)} in points."
+        elif isinstance(start, int) and start >= 30:
+            kind = "from_back"
+            head, why = f"From {_pos_text(start)} to Victory Lane: {winner} came from the back to win at {track}.", f"{winner} started the {race_name} {_pos_text(start)} and passed just about everybody on the way to the front."
+        else:
+            head = None
+        if head:
+            stories.append(_event_story(head, [why, _event_quote(kind, winner, recent), _news_cup_season_line(winner)], "UPSET"))
+
+    # How it finished.
+    passed = re.match(r"(.+) made a last-lap pass on (.+) for the win", str(race.get("last_lap_pass_note") or ""))
+    passed = passed.group(2) if passed and passed.group(1) == winner else None
+    if not passed:
+        # A lead change on the final lap counts, even without the note.
+        for ev in race.get("race_events") or []:
+            m = re.match(r"(.+?) passes (.+) for the lead", str(ev.get("text") or ""))
+            if m and ev.get("tag") == "Lead change" and ev.get("lap") == race.get("race_laps") and m.group(1) == winner:
+                passed = m.group(2)
+    photo = next((r for r in photo_finish_database or [] if this_race(r) and r.get("winner") == winner), None)
+    gift = re.match(r"Leader (.+) crashed on the last lap", str(race.get("final_lap_caution_note") or ""))
+    if photo:
+        margin, second = photo.get("margin") or 0, photo.get("runner_up")
+        stories.append(_event_story(
+            (f"Three-wide at the line: {winner} beats {second} and {photo.get('third')} in a photo finish at {track}." if photo.get("three_wide")
+             else random.choice([f"Photo finish at {track}: {winner} beats {second} by {margin:.3f} seconds.",
+                                 f"{winner} wins the {race_name} by a nose, {margin:.3f} seconds ahead of {second}.",
+                                 f"By {margin:.3f} seconds: {winner} beats {second} to the line at {track}."])),
+            _photo_finish_paragraphs(photo, race_name, passed, recent) + [_news_cup_season_line(winner)], "PHOTO FINISH"))
+    elif passed:
+        stories.append(_event_story(
+            random.choice([f"{winner} steals the {race_name} from {passed} on the last lap.",
+                           f"Last-lap thriller at {track}: {winner} gets by {passed} for the win.",
+                           f"{passed} had it won until the last lap. {winner} had other ideas."]),
+            [f"{passed} led the {race_name} with a lap to go. {winner} led it when it counted.",
+             _event_quote("pass_win", winner, recent), _event_quote("pass_lose", passed, recent), _news_cup_season_line(winner)], "LAST-LAP PASS"))
+    elif gift and gift.group(1) != winner:
+        loser = gift.group(1)
+        stories.append(_event_story(
+            f"{loser} wrecks from the lead on the last lap, and {winner} wins the {race_name}.",
+            [f"{loser} was less than a lap from winning the {race_name}. Then {get_pronoun(loser, 'possessive')} car was in the wall, the caution was out and {winner} was the winner.",
+             _event_quote("gift_lose", loser, recent) if loser not in hurt else None, _event_quote("gift_win", winner, recent), _news_cup_season_line(winner)], "LAST-LAP WRECK"))
+    elif race.get("final_lap_caution_note") and winner:
+        stories.append(_event_story(
+            f"A last-lap crash ends the {race_name} under caution, with {winner} out front.",
+            [f"Everybody was ready for a run to the checkered flag at {track}. They got a caution flag instead.",
+             f"{winner} was in the lead when the last-lap crash froze the field.",
+             _event_quote("yellow_win", winner, recent), _news_cup_season_line(winner)], "LAST-LAP WRECK"))
+
+    # Flips, all in one story.
+    flips = [r for r in flip_database or [] if this_race(r) and r.get("driver")]
+    if flips:
+        top = max(flips, key=lambda r: r.get("rolls") or 0)
+        name, rolls = top["driver"], top.get("rolls") or 0
+        is_hurt = name in hurt
+        paras = _flip_paragraphs(name, rolls, race_name, is_hurt, recent)
+        others = [r["driver"] for r in flips if r["driver"] != name]
+        if others:
+            paras.append(f"{_join_list(others)} also got upside down in the race.")
+        stories.append(_event_story(
+            (f"{name} is hurt after flipping {_rolls_text(rolls)} at {track}." if is_hurt else random.choice([
+                f"{name} walks away after flipping {_rolls_text(rolls)} at {track}.",
+                f"{name} is OK after a wild flip at {track}.",
+                f"Scary crash at {track}: {name}'s car rolls {_rolls_text(rolls)}."])), paras, "SCARY CRASH"))
+
+    wreck = _big_wreck_in(race, results, BIG_ONE_NEWS_CARS)
+    if wreck:
+        count = len(wreck["out"])
+        stories.append(_event_story(
+            random.choice([f"The Big One collects {wreck['cars']} cars at {track}" + (f" and ends the day for {count} of them." if count > 1 else "."),
+                           f"{wreck['cars']}-car crash changes the {race_name} on lap {wreck['lap']}.",
+                           f"Big wreck at {track}: {wreck['cars']} cars tangle on lap {wreck['lap']}."]),
+            _big_wreck_paragraphs(wreck, race_name, winner, hurt, recent), "THE BIG ONE"))
+
+    for ev in race.get("race_events") or []:
+        if ev.get("tag") == "Fight" and ev.get("text"):
+            stories.append(_event_story(*_fight_story_parts(ev, track, race_name, recent), "TEMPERS FLARE"))
+
+    for r in injuries:
+        stories.append(_event_story(*_injury_story_parts(r, r.get("race") or race_name, "", recent), "INJURY"))
+    for r in suspensions:
+        stories.append(_event_story(*_suspension_story_parts(r, r.get("race") or race_name, "", recent), "SUSPENSION"))
+    dq = build_post_race_dq_news()
+    if dq:
+        dq = add_news_quotes(dq, "build_post_race_dq_news", recent)
+        dq.update(category="OFFICIATING", event=True)
+        stories.append(dq)
+    return stories
+
+
+def _other_series_moments():
+    """[(how big a deal, story)] for last week outside the Cup Series."""
+    recent = _recent_news_text()
+    out = []
+    # The further from Cup, the less room it gets.
+    weight = {"national": 1.0, "truck": 0.97, "arca": 0.9}
+
+    def add(score, series, headline, paragraphs, category, driver=None):
+        lower = series in ALL_LOWER_SERIES_KEYS
+        paragraphs = list(paragraphs) + [_news_lower_line(driver, series) if lower and driver else None]
+        out.append((score * weight.get(series, 0.8), _event_story(headline, paragraphs, category)))
+
+    injuries = _last_week_history_rows(injury_history)
+    hurt = {r["driver"] for r in injuries}
+    for r in injuries:
+        label = _news_possessive(_news_series_label(r["series"])) + " "
+        add(100 if r.get("career_ending") else 70, r["series"], *_injury_story_parts(r, r.get("race") or "race last week", label, recent), "INJURY", r["driver"])
+    for r in _last_week_history_rows(suspension_history):
+        label = _news_possessive(_news_series_label(r["series"])) + " "
+        add(50, r["series"], *_suspension_story_parts(r, r.get("race") or "race last week", label, recent), "SUSPENSION", r["driver"])
+    for r in _last_week_history_rows(photo_finish_database):
+        label, margin = _news_series_label(r["series"]), r.get("margin")
+        if margin is None:
+            continue
+        add(60 + (0.03 - margin) * 500, r["series"],
+            random.choice([f"{r.get('winner')} beat {r.get('runner_up')} to the line by {margin:.3f} seconds in the {label} race at {r.get('track', 'the track')}.",
+                           f"Photo finish in the {label}: {r.get('winner')} edges {r.get('runner_up')} by {margin:.3f} seconds at {r.get('track', 'the track')}."]),
+            _photo_finish_paragraphs(r, r.get("race_name") or f"{label} race", None, recent), "PHOTO FINISH", r.get("winner"))
+    for r in _last_week_history_rows(flip_database):
+        label, name, rolls = _news_series_label(r["series"]), r.get("driver"), r.get("rolls") or 0
+        add(80 + min(rolls, 10), r["series"],
+            (f"{name} was hurt when {get_pronoun(name, 'possessive')} car flipped in the {label} race at {r.get('track', 'the track')}." if name in hurt
+             else random.choice([f"{name} walked away after flipping {_rolls_text(rolls)} in the {label} race at {r.get('track', 'the track')}.",
+                                 f"Scary crash in the {label}: {name}'s car rolls {_rolls_text(rolls)} at {r.get('track', 'the track')}."])),
+            _flip_paragraphs(name, rolls, r.get("race_name") or f"{label} race", name in hurt, recent), "SCARY CRASH", name)
+    for key, _slot, race in _last_week_other_series_races():
+        label, track = _news_series_label(key), race.get("track") or "the track"
+        race_name = race.get("race_name") or f"{label} race"
+        winner = ((race.get("results") or [{}])[0]).get("driver")
+        for fight in race.get("fights") or []:
+            if fight.get("text"):
+                head, paras = _fight_story_parts(fight, track, race_name, recent)
+                add(75, key, f"{label}: {head}", paras + [f"{winner} won the race." if winner else None], "TEMPERS FLARE")
+        wreck = _big_wreck_in(race, race.get("full_results") or race.get("results") or [], BIG_ONE_OTHER_SERIES_CARS)
+        if wreck:
+            add(48 + wreck["cars"], key, f"{wreck['cars']}-car crash takes out a big chunk of the {label} field at {track}." if len(wreck["out"]) >= 5
+                else f"The Big One collects {wreck['cars']} cars in the {label} race at {track}.",
+                _big_wreck_paragraphs(wreck, race_name, winner, hurt, recent), "THE BIG ONE")
+        for dq in race.get("disqualifications") or []:
+            name, finished = dq["driver"], dq.get("finished", 0)
+            add(78 if finished == 1 else 45, key,
+                (f"{name} won the {label} race at {track}, then lost it in post-race inspection." if finished == 1
+                 else f"{name} was disqualified from the {label} race at {track} after post-race inspection."),
+                [f"{name} crossed the line {ordinal(finished)}, but the car failed inspection and the result was taken away.",
+                 _event_quote("dq", name, recent),
+                 (f"{_ln(name)} was also docked {news_plural(dq['points_penalty'], 'point')} in the {label} standings." if dq.get("points_penalty") else None),
+                 (f"{winner} {'was handed' if finished == 1 else 'keeps'} the win." if winner and winner != name else None)], "OFFICIATING", name)
+        if winner and race.get("last_lap_pass"):
+            add(42, key, f"{winner} made a last-lap pass to win the {label} race at {track}.",
+                [f"{winner} waited until the final lap of the {race_name} to take the lead. It was the right time.",
+                 _event_quote("pass_win", winner, recent)], "LAST-LAP PASS", winner)
+        elif winner and (race.get("race_laps") or 0) > (race.get("scheduled_laps") or 10 ** 6):
+            extra = race["race_laps"] - race["scheduled_laps"]
+            add(30, key, f"{winner} won the {label} race at {track} in overtime, {news_plural(extra, 'lap')} past the scheduled distance.",
+                [f"A late caution sent the {race_name} into overtime, and {winner} got it done on the restart.",
+                 _event_quote("overtime", winner, recent)], "RACE RESULTS", winner)
+    return sorted(out, key=lambda o: -o[0])
+
+
+def build_other_series_event_story():
+    """The one biggest moment outside the Cup Series last week, if it was
+    big enough to always make the news."""
+    moments = _other_series_moments()
+    return moments[0][1] if moments and moments[0][0] >= 40 else None
+
+
+def build_other_series_small_moment_news():
+    """A smaller one (an overtime finish), when nothing bigger happened."""
+    moments = _other_series_moments()
+    if not moments or moments[0][0] >= 40:
+        return None
+    story = dict(moments[0][1])
+    story.pop("event", None)
+    return story
+
+
+def build_cup_overtime_news():
+    """The last Cup race went past its scheduled distance."""
+    race = _last_cup_race()
+    if not race or (race.get("race_laps") or 0) <= (race.get("scheduled_laps") or 10 ** 6):
+        return None
+    winner, extra = race.get("winner"), race["race_laps"] - race["scheduled_laps"]
+    return _news_story(
+        f"It took overtime to settle the {race.get('race_name')}, and {winner} came out on top.",
+        [f"A late caution pushed the race {news_plural(extra, 'lap')} past its scheduled distance.",
+         _event_quote("overtime", winner, _recent_news_text()), _news_cup_season_line(winner)])
+
+
+def _news_events_already_covered():
+    """An All-Star week gets a second edition; last week's events were in
+    the first."""
+    return any(e.get("year") == current_year and e.get("race_index") == current_race
+               and any(isinstance(st, dict) and st.get("event") for st in e.get("stories") or [])
+               for e in (nascar_news_history or {}).values())
+
+
+def news_event_stories():
+    """Last week's unusual events, ready to print: all of Cup's, then the
+    biggest one from the other series."""
+    if _news_events_already_covered():
+        return []
+    names = news_race_names_with_nascar_prefix()
+    out = []
+    for build in (build_cup_event_stories, lambda: [build_other_series_event_story()]):
+        try:
+            out += [polish_news_story(st, None, names) for st in build() if st]
+        except Exception:
+            continue
+    return out
+
+
 def generate_weekly_nascar_news(count=None, offseason_year=None):
     # After silly season runs, current_race is reset to 0 but the year has
     # already advanced -- check the *previous* year for offseason events.
@@ -21781,7 +22353,6 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
     # Stories about what just happened or what's special about this week
     # go first whenever they apply; the rest are shuffled.
     pinned_builders = [
-        ("OFFICIATING", build_post_race_dq_news),
         ("SILLY SEASON", build_announced_deal_news),
         ("EXHIBITION", build_special_event_news),
         ("CROWN JEWELS", build_crown_jewel_news),
@@ -21827,9 +22398,8 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
         ("RACE RESULTS", build_rear_start_recovery_news),
         ("STATS", build_fastest_lap_news),
         ("LOWER SERIES", build_lower_series_spotlight_news),
-        ("LOWER SERIES", build_other_series_wild_finish_news),
-        ("OFFICIATING", build_other_series_officiating_news),
-        ("INJURY", build_other_series_injury_news),
+        ("LOWER SERIES", build_other_series_small_moment_news),
+        ("RACE RESULTS", build_cup_overtime_news),
         ("INTERNATIONAL", build_international_series_news),
         ("SPECIAL EVENTS", build_special_series_preview_news),
         ("CHAMPIONSHIP", build_playoff_format_news),
@@ -21857,7 +22427,6 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
         ("STATS", build_pole_conversion_news),
         ("STATS", build_stage_points_news),
         ("RACE PREVIEW", build_road_ringer_news),
-        ("RACE RESULTS", build_last_lap_pass_news),
         ("SILLY SEASON", lambda: build_contract_year_news(sorted_standings)),
         ("STANDINGS", lambda: build_teammate_order_news(sorted_standings)),
         ("CAREER", lambda: build_veteran_resurgence_news(sorted_standings)),
@@ -21901,20 +22470,44 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
             ("BUSINESS", build_inactive_team_charter_news),
             ("BUSINESS", build_charter_value_news),
         ]
+    # Only what fits the time of year.
+    story_builders = [b for b in story_builders if news_in_season(_news_builder_name(b[1]))]
     random.shuffle(story_builders)
+    # The title fight leads the way at the end of the season.
+    races_left = len(schedule) - current_race
+    if news_season_week() >= 27 and (races_left <= 4 or random.random() < 0.5):
+        title = {"build_points_battle_news", "build_chase_bubble_news", "build_playoff_format_news"}
+        story_builders.sort(key=lambda b: _news_builder_name(b[1]) not in title)
+        kept = False
+        for b in [b for b in story_builders if _news_builder_name(b[1]) in title]:
+            # One of them is enough at the front; the rest take their chances.
+            if kept:
+                story_builders.remove(b)
+                story_builders.append(b)
+            kept = True
     target = count if count else random.choice([2, 3])
-    stories = []
-    seen = set()
+    # Something unusual always gets its story, on top of a regular week's.
+    stories = news_event_stories()
+    covered = {st.get("category") for st in stories}
+    if "SUSPENSION" in covered:
+        story_builders = [b for b in story_builders if b[1] is not build_suspension_news]
+    if "INJURY" in covered:
+        story_builders = [b for b in story_builders if b[1] is not build_injury_recovery_news]
+    if "TEMPERS FLARE" in covered:
+        story_builders = [b for b in story_builders if b[1] not in (build_feud_news, build_social_media_news)]
+    target = max(target, len(stories) + min(3, target))
+    recent_text = _recent_news_text()
+    seen = {st.get("headline") for st in stories}
     names = news_race_names_with_nascar_prefix()
-    # Don't run the same story two weeks in a row: skip anything whose
-    # headline opens the same way as one from the previous edition.
+    # Don't run the same story again right away: skip anything whose
+    # headline opens the same way as one from the last four editions.
     def opening(text):
         return " ".join(str(text or "").split()[:6]).lower()
     previous_openings = set()
     if nascar_news_history:
-        last_week = list(nascar_news_history.values())[-1]
-        if not (last_week.get("year") == current_year and last_week.get("race_index") == current_race and last_week.get("mode") in (None, "normal")):
-            previous_openings = {opening(st.get("headline")) for st in last_week.get("stories", []) if isinstance(st, dict)}
+        for edition in list(nascar_news_history.values())[-4:]:
+            if not (edition.get("year") == current_year and edition.get("race_index") == current_race and edition.get("mode") in (None, "normal")):
+                previous_openings |= {opening(st.get("headline")) for st in edition.get("stories", []) if isinstance(st, dict)}
     for category, builder in pinned_builders + story_builders:
         try:
             result = builder()
@@ -21926,7 +22519,7 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
         if headline and opening(polish_news_text(headline, names)) in previous_openings:
             continue
         if headline and headline not in seen and not story_mentions_open_driver(headline):
-            stories.append(polish_news_story(result, category, names))
+            stories.append(add_news_quotes(polish_news_story(result, category, names), _news_builder_name(builder), recent_text))
             seen.add(headline)
         if len(stories) >= target:
             break
@@ -31372,6 +31965,11 @@ def build_saved_race_result(session, race_index):
             saved_results[-1]["dq_finished"] = result.get("dq_finished")
         if result.get("fastest_lap"):
             saved_results[-1]["fastest_lap"] = True
+        # Laps completed (the standings' Expand Stats): only what isn't "all".
+        if _result_is_dnf(result) and result.get("dnf_lap"):
+            saved_results[-1]["dnf_lap"] = result["dnf_lap"]
+        elif result.get("laps_down"):
+            saved_results[-1]["laps_down"] = result["laps_down"]
         saved_results[-1]["owner_points"] = get_owner_race_points(session, result, position)
         owner_number = get_seat_owner_number(result.get("team"), result.get("number"))
         if owner_number is not None:
@@ -31388,6 +31986,7 @@ def build_saved_race_result(session, race_index):
         "track_length": session["track"].get("track_length", 0),
         "scheduled_laps": session.get("scheduled_laps", session["track"].get("laps", 0)),
         "race_laps": session.get("race_laps", session["track"].get("laps", 0)),
+        "lap_stats": True,
         "type": session["track"]["type"],
         "winner": winner,
         "winner_number": winner_entry.get("number", "?"),
@@ -42626,98 +43225,6 @@ def _last_week_history_rows(rows):
     return [r for r in rows or [] if r.get("series") and r.get("year") == current_year and r.get("week") == week]
 
 
-def build_other_series_wild_finish_news():
-    """Last week in another series: a photo finish, a flip, a fight, an
-    overtime finish or a last-lap pass for the win."""
-    options = []
-    for f in _last_week_history_rows(photo_finish_database):
-        label = _news_series_label(f["series"])
-        margin = f.get("margin")
-        if margin is not None:
-            options.append(_news_story(
-                f"{f.get('winner')} beat {f.get('runner_up')} to the line by {margin:.3f} seconds in the {label} race at {f.get('track', 'the track')}.",
-                [f"It doesn't get much closer than that. {f.get('winner')} edged {f.get('runner_up')} by {margin:.3f} seconds in the {f.get('race_name', label + ' race')}.",
-                 f"“I didn't know if we had it until they showed the replay,” {_ln(f.get('winner'))} said.",
-                 _news_lower_line(f.get('winner'), f["series"]) if f.get("series") in ALL_LOWER_SERIES_KEYS else None,
-                 _news_lower_top_line(f["series"]) if f.get("series") in ALL_LOWER_SERIES_KEYS else None]))
-    for f in _last_week_history_rows(flip_database):
-        label = _news_series_label(f["series"])
-        rolls = f.get("rolls", 0)
-        options.append(_news_story(
-            f"{f.get('driver')} walked away after {get_pronoun(f.get('driver'), 'possessive')} car flipped {news_plural(rolls, 'time')} in the {label} race at {f.get('track', 'the track')}.",
-            [f"There was a scary moment in the {f.get('race_name', label + ' race')} when {f.get('driver')}'s car got upside down and rolled {news_plural(rolls, 'time')}.",
-             f"“The safety equipment did its job,” {_ln(f.get('driver'))} said. “I'm sore, but I'm OK.”",
-             f"{_ln(f.get('driver'))} was checked and released from the infield care center, and NASCAR will study the crash as part of its ongoing safety work.",
-             _news_lower_line(f.get('driver'), f["series"]) if f.get("series") in ALL_LOWER_SERIES_KEYS else None]))
-    for key, _slot, race in _last_week_other_series_races():
-        label = _news_series_label(key)
-        winner = ((race.get("results") or [{}])[0]).get("driver")
-        for fight in race.get("fights") or []:
-            if fight.get("text"):
-                options.append(_news_story(f"Tempers flared after the {label} race at {race.get('track')}: {fight['text'][0].lower() + fight['text'][1:]}",
-                                           [fight["text"], "NASCAR officials say they are reviewing what happened after the checkered flag.",
-                                            "Fines or suspensions could follow once officials have looked at the video.",
-                                            (f"{winner} won the race." if winner else None)]))
-        if winner and (race.get("race_laps") or 0) > (race.get("scheduled_laps") or 10 ** 6):
-            options.append(_news_story(
-                f"{winner} won the {label} race at {race.get('track')} in overtime, {race['race_laps'] - race['scheduled_laps']} laps past the scheduled distance.",
-                [f"A late caution sent the {race.get('race_name', label + ' race')} into overtime, and {winner} got it done on the restart.",
-                 f"“You never know what you're going to get on those restarts. We got a good jump and that was it,” {_ln(winner)} said.",
-                 _news_lower_line(winner, key), _news_lower_top_line(key)]))
-        elif winner and race.get("last_lap_pass"):
-            options.append(_news_story(
-                f"{winner} made a last-lap pass to win the {label} race at {race.get('track')}.",
-                [f"{winner} didn't lead until the final lap of the {race.get('race_name', label + ' race')}, which is the only one that counts.",
-                 f"“I knew I had one shot at it and I had to make it stick,” {_ln(winner)} said.",
-                 _news_lower_line(winner, key), _news_lower_top_line(key)]))
-    return random.choice(options) if options else None
-
-
-def build_other_series_officiating_news():
-    """Last week's disqualifications or suspensions in the other series."""
-    options = []
-    for key, _slot, race in _last_week_other_series_races():
-        label = _news_series_label(key)
-        for dq in race.get("disqualifications") or []:
-            options.append(_news_story(
-                f"{dq['driver']} was disqualified from the {label} race at {race.get('track')} after post-race inspection.",
-                [f"{dq['driver']} crossed the line {ordinal(dq.get('finished', 0))}, but the car failed inspection and the result was taken away.",
-                 (f"{_ln(dq['driver'])} was also docked {news_plural(dq['points_penalty'], 'point')} in the {label} standings." if dq.get("points_penalty") else None),
-                 (f"{((race.get('results') or [{}])[0]).get('driver')} keeps the win." if ((race.get('results') or [{}])[0]).get('driver') not in (None, dq['driver']) else None),
-                 "The team said it disagrees with the call and is reviewing its options.",
-                 _news_lower_line(dq['driver'], key)]))
-    for row in _last_week_history_rows(suspension_history):
-        label = _news_series_label(row["series"])
-        races = row.get("races", row.get("length", 1))
-        options.append(_news_story(
-            f"NASCAR suspended {row['driver']} following the {_news_possessive(label)} {row.get('race') or 'race last week'}.",
-            [f"{row['driver']} will sit out {news_plural(races, 'race') if isinstance(races, int) else races}. A suspension keeps a driver out of every NASCAR series until it's served.",
-             row.get("reason"),
-             _news_lower_line(row["driver"], row["series"]) if row.get("series") in ALL_LOWER_SERIES_KEYS else None,
-             "The team can appeal, and will name a substitute driver in the meantime."]))
-    return random.choice(options) if options else None
-
-
-def build_other_series_injury_news():
-    """A driver hurt in another series' race last week."""
-    rows = _last_week_history_rows(injury_history)
-    if not rows:
-        return None
-    row = random.choice(rows)
-    name, label = row["driver"], _news_series_label(row["series"])
-    if row.get("career_ending"):
-        return _news_story(f"{name}'s career is over after the injuries {get_pronoun(name, 'subject')} suffered in the {_news_possessive(label)} {row.get('race') or 'race last week'}.",
-                           [f"Doctors have advised {name} not to race again.", f"The {label} garage is rallying around {_ln(name)} and {get_pronoun(name, 'possessive')} family.",
-                            _news_lower_line(name, row["series"]) if row.get("series") in ALL_LOWER_SERIES_KEYS else None])
-    missed = row.get("races_missed", 1)
-    return _news_story(
-        f"{name} will miss time after being injured in a crash in the {_news_possessive(label)} {row.get('race') or 'race last week'}.",
-        [f"{name} is expected to be out for {news_plural(missed, 'race') if isinstance(missed, int) else missed}, and won't race in any series until cleared.",
-         f"“I'll be back as soon as the doctors let me,” {_ln(name)} said.",
-         _news_lower_line(name, row["series"]) if row.get("series") in ALL_LOWER_SERIES_KEYS else None,
-         "The team will name a substitute driver for the races " + get_pronoun(name, 'subject') + " misses."])
-
-
 def build_international_series_news():
     """An International Series' points leader (and where they're from), or
     a foreign driver making noise in NASCAR."""
@@ -47010,20 +47517,6 @@ def build_road_ringer_news():
     if last:
         paras.append(f"{last['winner']} won here last year.")
     return _news_story(f"Road course ace {name} has {race.get('name')} circled on the calendar.", paras)
-
-
-def build_last_lap_pass_news():
-    """24. A last-lap pass for the win."""
-    race = _last_cup_race()
-    if not race or not race.get("last_lap_pass_note"):
-        return None
-    count = sum(1 for r in _season_races() if r.get("last_lap_pass_note"))
-    return _news_story(
-        f"Last-lap pass of the year? {race.get('winner')} stole it at {race.get('track')}.",
-        [str(race.get("last_lap_pass_note")),
-         f"It's the {_pos_text(count)} last-lap pass for the win this season." if count > 1 else "It's the first last-lap pass for the win this season.",
-         f"“I saw a hole and I went for it. You don't get many chances like that,” {_ln(race.get('winner'))} said.",
-         _news_cup_season_line(race.get("winner"))])
 
 
 def build_contract_year_news(sorted_standings=None):

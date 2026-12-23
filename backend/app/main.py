@@ -1181,6 +1181,14 @@ def standings():
         return api.api_standings()
 
 
+@app.get("/api/standings/extra")
+def standings_extra(kind: str = "cup", year: Optional[int] = None):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_standings_extra(kind, year)
+
+
 @app.get("/api/standings/non-chase")
 def non_chase_standings():
     require_active_game()

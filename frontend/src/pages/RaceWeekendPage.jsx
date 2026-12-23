@@ -30,6 +30,7 @@ export function shouldAutoWatch(autoWatch, result) {
 import { AllStarCard } from './AllStarPage';
 import { SpeedweeksCupCard } from './SpeedweeksPage';
 import { SpecialEventCard } from '../components/SpecialEvents';
+import SortTable from '../components/SortTable';
 
 /**
  * A National/Truck/ARCA entry list for the weekend: the exact field that
@@ -42,7 +43,7 @@ function LowerSeriesEntryList({ list, openDriver }) {
       <div className="box-title">{list.label.toUpperCase()}: {list.race_name.toUpperCase()} — ENTRY LIST</div>
       <p className="muted">{list.entries.length} cars entered &middot; <span className="open-car-dot" style={{ marginLeft: 0, marginRight: '0.35rem' }} />part-time</p>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>#</th><th>Driver</th><th>{college ? 'College' : 'Make'}</th></tr></thead>
           <tbody>
             {list.entries.map((e) => (
@@ -56,7 +57,7 @@ function LowerSeriesEntryList({ list, openDriver }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
@@ -105,7 +106,7 @@ function CupEntryList({ data, openDriver, openTeam, title }) {
         <span className="open-car-dot" style={{ marginLeft: 0, marginRight: '0.35rem' }} />open car
       </p>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead>
             <tr><th>#</th><th>Driver</th><th>Team</th>{showThrowbacks && <th>Throwback</th>}</tr>
           </thead>
@@ -130,7 +131,7 @@ function CupEntryList({ data, openDriver, openTeam, title }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
@@ -186,7 +187,7 @@ export function QualifyingWatch({ title, run, onDone, openDriver, doneLabel = 'S
         </div>
         <div className="race-events-scroll">
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Interval</th></tr></thead>
               <tbody>
                 {order.map((r, idx) => (
@@ -198,7 +199,7 @@ export function QualifyingWatch({ title, run, onDone, openDriver, doneLabel = 'S
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       </div>
@@ -218,7 +219,7 @@ function HeatRacesView({ heats, openDriver }) {
         {heats.map((h) => (
           <div key={h.heat} className="heat-box">
             <div className="section-heading">HEAT {h.heat}</div>
-            <table>
+            <SortTable>
               <thead><tr><th>Fin</th><th>#</th><th>Driver</th><th>St</th></tr></thead>
               <tbody>
                 {h.results.map((r) => (
@@ -233,7 +234,7 @@ function HeatRacesView({ heats, openDriver }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         ))}
       </div>
@@ -258,7 +259,7 @@ function StartingLineupView({ data, openDriver, openTeam }) {
         {data.dnq_results.length > 0 ? ` \u00b7 ${data.dnq_results.length} did not qualify` : ''}
       </p>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead>
             <tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th></tr>
           </thead>
@@ -280,7 +281,7 @@ function StartingLineupView({ data, openDriver, openTeam }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
 
       {data.dnq_results.length > 0 && (
@@ -342,7 +343,7 @@ export function RaceResultsView({ result, onViewFullResults, onNextRace, openDri
           )}
         </div>
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead>
               <tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th><th>Started</th><th>Pts</th></tr>
             </thead>
@@ -358,7 +359,7 @@ export function RaceResultsView({ result, onViewFullResults, onNextRace, openDri
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortTable>
         </div>
       </div>
 
@@ -705,7 +706,7 @@ function LowerLineupView({ data, title, openDriver }) {
       {data.qualifying_format === 'none' && <p style={{ marginTop: 0 }}>No qualifying -- the field lines up by points.</p>}
       <HeatRacesView heats={data.heats} openDriver={openDriver} />
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>{college ? 'College' : 'Make'}</th></tr></thead>
           <tbody>
             {data.lineup.map((r) => (
@@ -720,7 +721,7 @@ function LowerLineupView({ data, title, openDriver }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
@@ -975,7 +976,7 @@ function LowerSeriesStageTable({ title, rows, openDriver }) {
     <div>
       <div className="section-heading" style={{ fontSize: '1.1rem' }}>{title}</div>
       <div className="table-scroll">
-      <table>
+      <SortTable>
         <thead><tr><th>Pos</th><th>#</th><th>Driver</th></tr></thead>
         <tbody>
           {rows.map((r) => (
@@ -986,7 +987,7 @@ function LowerSeriesStageTable({ title, rows, openDriver }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
       </div>
     </div>
   );
@@ -1054,7 +1055,7 @@ export function LowerSeriesResultView({ result, openDriver, autoWatch = false, d
         />
       )}
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>Pos</th><th>#</th><th>Driver</th>{hasCollege && <th>College</th>}<th>Pts</th>{hasStatus && <th>Status</th>}</tr></thead>
           <tbody>
             {rows.map((r) => (
@@ -1068,7 +1069,7 @@ export function LowerSeriesResultView({ result, openDriver, autoWatch = false, d
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       {hasStages && (
         <div style={{ marginTop: '1rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(15rem, 1fr))', gap: '0.75rem' }}>

@@ -8,6 +8,7 @@ import NumberBadge from '../components/NumberBadge';
 import RaceResultSummary, { RaceEventsModal } from '../components/RaceResultSummary';
 import { RaceResultsView, EntryListView, QualifyingWatch, MultiEventCard } from './RaceWeekendPage';
 import { getSettings } from '../settings';
+import SortTable from '../components/SortTable';
 
 // Speedweeks on the Race Weekend page (NMBeta 0.0.8.5): the Cup card has a
 // row per event -- The Clash, the Duels (with Daytona 500 qualifying), the
@@ -158,7 +159,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
             {panelData.clash_field.entries.length} cars entered
           </p>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>#</th><th>Driver</th><th>Team</th></tr></thead>
               <tbody>
                 {[...panelData.clash_field.entries].sort((a, b) => compareCarNumbers(a.number, b.number)).map((e) => (
@@ -169,7 +170,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       )}
@@ -184,7 +185,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
             </div>
           )}
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th><th></th></tr></thead>
               <tbody>
                 {panelData.clash.results.map((r) => (
@@ -197,7 +198,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       )}
@@ -214,7 +215,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
         <div className="box">
           <div className="box-title">DAYTONA 500 QUALIFYING — FULL ORDER</div>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th></tr></thead>
               <tbody>
                 {panelData.qualifying.qualifying_order.map((r) => (
@@ -226,7 +227,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       )}
@@ -243,7 +244,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
                 </div>
               )}
               <div className="table-scroll">
-                <table>
+                <SortTable>
                   <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Pts</th><th></th></tr></thead>
                   <tbody>
                     {panelData.duels.duel1.results.map((r) => (
@@ -256,7 +257,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             </div>
             <div>
@@ -267,7 +268,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
                 </div>
               )}
               <div className="table-scroll">
-                <table>
+                <SortTable>
                   <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Pts</th><th></th></tr></thead>
                   <tbody>
                     {panelData.duels.duel2.results.map((r) => (
@@ -280,7 +281,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             </div>
           </div>
@@ -292,7 +293,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
           <div className="box-title">DAYTONA 500 — STARTING LINEUP</div>
           <p className="muted" style={{ marginTop: 0 }}>{panelData.starting_lineup.starting_lineup.length} starters</p>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th></tr></thead>
               <tbody>
                 {panelData.starting_lineup.starting_lineup.map((r) => (
@@ -308,7 +309,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
           {panelData.starting_lineup.dnq_results.length > 0 && (
             <div>

@@ -4,6 +4,7 @@ import { useApiData } from '../../api/useApiData';
 import { Loading, ErrorBox, EmptyState } from '../../components/Common';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSort';
+import SortTable from '../../components/SortTable';
 
 // History -> Manufacturers: every make that has raced in the league (with
 // the seasons it competed) and each completed season's manufacturer champion.
@@ -28,7 +29,7 @@ export default function ManufacturerHistory() {
         ) : (
           <>
             <div className="table-scroll">
-              <table>
+              <SortTable>
                 <thead>
                   <tr><th>Manufacturer</th><th>Years Competed</th><th>Seasons</th><th>Wins</th><th>Titles</th></tr>
                 </thead>
@@ -46,7 +47,7 @@ export default function ManufacturerHistory() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortTable>
             </div>
           </>
         )}
@@ -60,7 +61,7 @@ export default function ManufacturerHistory() {
           <>
           <YearSortToggle dir={dir} onChange={setDir} />
           <div className="table-scroll">
-            <table className="freeze-year">
+            <SortTable className="freeze-year">
               <thead>
                 <tr><th>Year</th><th>Champion</th><th>Wins</th><th>Points</th><th>Runner-Up</th></tr>
               </thead>
@@ -75,7 +76,7 @@ export default function ManufacturerHistory() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
           </>
         )}

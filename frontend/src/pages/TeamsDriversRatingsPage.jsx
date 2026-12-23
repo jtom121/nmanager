@@ -9,6 +9,7 @@ import NumberBadge from '../components/NumberBadge';
 import StarRating from '../components/StarRating';
 import { hasCarNumber } from '../format';
 import { ManufacturerNameLink } from '../components/ManufacturerCardModal';
+import SortTable from '../components/SortTable';
 
 const TABS = ['Teams', 'Drivers', 'Manufacturers', 'Ratings', 'Prospects', 'Free Agents'];
 
@@ -29,7 +30,7 @@ function TeamsTab({ openDriver, openTeam }) {
             <ManufacturerNameLink name={team.manufacturer} /> &middot; Car Rating: <StarRating value={team.car_rating} /> &middot; Team Strength: <StarRating value={team.rating} />
           </p>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead>
                 <tr><th>#</th><th>Driver</th><th>Status</th><th>Skill</th><th>Age</th></tr>
               </thead>
@@ -48,7 +49,7 @@ function TeamsTab({ openDriver, openTeam }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       ))}
@@ -68,7 +69,7 @@ function DriverSeriesTable({ title, rows, lower, openDriver, openTeam, numbersPe
         <p className="muted">No full-time drivers this season.</p>
       ) : (
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead>
               <tr><th>#</th><th>Driver</th><th>{college ? 'College' : (lower ? 'Make' : 'Team')}</th><th>OVR</th><th>Age</th><th>Career Wins</th></tr>
             </thead>
@@ -90,7 +91,7 @@ function DriverSeriesTable({ title, rows, lower, openDriver, openTeam, numbersPe
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortTable>
         </div>
       )}
     </div>
@@ -145,7 +146,7 @@ function RatingsTab({ openDriver, openTeam }) {
       {error && <ErrorBox error={error} onRetry={refetch} />}
       {data && (
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead>
               <tr><th>Pos</th><th>#</th><th>Driver</th><th>{data.title}</th><th>Team</th></tr>
             </thead>
@@ -160,7 +161,7 @@ function RatingsTab({ openDriver, openTeam }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortTable>
         </div>
       )}
     </div>
@@ -177,7 +178,7 @@ function ProspectsTab({ openDriver, openTeam }) {
     <div className="box">
       <div className="box-title">PROSPECTS</div>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead>
             <tr><th>Name</th><th>OVR</th><th>Age</th><th>Team</th><th>Series</th><th>INT</th><th>ST</th><th>SS</th><th>RC</th></tr>
           </thead>
@@ -196,7 +197,7 @@ function ProspectsTab({ openDriver, openTeam }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
@@ -212,7 +213,7 @@ function FreeAgentsTab({ openDriver }) {
     <div className="box">
       <div className="box-title">FREE AGENTS</div>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead>
             <tr><th>Name</th><th>OVR</th><th>Age</th><th>Manufacturer</th><th>Series</th><th>Career Wins</th><th>Starts</th></tr>
           </thead>
@@ -229,7 +230,7 @@ function FreeAgentsTab({ openDriver }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
@@ -250,7 +251,7 @@ function ManufacturersTab({ openDriver, openTeam, openManufacturer }) {
             {make}
           </button>
           <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead><tr><th>#</th><th>Driver</th><th>Team</th><th>Status</th></tr></thead>
             <tbody>
               {teams.flatMap(t => t.cars.map((car, i) => (
@@ -266,7 +267,7 @@ function ManufacturersTab({ openDriver, openTeam, openManufacturer }) {
                 </tr>
               )))}
             </tbody>
-          </table>
+          </SortTable>
           </div>
         </div>
       ))}

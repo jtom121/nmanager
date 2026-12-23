@@ -7,6 +7,7 @@ import { Loading, ErrorBox } from '../components/Common';
 import NumberBadge from '../components/NumberBadge';
 import StarRating from '../components/StarRating';
 import { DriverFlag } from '../components/DriverCardModal';
+import SortTable from '../components/SortTable';
 
 const TABS = ['Upgrade Team', 'Upgrade Driver'];
 
@@ -418,7 +419,7 @@ function UpgradeDriverTab() {
       <div className="box">
         <div className="box-title">DRIVER RATINGS</div>
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead>
               <tr><th>Stat</th><th>Rating</th><th>Next Point</th><th>Qty</th><th>Total</th><th></th></tr>
             </thead>
@@ -434,7 +435,7 @@ function UpgradeDriverTab() {
                 />
               ))}
             </tbody>
-          </table>
+          </SortTable>
         </div>
         {aggressionStat && (
           <p className="muted" style={{ marginTop: '0.75rem' }}>

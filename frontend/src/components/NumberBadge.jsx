@@ -58,6 +58,7 @@ export default function NumberBadge({ number, colors, driverName, alt, size = 'm
 
   return (
     <span
+      data-number-badge=""
       title={alt ? 'Alternate/throwback paint scheme this race' : undefined}
       style={{
         display: 'inline-flex',

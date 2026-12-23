@@ -9,6 +9,7 @@ import { DriverNameLink } from '../components/DriverCardModal';
 import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
 import NumberBadge from '../components/NumberBadge';
+import SortTable from '../components/SortTable';
 
 const RACE_PRESETS = [
   { label: 'Sim 6 Races', getRaces: (m) => 6 },
@@ -208,7 +209,7 @@ export default function SkipAheadPage() {
 
   const winnersList = winners.length > 0 ? (
     <div className="table-scroll skip-winners">
-        <table>
+        <SortTable>
           <thead><tr><th>Series</th><th>Race</th><th>#</th><th>Winner</th></tr></thead>
           <tbody>
             {winners.map((w) => (
@@ -220,7 +221,7 @@ export default function SkipAheadPage() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
   ) : null;
 

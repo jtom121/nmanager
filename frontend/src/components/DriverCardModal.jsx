@@ -12,6 +12,7 @@ import { DRIVER_STATS, PERSONALITY_LEVELS, PersonalityFields, randomizeDriverRat
 import ConfirmDialog, { isConfirmSkipped } from './ConfirmDialog';
 import { getSettings } from '../settings';
 import { ManufacturerNameLink } from './ManufacturerCardModal';
+import SortTable from './SortTable';
 
 const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
 
@@ -261,7 +262,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
             <div>
               <div className="section-heading">EXHIBITION RESULTS</div>
               <div className="table-scroll">
-                <table>
+                <SortTable>
                   <thead><tr><th>Year</th><th>#</th><th>Race</th><th>Finish</th></tr></thead>
                   <tbody>
                     {driver.exhibition_results.map((r, i) => (
@@ -273,7 +274,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             </div>
           )}
@@ -561,7 +562,7 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
                 <CareerTotalsLine totals={driver.career_totals} />
                 {driver.yearly_stats.length > 0 && (
                 <div className="table-scroll">
-                  <table className="freeze-year">
+                  <SortTable className="freeze-year">
                     <thead>
                       <tr>
                         <th>Year</th><th>Team</th><th>#</th><th>Pts</th><th>Starts</th>
@@ -585,7 +586,7 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortTable>
                   {driver.yearly_stats.some((y) => y.in_progress) && (
                     <p className="muted" style={{ fontSize: '0.85rem', margin: '0.25rem 0 0' }}>* season in progress</p>
                   )}

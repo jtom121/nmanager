@@ -10,6 +10,7 @@ import { RaceEventsModal } from './RaceResultSummary';
 import { ErrorBox } from './Common';
 import { getSettings } from '../settings';
 import { ManufacturerNameLink } from './ManufacturerCardModal';
+import SortTable from './SortTable';
 
 
 function Badge({ r }) {
@@ -58,7 +59,7 @@ export function TimeTrialWatch({ title, runs, onDone, openDriver }) {
         </div>
         <div className="race-events-scroll">
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Time</th></tr></thead>
               <tbody>
                 {timed.map((r, idx) => (
@@ -78,7 +79,7 @@ export function TimeTrialWatch({ title, runs, onDone, openDriver }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       </div>
@@ -121,7 +122,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
         <>
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>TEAM STANDINGS</div>
           <div className="table-scroll" style={{ marginBottom: '1rem' }}>
-            <table>
+            <SortTable>
               <thead><tr><th>Pos</th><th>Team</th><th>Charity</th>{(result.teams || []).some((t) => t.points != null) ? <th>Points</th> : <th>Avg. Finish</th>}<th>Donation</th></tr></thead>
               <tbody>
                 {(result.teams || []).map((t) => (
@@ -134,7 +135,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </>
       )}
@@ -142,7 +143,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
         <>
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>MANUFACTURER STANDINGS</div>
           <div className="table-scroll" style={{ marginBottom: '1rem' }}>
-            <table>
+            <SortTable>
               <thead><tr><th>Pos</th><th>Manufacturer</th><th>Points</th><th>Best Finish</th></tr></thead>
               <tbody>
                 {(result.teams || []).map((t) => (
@@ -154,7 +155,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </>
       )}
@@ -162,7 +163,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
         <>
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>CLASS WINNERS</div>
           <div className="table-scroll" style={{ marginBottom: '1rem' }}>
-            <table>
+            <SortTable>
               <thead><tr><th>Class</th><th>Winner</th></tr></thead>
               <tbody>
                 {(result.classes || []).map((c) => {
@@ -175,7 +176,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                   );
                 })}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </>
       )}
@@ -193,7 +194,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
           <div key={c.key} style={{ marginBottom: '1rem' }}>
             <div className="section-heading" style={{ fontSize: '1rem' }}>{c.class.toUpperCase()}</div>
             <div className="table-scroll">
-              <table>
+              <SortTable>
                 <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Overall</th><th>Status</th></tr></thead>
                 <tbody>
                   {rows.map((r) => (
@@ -206,13 +207,13 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortTable>
             </div>
           </div>
         );
       }) : (
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead>
             <tr>
               <th>Pos</th><th>#</th><th>Driver</th>
@@ -235,7 +236,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       )}
       {key === 'prelude' && (result.heats || []).length > 0 && (
@@ -321,7 +322,7 @@ export function SpecialEventCard({ card, openDriver, onChanged, pageBusy }) {
           {panel?.kind === 'field' && (
             <div className="table-scroll">
               <p className="muted">{panel.data.entries.length} drivers</p>
-              <table>
+              <SortTable>
                 <thead><tr><th>#</th><th>Driver</th>{card.key === 'six_hours' && <><th>Class</th><th>From</th></>}{card.key === 'manufacturers' && <th>Make</th>}</tr></thead>
                 <tbody>
                   {panel.data.entries.map((r) => (
@@ -333,7 +334,7 @@ export function SpecialEventCard({ card, openDriver, onChanged, pageBusy }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortTable>
             </div>
           )}
           {panel?.kind === 'heats' && <PreludeHeats heats={panel.data.heats} lineup={panel.data.lineup} openDriver={openDriver} />}
@@ -366,14 +367,14 @@ export function PreludeHeats({ heats, lineup, openDriver }) {
         <>
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>MAIN EVENT LINEUP</div>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>Pos</th><th>#</th><th>Driver</th></tr></thead>
               <tbody>
                 {lineup.map((r) => (
                   <tr key={r.driver}><td className="pos-num">{r.position}</td><td><Badge r={r} /></td><td><DriverNameLink name={r.driver} onOpen={openDriver} /></td></tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </>
       )}

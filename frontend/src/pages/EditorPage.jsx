@@ -7,6 +7,7 @@ import ConfirmDialog, { isConfirmSkipped } from '../components/ConfirmDialog';
 import { NumberColorPicker } from './MyTeamPage';
 import { numberOr } from '../format';
 import ThrowbackLab from './ThrowbackLab';
+import SortTable from '../components/SortTable';
 
 const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
 
@@ -1751,7 +1752,7 @@ function SillySeasonEditor() {
       <div className="box">
         <div className="box-title">CURRENT ROSTERS</div>
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead><tr><th>Team</th><th>#</th><th>Driver</th><th>Charter</th></tr></thead>
             <tbody>
               {(teamsData || []).flatMap((t) =>
@@ -1765,7 +1766,7 @@ function SillySeasonEditor() {
                 ))
               )}
             </tbody>
-          </table>
+          </SortTable>
         </div>
       </div>
       {allFAs.length > 0 && (

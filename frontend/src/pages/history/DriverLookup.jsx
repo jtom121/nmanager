@@ -7,6 +7,7 @@ import { DriverSections } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import NumberBadge from '../../components/NumberBadge';
 import CareerTotalsLine from '../../components/CareerTotalsLine';
+import SortTable from '../../components/SortTable';
 
 export default function DriverLookup() {
   const [query, setQuery] = useState('');
@@ -96,7 +97,7 @@ export default function DriverLookup() {
               <CareerTotalsLine totals={driver.career_totals} />
               {driver.yearly_stats.length > 0 && (
               <div className="table-scroll">
-                <table className="freeze-year">
+                <SortTable className="freeze-year">
                   <thead>
                     <tr>
                       <th>Year</th><th>#</th><th>Team</th><th>Pts</th><th>Starts</th>
@@ -120,7 +121,7 @@ export default function DriverLookup() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
                 {driver.yearly_stats.some((y) => y.in_progress) && (
                   <p className="muted" style={{ fontSize: '0.85rem', margin: '0.25rem 0 0' }}>* season in progress</p>
                 )}

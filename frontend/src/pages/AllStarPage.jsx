@@ -10,6 +10,7 @@ import { WeekendInfoBoard, MultiEventCard } from './RaceWeekendPage';
 import { compareCarNumbers } from '../format';
 import NumberBadge from '../components/NumberBadge';
 import { getSettings } from '../settings';
+import SortTable from '../components/SortTable';
 
 // entry is either {driver, number} or a plain string (legacy)
 function entryName(e) { return typeof e === 'object' ? e.driver : e; }
@@ -26,7 +27,7 @@ function FieldTable({ title, entries, openDriver, openTeam, note }) {
       <div className="box-title">{title}</div>
       <p className="muted" style={{ marginTop: 0 }}>{(entries || []).length} cars entered{note ? ` · ${note}` : ''}</p>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>#</th><th>Driver</th><th>Team</th></tr></thead>
           <tbody>
             {[...(entries || [])].sort((a, b) => compareCarNumbers(entryNum(a), entryNum(b))).map((e) => (
@@ -37,7 +38,7 @@ function FieldTable({ title, entries, openDriver, openTeam, note }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
@@ -56,7 +57,7 @@ function ResultsBox({ title, subtitle, results, events, laps, openDriver, openTe
         </div>
       )}
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th>{hasStatus && <th>Status</th>}</tr></thead>
           <tbody>
             {results.map((r) => (
@@ -69,7 +70,7 @@ function ResultsBox({ title, subtitle, results, events, laps, openDriver, openTe
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );

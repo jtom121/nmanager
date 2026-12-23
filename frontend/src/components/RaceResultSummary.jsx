@@ -7,6 +7,7 @@ import { TeamNameLink } from './TeamCardModal';
 import { useNameCardModals } from './useNameCardModals';
 import { ordinal } from '../format';
 import NumberBadge from './NumberBadge';
+import SortTable from './SortTable';
 
 /**
  * Shows a past race the way the post-race screen in Race Weekend does:
@@ -396,7 +397,7 @@ export function RaceBonusPoints({ bonuses, results, openDriver }) {
   return (
     <div style={{ marginTop: '1rem' }}>
       <div className="section-heading" style={{ fontSize: '1.1rem' }}>BONUS POINTS</div>
-      <table>
+      <SortTable>
         <thead><tr><th>Bonus</th><th>Pts</th><th>Earned By</th></tr></thead>
         <tbody>
           {bonuses.map((b) => {
@@ -422,7 +423,7 @@ export function RaceBonusPoints({ bonuses, results, openDriver }) {
             );
           })}
         </tbody>
-      </table>
+      </SortTable>
     </div>
   );
 }
@@ -441,7 +442,7 @@ export function PostRaceStandings({ rows, openDriver, label }) {
     <div style={{ marginTop: '1rem' }}>
       <div className="section-heading" style={{ fontSize: '1.1rem' }}>{label ? `${label} — TOP 10` : 'POINTS STANDINGS — TOP 10'}</div>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>Pos</th><th>+/-</th><th>#</th><th>Driver</th><th>Wins</th><th>Points</th></tr></thead>
           <tbody>
             {rows.map((r) => (
@@ -455,7 +456,7 @@ export function PostRaceStandings({ rows, openDriver, label }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
@@ -510,7 +511,7 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
       )}
 
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead>
             <tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th><th>Started</th><th>Pts</th><th>Status</th></tr>
           </thead>
@@ -527,7 +528,7 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
 
       {!showFullResults && data.article && (
@@ -544,7 +545,7 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
               <div key={n}>
                 <div className="section-heading" style={{ fontSize: '1.1rem' }}>STAGE {n} TOP 10</div>
                 <div className="table-scroll">
-                <table>
+                <SortTable>
                   <thead><tr><th>Pos</th><th>#</th><th>Driver</th></tr></thead>
                   <tbody>
                     {data[`stage_${n}_results`].map((r) => (
@@ -555,7 +556,7 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
                 </div>
               </div>
             ))}

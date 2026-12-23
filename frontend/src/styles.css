@@ -1706,5 +1706,8 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
 .gen-bar-label{ width:5.5rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .gen-bar{ height:0.6rem; border-radius:3px; display:inline-block; box-shadow:0 0 0 1px rgba(255,255,255,0.25); }
 
-/* Misc. Stats > Colleges: headers that sort. */
-.college-sort{ font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+/* Headers that sort their table (SortTable). */
+th[data-sortable]{ cursor: pointer; user-select: none; }
+th[data-sortable]:hover, th[data-sort]{ color: var(--white); }
+th[data-sort="asc"]::after{ content: ' \25B2'; font-size: 0.7em; }
+th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }

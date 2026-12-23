@@ -6,6 +6,7 @@ import NumberBadge from '../components/NumberBadge';
 import ConfirmDialog, { isConfirmSkipped } from '../components/ConfirmDialog';
 import { randomizeDriverName, randomizeDriverRatings } from './EditorPage';
 import { numberOr } from '../format';
+import SortTable from '../components/SortTable';
 
 const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
 
@@ -429,7 +430,7 @@ function ScheduleTab({ schedule, setSchedule, trackPool }) {
         type/length/laps automatically -- edit the race name afterward if you'd like something custom.
       </p>
       <div className="table-scroll" style={{ marginBottom: '0.75rem' }}>
-        <table>
+        <SortTable>
           <thead><tr><th>#</th><th>Race Name</th><th>Track</th><th>Type</th><th>Laps</th><th></th></tr></thead>
           <tbody>
             {schedule.map((race, i) => (
@@ -451,7 +452,7 @@ function ScheduleTab({ schedule, setSchedule, trackPool }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <div className="section-heading">ADD A RACE</div>
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>

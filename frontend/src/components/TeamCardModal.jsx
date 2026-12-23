@@ -6,6 +6,7 @@ import NumberBadge from './NumberBadge';
 import StarRating from './StarRating';
 import { TeamEditFields, carNumberConflicts, oneOffProblems } from '../pages/EditorPage';
 import { ManufacturerNameLink } from './ManufacturerCardModal';
+import SortTable from './SortTable';
 
 /**
  * Inline edit form shown inside TeamCardModal when the person clicks EDIT.
@@ -160,6 +161,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
                         ) : seat.driver}
                         {seat.driver !== 'Open' && seat.skill != null && <>{' '}<StarRating value={seat.skill} /></>}
                         {' '}<span className="tag">{seat.status}</span>
+                        {seat.position != null && <span className="muted">{' '}&middot; P{seat.position} &middot; {seat.points} pts{seat.wins ? ` \u00b7 ${seat.wins} win${seat.wins === 1 ? '' : 's'}` : ''}</span>}
                       </li>
                     ))}
                   </ul>
@@ -204,7 +206,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
               <div>
                 <div className="section-heading">RACE WINS</div>
                 <div className="table-scroll" style={{ maxHeight: '16.25rem', overflowY: 'auto' }}>
-                  <table className="freeze-year">
+                  <SortTable className="freeze-year">
                     <thead>
                       <tr><th>Year</th><th>Race</th><th>#</th><th>Driver</th></tr>
                     </thead>
@@ -222,7 +224,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortTable>
                 </div>
               </div>
             )}
@@ -231,7 +233,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
               <div>
                 <div className="section-heading">DRIVERS IN TEAM HISTORY</div>
                 <div className="table-scroll">
-                  <table>
+                  <SortTable>
                     <thead>
                       <tr><th>Driver</th><th>#</th><th>Years</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th></tr>
                     </thead>
@@ -260,7 +262,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortTable>
                 </div>
               </div>
             )}

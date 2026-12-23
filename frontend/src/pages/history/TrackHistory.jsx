@@ -6,6 +6,7 @@ import { DriverNameLink } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import RaceResultSummary from '../../components/RaceResultSummary';
 import { CupWinnersTable, LowerWinnersTable, LowerRaceResultBox } from './RaceWinnerLookup';
+import SortTable from '../../components/SortTable';
 
 const typeLabel = (t) => (t || '').replace('_', ' ');
 
@@ -121,7 +122,7 @@ export default function TrackHistory() {
         <div key={s.key} className="track-section">
           <div className="section-heading section-heading-lg">{s.label}</div>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th style={{ width: '32%' }}>Track</th><th>Most Wins</th><th style={{ width: '4.5rem' }}>Wins</th></tr></thead>
               <tbody>
                 {s.tracks.map((t) => (
@@ -132,7 +133,7 @@ export default function TrackHistory() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       ))}

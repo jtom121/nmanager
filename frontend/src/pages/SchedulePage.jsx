@@ -10,6 +10,7 @@ import RaceResultSummary, { RaceEventsModal } from '../components/RaceResultSumm
 import NumberBadge from '../components/NumberBadge';
 import { LowerSeriesResultView } from './RaceWeekendPage';
 import { SpecialEventResultsModal } from '../components/SpecialEvents';
+import SortTable from '../components/SortTable';
 
 function ClashResultsSummary({ onClose }) {
   const { data, error, loading, refetch } = useApiData(() => api.clashResults(), []);
@@ -32,7 +33,7 @@ function ClashResultsSummary({ onClose }) {
         <RaceEventsModal title="THE CLASH" trackType={data.track_type} events={data.race_events} rows={data.results} scheduledLaps={data.laps} onClose={() => setShowEvents(false)} />
       )}
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th>{hasStatus && <th>Status</th>}</tr></thead>
           <tbody>
             {data.results.map((r) => (
@@ -45,7 +46,7 @@ function ClashResultsSummary({ onClose }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <div className="cta-row">
         {onClose && <button className="cta secondary" onClick={onClose}>CLOSE</button>}
@@ -74,7 +75,7 @@ function PastWinnersModal({ series, raceName, onClose, onOpenDriver, onOpenTeam 
         {data && winners.length === 0 && <p className="muted">This race hasn't been won yet in this league.</p>}
         {winners.length > 0 && (
           <div className="table-scroll" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
-            <table>
+            <SortTable>
               <thead><tr><th>Year</th><th>#</th><th>Driver</th>{showTeam && <th>Team</th>}</tr></thead>
               <tbody>
                 {winners.map((w, i) => (
@@ -86,7 +87,7 @@ function PastWinnersModal({ series, raceName, onClose, onOpenDriver, onOpenTeam 
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         )}
         <div className="cta-row">
@@ -163,7 +164,7 @@ function LowerSeriesSchedule({ series }) {
       </div>
       )}
       <div className="table-scroll">
-        <table className="schedule-table">
+        <SortTable className="schedule-table">
           <ScheduleColumns conference={conferences.length > 0} />
           <thead>
             <tr><th>#</th><th>Race</th>{conferences.length > 0 && <th>Conference</th>}<th>Laps/Miles</th><th>Status</th></tr>
@@ -205,7 +206,7 @@ function LowerSeriesSchedule({ series }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       {pastWinnersRace && (
         <PastWinnersModal series={series} raceName={pastWinnersRace} onClose={() => setPastWinnersRace(null)} onOpenDriver={openDriver} onOpenTeam={openTeam} />
@@ -246,7 +247,7 @@ function TrackLine({ track, name }) {
 function ScheduleGrid({ rows, lower, seriesName }) {
   return (
     <div className="table-scroll">
-      <table className="schedule-grid">
+      <SortTable className="schedule-grid">
         <thead>
           <tr>
             <th>Week</th>
@@ -266,7 +267,7 @@ function ScheduleGrid({ rows, lower, seriesName }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
     </div>
   );
 }
@@ -335,7 +336,7 @@ export default function SchedulePage() {
       <div className="box">
         <div className="box-title">SCHEDULE / RESULTS</div>
         <div className="table-scroll">
-          <table className="schedule-table">
+          <SortTable className="schedule-table">
             <ScheduleColumns />
             <thead>
               <tr><th>#</th><th>Race</th><th>Laps/Miles</th><th>Status</th></tr>
@@ -441,7 +442,7 @@ export default function SchedulePage() {
                 );
               })}
             </tbody>
-          </table>
+          </SortTable>
         </div>
         {pastWinnersRace && (
           <PastWinnersModal series="cup" raceName={pastWinnersRace} onClose={() => setPastWinnersRace(null)} onOpenDriver={openDriver} onOpenTeam={openTeam} />

@@ -2996,6 +2996,13 @@ def api_race_result_detail_by_year(year: int, race_index: int):
     return engine.unpack_race_events(race)
 
 
+def _quoted_recap(year):
+    """The season recap stories, with fresh versions of their quotes."""
+    recent = engine._recent_news_text()
+    return [engine.add_news_quotes(s, "build_season_recap_news_stories", recent) if isinstance(s, dict) else s
+            for s in engine.build_season_recap_news_stories(year)]
+
+
 def api_nascar_news(full=False):
     race_index = engine.current_race
     cache_key = "stories_full" if full else "stories"
@@ -3049,7 +3056,7 @@ def api_nascar_news(full=False):
     )
     if is_new_week:
         if is_post_season_recap:
-            recap_stories = engine.build_season_recap_news_stories(engine.current_year)
+            recap_stories = _quoted_recap(engine.current_year) + engine.news_event_stories()
             engine.nascar_news_cache = {
                 "year": engine.current_year,
                 "race_index": race_index,
@@ -3058,7 +3065,7 @@ def api_nascar_news(full=False):
                 "stories_full": recap_stories,
             }
         elif is_offseason_recap:
-            recap_stories = engine.build_season_recap_news_stories(prev_year)
+            recap_stories = _quoted_recap(prev_year)
             engine.nascar_news_cache = {
                 "year": engine.current_year,
                 "race_index": race_index,
@@ -3068,12 +3075,14 @@ def api_nascar_news(full=False):
             }
         else:
             stories = engine.generate_weekly_nascar_news(count=6, offseason_year=offseason_year)
+            events = sum(1 for s in stories if s.get("event"))
+            allstar_quotes = lambda s, builder: engine.add_news_quotes(engine.polish_news_story(s, "ALL-STAR"), builder, engine._recent_news_text())
             if allstar_pending:
-                preview = [engine.polish_news_story(s, "ALL-STAR") for s in engine.build_allstar_week_stories()]
+                preview = [allstar_quotes(s, "build_allstar_week_stories") for s in engine.build_allstar_week_stories()]
                 stories = preview + stories
             if allstar_done:
-                recap = [engine.polish_news_story(s, "ALL-STAR") for s in engine.build_allstar_recap_stories(engine.allstar_result_cache)]
-                stories = (recap + stories)[:max(6, len(recap) + 3)]
+                recap = [allstar_quotes(s, "build_allstar_recap_stories") for s in engine.build_allstar_recap_stories(engine.allstar_result_cache)]
+                stories = (recap + stories)[:max(6, len(recap) + events + 2)]
             # Ensure the top headline is always the most recent race winner (if mid-season)
             if not in_offseason and race_index > 0 and not allstar_done:
                 last_race = None
@@ -3094,8 +3103,11 @@ def api_nascar_news(full=False):
                     # Reuse the race's own generated report (already built at
                     # race-completion time) as the Read More article, rather
                     # than a generic keyword-matched subhead.
-                    top = engine.polish_news_story({"headline": headline_str, "article": last_race.get("article") or None}, "RACE RESULTS")
-                    stories = [s for s in stories if winner not in s.get("headline", "")]
+                    report = last_race.get("article") or None
+                    if report and winner:
+                        report = report.rstrip() + "\n\n" + engine.race_winner_quote(winner)
+                    top = engine.polish_news_story({"headline": headline_str, "article": report}, "RACE RESULTS")
+                    stories = [s for s in stories if s.get("event") or winner not in s.get("headline", "")]
                     stories = [top] + stories
             engine.nascar_news_cache = {
                 "year": engine.current_year,
@@ -6122,6 +6134,7 @@ def api_team_lookup(query: str):
                     "skill": (engine.get_driver_data(e["driver"]) or {}).get("skill"),
                 })
 
+    cup_order = [name for name, _points in engine.cup_standings_order()]
     win_log, championship_log = get_team_win_and_championship_log(history_name)
 
     return {
@@ -6145,7 +6158,10 @@ def api_team_lookup(query: str):
         "championship_log": championship_log,
         "prospects": _team_prospect_rows(current_team) if current_team else [],
         "current_lineup": [
-            {**row, "number_colors": engine.get_number_colors_for_driver(row["driver"]) if row["driver"] != "Open" else None}
+            {**row, "number_colors": engine.get_number_colors_for_driver(row["driver"]) if row["driver"] != "Open" else None,
+             # This Cup season so far, once he has started a race.
+             **({"position": cup_order.index(row["driver"]) + 1, "points": engine.standings.get(row["driver"], 0),
+                 "wins": engine.season_stats.get(row["driver"], {}).get("wins", 0)} if row["driver"] in cup_order else {})}
             for row in current_lineup
         ],
     }
@@ -14965,3 +14981,103 @@ def api_misc_colleges():
         colleges.append({"name": c["name"], "conference": c.get("conference"), "colors": engine.college_colors(c),
                          **{k: v for k, v in t.items() if k != "drivers"}, "drivers": len(t["drivers"])})
     return {"champions": champions, "colleges": colleges, "conferences": conferences}
+
+
+def _event_laps_led(race):
+    """{driver: laps led} for a race saved before each driver's were: from
+    who led at each moment of its Race Events."""
+    led, leader, since = {}, None, 0
+    for ev in race.get("race_events") or []:
+        lap, top = ev.get("lap"), (ev.get("running") or {}).get("top") or []
+        if not isinstance(lap, int) or not top or lap < since:
+            continue
+        if leader:
+            led[leader] = led.get(leader, 0) + lap - since
+        leader, since = top[0], lap
+    if leader:
+        led[leader] = led.get(leader, 0) + max(0, (race.get("race_laps") or since) - since)
+    return led
+
+
+def _event_dnf_lap(race, driver):
+    """The lap a car went out on (races saved before it was kept with the
+    result): the last thing that happened to it."""
+    lap = None
+    for ev in race.get("race_events") or []:
+        if isinstance(ev.get("lap"), int) and ev.get("tag") not in ("Checkered flag", "White flag") \
+                and driver in (ev.get("drivers") or [ev.get("driver")]):
+            lap = ev["lap"]
+    return lap
+
+
+def _season_extra_stats(races, key_of, cup):
+    """{key: avg start, best finish, laps, laps led, DNFs ...} over a season's
+    saved races. key_of(row) names the driver, car or make."""
+    totals = {}
+    for race in races or []:
+        if not race:
+            continue
+        exact = bool(race.get("lap_stats"))
+        # The Cup keeps its results unpacked; its events only matter for an
+        # older race's DNFs.
+        if not cup or (not exact and any(engine._result_is_dnf(r) for r in race.get("results") or [])):
+            race = engine.unpack_race_events(race)
+        rows = race.get("results") if cup else race.get("full_results") or race.get("results")
+        race_laps = race.get("race_laps") or 0
+        led_by = {} if exact or cup else _event_laps_led(race)
+        for r in rows or []:
+            key, pos = key_of(r), r.get("position")
+            if key in (None, "") or not isinstance(pos, int):
+                continue
+            t = totals.setdefault(key, {"starts": 0, "finish": 0, "start": 0, "start_n": 0, "best_finish": pos,
+                                        "top5": 0, "top10": 0, "laps": 0, "possible": 0, "laps_led": 0, "dnfs": 0})
+            t["starts"] += 1
+            t["finish"] += pos
+            t["best_finish"] = min(t["best_finish"], pos)
+            t["top5"] += pos <= 5
+            t["top10"] += pos <= 10
+            if isinstance(r.get("start"), int):
+                t["start"] += r["start"]
+                t["start_n"] += 1
+            t["laps_led"] += r.get("laps_led") or led_by.get(r.get("driver"), 0)
+            laps = race_laps - (r.get("laps_down") or 0)
+            if engine._result_is_dnf(r):
+                t["dnfs"] += 1
+                out = r.get("dnf_lap") or _event_dnf_lap(race, r.get("driver"))
+                laps = min(race_laps, out - 1) if out else race_laps // 2
+            t["laps"] += max(0, laps)
+            t["possible"] += race_laps
+    return {str(k): {
+        "starts": t["starts"], "avg_finish": round(t["finish"] / t["starts"], 1),
+        "avg_start": round(t["start"] / t["start_n"], 1) if t["start_n"] else None,
+        "best_finish": t["best_finish"], "top5": t["top5"], "top10": t["top10"], "laps": t["laps"],
+        "laps_pct": round(100 * t["laps"] / t["possible"], 1) if t["possible"] else None,
+        "laps_led": t["laps_led"], "dnfs": t["dnfs"],
+    } for k, t in totals.items()}
+
+
+def api_standings_extra(kind, year=None):
+    """Expand Stats on a standings page, loaded when it's asked for.
+    kind: "cup", "chase" (its races only), "owner", "manufacturer" or
+    another series' key."""
+    past = year is not None and year != engine.current_year
+    year = year if past else engine.current_year
+    if kind not in ("cup", "chase", "owner", "manufacturer"):
+        kind = _lower_series_key(kind)
+        races = (((engine.lower_series_race_archive or {}).get(year) or {}).get(kind) if past
+                 else engine.lower_series_results_history_list(kind))
+        return _season_extra_stats(races, lambda r: r.get("driver"), cup=False)
+    races = engine.race_winner_history.get(year) if past else engine.race_history
+    if kind == "chase":
+        races = (races or [])[engine.REGULAR_SEASON_RACES:]
+    makes = {}
+
+    def make_of(r):
+        team_name = r.get("team")
+        if team_name not in makes:
+            makes[team_name] = _manufacturer_for_team_year(team_name, year)
+        return makes[team_name]
+
+    key_of = {"owner": lambda r: r.get("owner_number") or r.get("number"), "manufacturer": make_of}.get(
+        kind, lambda r: r.get("driver"))
+    return _season_extra_stats(races, key_of, cup=True)

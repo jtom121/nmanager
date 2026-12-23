@@ -3,6 +3,7 @@ import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
 import NumberBadge from '../components/NumberBadge';
+import SortTable from '../components/SortTable';
 
 // Editor -> Throwback Lab: custom throwback schemes for the Southern 500,
 // saved app-wide (every league uses them). The league's own past schemes are
@@ -160,7 +161,7 @@ export default function ThrowbackLab() {
           <p className="muted">No custom throwbacks yet.</p>
         ) : (
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>#</th><th>Year</th><th>Driver</th><th>Colors</th><th></th></tr></thead>
               <tbody>
                 {throwbacks.filter(matches).map((t) => (
@@ -179,7 +180,7 @@ export default function ThrowbackLab() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         )}
       </div>
@@ -187,7 +188,7 @@ export default function ThrowbackLab() {
       <div className="box">
         <div className="box-title">BUILT INTO THE GAME ({base.length})</div>
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead><tr><th>#</th><th>Year</th><th>Driver</th><th></th></tr></thead>
             <tbody>
               {base.filter(matches).map((t, i) => (
@@ -204,7 +205,7 @@ export default function ThrowbackLab() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortTable>
         </div>
       </div>
 
@@ -216,7 +217,7 @@ export default function ThrowbackLab() {
             <p className="muted">None yet.</p>
           ) : (
             <div className="table-scroll">
-              <table>
+              <SortTable>
                 <thead><tr><th>#</th><th>Year</th><th>Driver</th><th></th></tr></thead>
                 <tbody>
                   {league.filter(matches).map((t, i) => (
@@ -233,7 +234,7 @@ export default function ThrowbackLab() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortTable>
             </div>
           )}
         </div>

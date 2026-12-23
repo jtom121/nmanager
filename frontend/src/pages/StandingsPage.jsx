@@ -7,6 +7,7 @@ import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
 import { CollegeNameLink } from '../components/CollegeCardModal';
 import NumberBadge from '../components/NumberBadge';
+import SortTable from '../components/SortTable';
 
 // ---------------------------------------------------------------------------
 // Tables. Each takes its data as a prop, so the live Standings page and a
@@ -27,20 +28,64 @@ function useStandingsView(grid) {
   return [grid ? view : 'stats', change];
 }
 
-function StandingsViewToggle({ grid, view, onChange }) {
-  if (!grid) return null;
+// "Expand Stats" / "Basic Stats": more columns, loaded the first time they're
+// asked for. The choice carries across tabs like the view does.
+let expandChoice = false;
+function useExtraStats(kind, year) {
+  const [open, setOpen] = useState(expandChoice);
+  const { data, error, loading } = useApiData(() => (open ? api.standingsExtra(kind, year) : Promise.resolve(null)), [open, kind, year]);
+  const toggle = () => { expandChoice = !open; setOpen(!open); };
+  const stats = open && !loading ? data : null;
+  return {
+    open, toggle, error,
+    busy: open && loading,
+    // The extra columns show once they're loaded.
+    on: !!stats,
+    of: (key) => (stats && stats[key]) || {},
+  };
+}
+
+function StandingsViewToggle({ grid, view, onChange, extra }) {
+  if (!grid && !extra) return null;
+  const results = view === 'results';
   return (
-    <div className="year-sort-row">
-      <button
-        className="year-sort-btn"
-        onClick={() => onChange(view === 'results' ? 'stats' : 'results')}
-        title={view === 'results' ? 'Show season statistics' : 'Show each finish, race by race'}
-      >
-        {view === 'results' ? 'Statistics' : 'Results'}
-      </button>
-    </div>
+    <>
+      <div className="year-sort-row" style={{ gap: '0.375rem' }}>
+        {extra && !results && (
+          <button className="year-sort-btn" onClick={extra.toggle} disabled={extra.busy}
+            title={extra.open ? 'Show only the main stats' : 'Show more stats: average start, laps led and more'}>
+            {extra.busy ? 'Loading...' : extra.open ? 'Basic Stats' : 'Expand Stats'}
+          </button>
+        )}
+        {grid && (
+          <button
+            className="year-sort-btn"
+            onClick={() => onChange(results ? 'stats' : 'results')}
+            title={results ? 'Show season statistics' : 'Show each finish, race by race'}
+          >
+            {results ? 'Statistics' : 'Results'}
+          </button>
+        )}
+      </div>
+      {extra && extra.error && <ErrorBox error={extra.error} />}
+    </>
   );
 }
+
+const cell = (v) => v ?? '--';
+const count = (v) => (v == null ? '--' : v.toLocaleString('en-US'));
+
+// The extra columns, in three places: points back after Pts, the averages
+// around Avg Fin, and laps and DNFs at the end.
+function BehindCell({ rows, row, scores = true }) {
+  const leader = rows[0]?.points ?? 0;
+  const back = leader - row.points;
+  return <td>{!scores ? '—' : back > 0 ? `-${back}` : 0}</td>;
+}
+const LapHeaders = () => <><th title="Laps led">Led</th><th title="Laps completed">Laps</th><th title="Share of all laps completed">Lap %</th><th title="Did not finish">DNF</th></>;
+const LapCells = ({ x }) => (
+  <><td>{count(x.laps_led)}</td><td>{count(x.laps)}</td><td>{x.laps_pct == null ? '--' : `${x.laps_pct.toFixed(1)}%`}</td><td>{cell(x.dnfs)}</td></>
+);
 
 function RaceGridHeaders({ grid }) {
   return grid.races.map((race) => (
@@ -75,18 +120,20 @@ function FinishLegend() {
   );
 }
 
-export function ChaseStatsTables({ data, openDriver, openTeam }) {
+export function ChaseStatsTables({ data, openDriver, openTeam, year }) {
+  const extra = useExtraStats('chase', year);
   return (
     <div>
       <div className="box-title">CHASE STATS</div>
       <div className="section-heading">CHASE DRIVER STATS</div>
+      <StandingsViewToggle extra={extra} />
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead>
             <tr>
               <th>Pos</th><th>#</th><th>Driver</th><th>Team</th>
-              <th>Total Pts</th><th>Chase Pts</th><th>Chase Avg.</th>
-              <th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{data.stages_enabled !== false && <th>Stages</th>}
+              <th>Total Pts</th>{extra.on && <th title="Points behind the leader">Behind</th>}<th>Chase Pts</th>{extra.on && <th>Avg Start</th>}<th>Chase Avg.</th>{extra.on && <th title="Best finish">Best</th>}
+              <th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{data.stages_enabled !== false && <th>Stages</th>}{extra.on && LapHeaders()}
             </tr>
           </thead>
           <tbody>
@@ -108,22 +155,26 @@ export function ChaseStatsTables({ data, openDriver, openTeam }) {
                 </td>
                 <td><TeamNameLink name={row.team} onOpen={openTeam} /></td>
                 <td>{row.total_points}</td>
+                {extra.on && <td>{data.drivers[0].total_points > row.total_points ? `-${data.drivers[0].total_points - row.total_points}` : 0}</td>}
                 <td>{row.chase_points}</td>
+                {extra.on && <td>{formatAvg(extra.of(row.driver).avg_start)}</td>}
                 <td>{row.chase_avg_finish ?? '--'}</td>
+                {extra.on && <td>{cell(extra.of(row.driver).best_finish)}</td>}
                 <td>{row.starts}</td>
                 <td>{row.wins}</td>
                 <td>{row.top5}</td>
                 <td>{row.top10}</td>
                 {data.stages_enabled !== false && <td>{row.stage_wins}</td>}
+                {extra.on && LapCells({ x: extra.of(row.driver) })}
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
 
       <div className="section-heading" style={{ marginTop: '1rem' }}>CHASE RACE-BY-RACE FINISHES</div>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead>
             <tr>
               <th>Driver</th>
@@ -142,13 +193,14 @@ export function ChaseStatsTables({ data, openDriver, openTeam }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
 }
 
-export function CupStandingsTable({ data, openDriver, openTeam, past = false }) {
+export function CupStandingsTable({ data, openDriver, openTeam, past = false, year }) {
+  const extra = useExtraStats('cup', year);
   const showChaseAvg = data.chase_active && !past;
   const grid = data.race_grid;
   const [view, setView] = useStandingsView(grid);
@@ -156,7 +208,7 @@ export function CupStandingsTable({ data, openDriver, openTeam, past = false }) 
   return (
     <div>
       <div className="box-title">{data.chase_active && !past ? 'STANDINGS — THE CHASE' : 'STANDINGS'}</div>
-      <StandingsViewToggle grid={grid} view={view} onChange={setView} />
+      <StandingsViewToggle grid={grid} view={view} onChange={setView} extra={extra} />
       {!past && !data.chase_active && data.chase_enabled !== false && data.regular_season_races_left > 0 && (
         <p className="muted">
           {data.chase_wild_cards > 0 && data.chase_wild_cards < (data.chase_field_size ?? 16)
@@ -166,13 +218,14 @@ export function CupStandingsTable({ data, openDriver, openTeam, past = false }) 
         </p>
       )}
       <div className="table-scroll">
-        <table className={results ? 'finish-grid-table' : undefined}>
+        <SortTable className={results || extra.on ? 'finish-grid-table' : undefined}>
           <thead>
             <tr>
               <th>Pos</th><th>#</th><th>Driver</th>{!results && <th>Team</th>}
               <th>Pts</th>
               {results ? <RaceGridHeaders grid={grid} /> : (<>
-                <th>Avg Fin</th>{showChaseAvg && <th>Chase Avg.</th>}<th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{data.stages_enabled !== false && <th>Stages</th>}<th>Poles</th>
+                {extra.on && <th title="Points behind the leader">Behind</th>}{extra.on && <th>Avg Start</th>}
+                <th>Avg Fin</th>{extra.on && <th title="Best finish">Best</th>}{showChaseAvg && <th>Chase Avg.</th>}<th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{data.stages_enabled !== false && <th>Stages</th>}<th>Poles</th>{extra.on && LapHeaders()}
               </>)}
             </tr>
           </thead>
@@ -203,7 +256,10 @@ export function CupStandingsTable({ data, openDriver, openTeam, past = false }) 
                   {!results && <td><TeamNameLink name={row.team} onOpen={openTeam} /></td>}
                   <td>{row.points}</td>
                   {results ? <RaceGridCells grid={grid} rowKey={row.driver} /> : (<>
-                  <td>{formatAvg(row.avg_finish)}</td>
+                  {extra.on && <BehindCell rows={data.rows} row={row} />}
+                {extra.on && <td>{formatAvg(extra.of(row.driver).avg_start)}</td>}
+                <td>{formatAvg(row.avg_finish)}</td>
+                {extra.on && <td>{cell(extra.of(row.driver).best_finish)}</td>}
                   {showChaseAvg && <td>{row.chase_avg_finish ?? '--'}</td>}
                   <td>{row.starts}</td>
                   <td>{row.wins}</td>
@@ -211,34 +267,37 @@ export function CupStandingsTable({ data, openDriver, openTeam, past = false }) 
                   <td>{row.top10}</td>
                   {data.stages_enabled !== false && <td>{row.stage_wins ?? 0}</td>}
                   <td>{row.poles ?? 0}</td>
-                  </>)}
+                {extra.on && LapCells({ x: extra.of(row.driver) })}
+                </>)}
                 </tr>
               );
             })}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       {results && <FinishLegend />}
     </div>
   );
 }
 
-export function NonChaseStandingsTable({ data, openDriver, openTeam, past = false }) {
+export function NonChaseStandingsTable({ data, openDriver, openTeam, past = false, year }) {
+  const extra = useExtraStats('cup', year);
   const grid = data.race_grid;
   const [view, setView] = useStandingsView(grid);
   const results = view === 'results';
   return (
     <div>
       <div className="box-title">STANDINGS — NO CHASE FORMAT</div>
-      <StandingsViewToggle grid={grid} view={view} onChange={setView} />
+      <StandingsViewToggle grid={grid} view={view} onChange={setView} extra={extra} />
       <div className="table-scroll">
-        <table className={results ? 'finish-grid-table' : undefined}>
+        <SortTable className={results || extra.on ? 'finish-grid-table' : undefined}>
           <thead>
             <tr>
               <th>Pos</th><th>#</th><th>Driver</th>{!results && <th>Team</th>}
               <th>Pts</th>
               {results ? <RaceGridHeaders grid={grid} /> : (<>
-                <th>Avg Fin</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{data.stages_enabled !== false && <th>Stages</th>}<th>Poles</th>
+                {extra.on && <th title="Points behind the leader">Behind</th>}{extra.on && <th>Avg Start</th>}
+                <th>Avg Fin</th>{extra.on && <th title="Best finish">Best</th>}<th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{data.stages_enabled !== false && <th>Stages</th>}<th>Poles</th>{extra.on && LapHeaders()}
               </>)}
             </tr>
           </thead>
@@ -254,25 +313,30 @@ export function NonChaseStandingsTable({ data, openDriver, openTeam, past = fals
                 {!results && <td><TeamNameLink name={row.team} onOpen={openTeam} /></td>}
                 <td>{row.points}</td>
                 {results ? <RaceGridCells grid={grid} rowKey={row.driver} /> : (<>
+                {extra.on && <BehindCell rows={data.rows} row={row} />}
+                {extra.on && <td>{formatAvg(extra.of(row.driver).avg_start)}</td>}
                 <td>{formatAvg(row.avg_finish)}</td>
+                {extra.on && <td>{cell(extra.of(row.driver).best_finish)}</td>}
                 <td>{row.starts}</td>
                 <td>{row.wins}</td>
                 <td>{row.top5}</td>
                 <td>{row.top10}</td>
                 {data.stages_enabled !== false && <td>{row.stage_wins ?? 0}</td>}
                 <td>{row.poles ?? 0}</td>
+                {extra.on && LapCells({ x: extra.of(row.driver) })}
                 </>)}
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       {results && <FinishLegend />}
     </div>
   );
 }
 
-export function OwnerStandingsTable({ data, openDriver, openTeam, past = false }) {
+export function OwnerStandingsTable({ data, openDriver, openTeam, past = false, year }) {
+  const extra = useExtraStats('owner', year);
   const showStages = data.stages_enabled !== false;
   const chaseName = data.chase_format === 'playoffs' ? 'Playoffs' : 'Chase';
   const grid = data.race_grid;
@@ -281,7 +345,7 @@ export function OwnerStandingsTable({ data, openDriver, openTeam, past = false }
   return (
     <div>
       <div className="box-title">{data.chase_active && !past ? `OWNER STANDINGS — THE ${chaseName.toUpperCase()}` : 'OWNER STANDINGS'}</div>
-      <StandingsViewToggle grid={grid} view={view} onChange={setView} />
+      <StandingsViewToggle grid={grid} view={view} onChange={setView} extra={extra} />
       {!past && !data.chase_active && data.chase_enabled && data.regular_season_races_left > 0 && (
         <p className="muted">
           Top {data.chase_field_size} in owner points qualify for the {chaseName}. Regular-season races left: {data.regular_season_races_left}.
@@ -293,13 +357,14 @@ export function OwnerStandingsTable({ data, openDriver, openTeam, past = false }
         </p>
       )}
       <div className="table-scroll">
-        <table className={results ? 'finish-grid-table' : undefined}>
+        <SortTable className={results ? 'finish-grid-table' : undefined}>
           <thead>
             <tr>
               <th>Pos</th><th>#</th><th>Team</th>{!results && <th>Driver(s)</th>}
               <th>Pts</th>
               {results ? <RaceGridHeaders grid={grid} /> : (<>
-                <th>Avg Fin</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}
+                {extra.on && <th title="Points behind the leader">Behind</th>}{extra.on && <th>Avg Start</th>}
+                <th>Avg Fin</th>{extra.on && <th title="Best finish">Best</th>}<th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}{extra.on && LapHeaders()}
               </>)}
             </tr>
           </thead>
@@ -332,30 +397,36 @@ export function OwnerStandingsTable({ data, openDriver, openTeam, past = false }
                 </td>}
                 <td>{row.points}</td>
                 {results ? <RaceGridCells grid={grid} rowKey={String(row.number)} /> : (<>
+                {extra.on && <BehindCell rows={data.rows} row={row} />}
+                {extra.on && <td>{formatAvg(extra.of(String(row.number)).avg_start)}</td>}
                 <td>{formatAvg(row.avg_finish)}</td>
+                {extra.on && <td>{cell(extra.of(String(row.number)).best_finish)}</td>}
                 <td>{row.starts}</td>
                 <td>{row.wins}</td>
                 <td>{row.top5}</td>
                 <td>{row.top10}</td>
                 {showStages && <td>{row.stage_wins}</td>}
+                {extra.on && LapCells({ x: extra.of(String(row.number)) })}
                 </>)}
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       {results && <FinishLegend />}
     </div>
   );
 }
 
-export function ManufacturerStandingsTable({ rows, openManufacturer }) {
+export function ManufacturerStandingsTable({ rows, openManufacturer, year }) {
+  const extra = useExtraStats('manufacturer', year);
   return (
     <div>
       <div className="box-title">MANUFACTURER STANDINGS</div>
+      <StandingsViewToggle extra={extra} />
       <div className="table-scroll">
-      <table>
-        <thead><tr><th>Pos</th><th>Manufacturer</th><th>Wins</th><th>Points</th></tr></thead>
+      <SortTable>
+        <thead><tr><th>Pos</th><th>Manufacturer</th><th>Wins</th><th>Points</th>{extra.on && <><th title="Points behind the leader">Behind</th><th>Avg Start</th><th>Avg Fin</th><th title="Cars started">Starts</th><th>T5</th><th>T10</th>{LapHeaders()}</>}</tr></thead>
         <tbody>
           {rows.map(row => (
             <tr key={row.manufacturer} className={row.position === 1 ? 'lead-row' : ''}>
@@ -367,22 +438,33 @@ export function ManufacturerStandingsTable({ rows, openManufacturer }) {
               </td>
               <td>{row.wins}</td>
               <td>{row.points}</td>
+              {extra.on && <>
+                <BehindCell rows={rows} row={row} />
+                <td>{formatAvg(extra.of(row.manufacturer).avg_start)}</td>
+                <td>{formatAvg(extra.of(row.manufacturer).avg_finish)}</td>
+                <td>{cell(extra.of(row.manufacturer).starts)}</td>
+                <td>{cell(extra.of(row.manufacturer).top5)}</td>
+                <td>{cell(extra.of(row.manufacturer).top10)}</td>
+                {LapCells({ x: extra.of(row.manufacturer) })}
+              </>}
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
       </div>
     </div>
   );
 }
 
-export function ROTYTable({ rows, openDriver, openTeam }) {
+export function ROTYTable({ rows, openDriver, openTeam, year }) {
+  const extra = useExtraStats('cup', year);
   return (
     <div>
       <div className="box-title">ROOKIE OF THE YEAR STANDINGS</div>
+      <StandingsViewToggle extra={extra} />
       <div className="table-scroll">
-      <table>
-        <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th><th>Pts</th><th>Wins</th><th>T5</th><th>T10</th></tr></thead>
+      <SortTable>
+        <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th><th>Pts</th>{extra.on && <><th title="Points behind the leader">Behind</th><th>Avg Start</th><th>Avg Fin</th><th title="Best finish">Best</th><th>Starts</th></>}<th>Wins</th><th>T5</th><th>T10</th>{extra.on && LapHeaders()}</tr></thead>
         <tbody>
           {rows.map(row => (
             <tr key={row.driver} className={row.position === 1 ? 'lead-row' : ''}>
@@ -391,19 +473,28 @@ export function ROTYTable({ rows, openDriver, openTeam }) {
               <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
               <td><TeamNameLink name={row.team} onOpen={openTeam} /></td>
               <td>{row.points}</td>
+              {extra.on && <>
+                <BehindCell rows={rows} row={row} />
+                <td>{formatAvg(extra.of(row.driver).avg_start)}</td>
+                <td>{formatAvg(extra.of(row.driver).avg_finish)}</td>
+                <td>{cell(extra.of(row.driver).best_finish)}</td>
+                <td>{cell(extra.of(row.driver).starts)}</td>
+              </>}
               <td>{row.wins}</td>
               <td>{row.top5}</td>
               <td>{row.top10}</td>
+              {extra.on && LapCells({ x: extra.of(row.driver) })}
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
       </div>
     </div>
   );
 }
 
-export function LowerSeriesStandingsTable({ data, openDriver, openCollege, past = false, noStages = false }) {
+export function LowerSeriesStandingsTable({ data, series, year, openDriver, openCollege, past = false, noStages = false }) {
+  const extra = useExtraStats(series, year);
   const conferences = data?.conferences || null;
   const [conference, setConference] = useState('All');
   // College Series: a conference's own standings rank its drivers by their
@@ -424,7 +515,7 @@ export function LowerSeriesStandingsTable({ data, openDriver, openCollege, past 
   const results = view === 'results';
   return (
     <div>
-      <StandingsViewToggle grid={grid} view={view} onChange={setView} />
+      <StandingsViewToggle grid={grid} view={view} onChange={setView} extra={extra} />
       {conferences && (
         <div className="year-sort-row" style={{ gap: '0.375rem' }}>
           {['All', ...conferences].map((c) => (
@@ -448,13 +539,14 @@ export function LowerSeriesStandingsTable({ data, openDriver, openCollege, past 
         </p>
       )}
       <div className="table-scroll">
-        <table className={results ? 'finish-grid-table' : undefined}>
+        <SortTable className={results || extra.on ? 'finish-grid-table' : undefined}>
           <thead>
             <tr>
               <th>Pos</th><th>#</th><th>Driver</th>{conferences && <th>College</th>}
               <th>Pts</th>
               {results ? <RaceGridHeaders grid={grid} /> : (<>
-                <th>Avg Fin</th>{showChaseAvg && <th>Chase Avg.</th>}<th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Poles</th>
+                {extra.on && <th title="Points behind the leader">Behind</th>}{extra.on && <th>Avg Start</th>}
+                <th>Avg Fin</th>{extra.on && <th title="Best finish">Best</th>}{showChaseAvg && <th>Chase Avg.</th>}<th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Poles</th>{extra.on && LapHeaders()}
               </>)}
             </tr>
           </thead>
@@ -478,7 +570,10 @@ export function LowerSeriesStandingsTable({ data, openDriver, openCollege, past 
                 )}
                 <td>{row.full_time || row.scores_points ? row.points : '—'}</td>
                 {results ? <RaceGridCells grid={grid} rowKey={row.driver} /> : (<>
+                {extra.on && <BehindCell rows={rows} row={row} scores={row.full_time || row.scores_points} />}
+                {extra.on && <td>{formatAvg(extra.of(row.driver).avg_start)}</td>}
                 <td>{formatAvg(row.avg_finish)}</td>
+                {extra.on && <td>{cell(extra.of(row.driver).best_finish)}</td>}
                 {showChaseAvg && <td>{formatAvg(row.chase_avg_finish)}</td>}
                 <td>{row.starts}</td>
                 <td>{row.wins}</td>
@@ -486,12 +581,13 @@ export function LowerSeriesStandingsTable({ data, openDriver, openCollege, past 
                 <td>{row.top10}</td>
                 {showStages && <td>{row.stage_wins}</td>}
                 <td>{row.poles ?? 0}</td>
+                {extra.on && LapCells({ x: extra.of(row.driver) })}
                 </>)}
               </tr>
               </React.Fragment>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       {results && <FinishLegend />}
     </div>
@@ -581,7 +677,7 @@ function LowerSeriesStandingsTab({ series, seriesName, openDriver, openCollege }
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data?.rows?.length) return <EmptyState>No {seriesName} races have run yet this season.</EmptyState>;
-  return <LowerSeriesStandingsTable data={data} openDriver={openDriver} openCollege={openCollege} noStages={noStages} />;
+  return <LowerSeriesStandingsTable data={data} series={series} openDriver={openDriver} openCollege={openCollege} noStages={noStages} />;
 }
 
 export default function StandingsPage() {
@@ -658,21 +754,21 @@ export function PastSeasonStandings({ year, onClose }) {
             ))}
           </div>
           {tab === 'Cup Series' && (data.cup.rows.length
-            ? <CupStandingsTable data={data.cup} openDriver={openDriver} openTeam={openTeam} past />
+            ? <CupStandingsTable data={data.cup} year={year} openDriver={openDriver} openTeam={openTeam} past />
             : <EmptyState>No standings found for {year}.</EmptyState>)}
-          {tab === 'Chase Stats' && data.chase_stats && <ChaseStatsTables data={data.chase_stats} openDriver={openDriver} openTeam={openTeam} />}
-          {tab === 'Non-Chase Standings' && <NonChaseStandingsTable data={data.non_chase} openDriver={openDriver} openTeam={openTeam} past />}
+          {tab === 'Chase Stats' && data.chase_stats && <ChaseStatsTables data={data.chase_stats} year={year} openDriver={openDriver} openTeam={openTeam} />}
+          {tab === 'Non-Chase Standings' && <NonChaseStandingsTable data={data.non_chase} year={year} openDriver={openDriver} openTeam={openTeam} past />}
           {tab === 'Owner Standings' && (data.owner?.rows?.length
-            ? <OwnerStandingsTable data={data.owner} openDriver={openDriver} openTeam={openTeam} past />
+            ? <OwnerStandingsTable data={data.owner} year={year} openDriver={openDriver} openTeam={openTeam} past />
             : <EmptyState>No owner standings for {year}.</EmptyState>)}
           {tab === 'Manufacturer' && (data.manufacturer.length
-            ? <ManufacturerStandingsTable rows={data.manufacturer} openManufacturer={openManufacturer} />
+            ? <ManufacturerStandingsTable rows={data.manufacturer} year={year} openManufacturer={openManufacturer} />
             : <EmptyState>No manufacturer data for {year}.</EmptyState>)}
           {tab === 'Rookie of the Year' && (data.roty.length
-            ? <ROTYTable rows={data.roty} openDriver={openDriver} openTeam={openTeam} />
+            ? <ROTYTable rows={data.roty} year={year} openDriver={openDriver} openTeam={openTeam} />
             : <EmptyState>No rookies in the field in {year}.</EmptyState>)}
           {lowerKey && (data[lowerKey]?.rows?.length
-            ? <LowerSeriesStandingsTable data={data[lowerKey]} openDriver={openDriver} openCollege={openCollege} past noStages={series.noStages(lowerKey)} />
+            ? <LowerSeriesStandingsTable key={lowerKey} data={data[lowerKey]} series={lowerKey} year={year} openDriver={openDriver} openCollege={openCollege} past noStages={series.noStages(lowerKey)} />
             : <EmptyState>No {series.name(lowerKey)} standings saved for {year}.</EmptyState>)}
         </>
       )}

@@ -15,6 +15,7 @@ import RaceResultSummary, { RaceEventsModal } from '../../components/RaceResultS
 import { LowerRaceResultBox } from './RaceWinnerLookup';
 import { SpecialEventResultsModal } from '../../components/SpecialEvents';
 import { ManufacturerNameLink } from '../../components/ManufacturerCardModal';
+import SortTable from '../../components/SortTable';
 
 const MISC_TABS = [
   // Win-related records
@@ -78,16 +79,16 @@ function OlympicMedals() {
       <Modals />
       <div className="box">
         <div className="box-title">MEDAL TABLE</div>
-        <div className="table-scroll"><table>
+        <div className="table-scroll"><SortTable>
           <thead><tr><th>#</th><th>Country</th><th>🥇</th><th>🥈</th><th>🥉</th><th>Total</th></tr></thead>
           <tbody>{data.table.map((r, i) => (
             <tr key={r.country}><td className="pos-num">{i + 1}</td><td>{r.country}</td><td>{r.gold}</td><td>{r.silver}</td><td>{r.bronze}</td><td>{r.gold + r.silver + r.bronze}</td></tr>
           ))}</tbody>
-        </table></div>
+        </SortTable></div>
       </div>
       <div className="box">
         <div className="box-title">GAMES</div>
-        <div className="table-scroll"><table>
+        <div className="table-scroll"><SortTable>
           <thead><tr><th>Year</th><th>Host</th><th>Gold</th><th>Silver</th><th>Bronze</th></tr></thead>
           <tbody>{data.games.map((g) => (
             <tr key={g.year}><td>{g.year}</td><td>{g.host || '—'}</td>
@@ -96,16 +97,16 @@ function OlympicMedals() {
               ))}
             </tr>
           ))}</tbody>
-        </table></div>
+        </SortTable></div>
       </div>
       <div className="box">
         <div className="box-title">MOST MEDALS</div>
-        <div className="table-scroll"><table>
+        <div className="table-scroll"><SortTable>
           <thead><tr><th>#</th><th>Driver</th><th>Country</th><th>🥇</th><th>🥈</th><th>🥉</th></tr></thead>
           <tbody>{data.drivers.slice(0, 25).map((r, i) => (
             <tr key={r.driver}><td className="pos-num">{i + 1}</td><td><DriverNameLink name={r.driver} onOpen={openDriver} /></td><td>{r.country || '—'}</td><td>{r.gold}</td><td>{r.silver}</td><td>{r.bronze}</td></tr>
           ))}</tbody>
-        </table></div>
+        </SortTable></div>
       </div>
     </div>
   );
@@ -205,7 +206,7 @@ function Flips({ allSeries = false }) {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead><tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Rolls</th></tr></thead>
           <tbody>
             {sortIncidentRows(data, dir, allSeries).map((f, idx) => (
@@ -220,7 +221,7 @@ function Flips({ allSeries = false }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -251,7 +252,7 @@ function MostDominantRaces() {
         <button className={`year-sort-btn${byPercent ? ' active' : ''}`} onClick={() => setByPercent(true)}>Sort by %</button>
       </div>
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Laps Led</th><th>%</th><th>Finish</th></tr></thead>
           <tbody>
             {rows.map((r) => (
@@ -267,7 +268,7 @@ function MostDominantRaces() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -302,7 +303,7 @@ function PhotoFinishes({ allSeries = false }) {
       </div>
       {sortMode === 'chronological' && <YearSortToggle dir={dir} onChange={setDir} />}
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead>
             <tr>
               <th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>Winner</th><th>2nd</th><th>Margin</th>
@@ -328,7 +329,7 @@ function PhotoFinishes({ allSeries = false }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -348,7 +349,7 @@ function Injuries({ allSeries = false }) {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead><tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Out For</th><th>Substitute</th></tr></thead>
           <tbody>
             {sortIncidentRows(data, dir, allSeries).map((i, idx) => (
@@ -365,7 +366,7 @@ function Injuries({ allSeries = false }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -385,7 +386,7 @@ function Suspensions({ allSeries = false }) {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead><tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Length</th><th>Reason</th></tr></thead>
           <tbody>
             {sortIncidentRows(data, dir, allSeries).map((s, idx) => (
@@ -405,7 +406,7 @@ function Suspensions({ allSeries = false }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -422,7 +423,7 @@ function WinStreaks() {
   return (
     <div>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>#</th><th>Driver</th><th>Wins in a Row</th><th>From</th><th>Through</th></tr></thead>
           <tbody>
             {data.map((s, idx) => (
@@ -441,7 +442,7 @@ function WinStreaks() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <Modals />
     </div>
@@ -459,7 +460,7 @@ function IronManStreaks() {
     <div>
       <div className="section-heading">ALL-TIME STREAKS</div>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>#</th><th>Driver</th><th>Consecutive Starts</th><th>Years</th></tr></thead>
           <tbody>
             {data.all_time.map((r, i) => (
@@ -471,12 +472,12 @@ function IronManStreaks() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <div className="section-heading" style={{ marginTop: '1.25rem' }}>ACTIVE STREAKS</div>
       {data.active.length === 0 ? <EmptyState>No active streaks.</EmptyState> : (
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead><tr><th>#</th><th>Driver</th><th>Consecutive Starts</th><th>Since</th></tr></thead>
             <tbody>
               {data.active.map((r, i) => (
@@ -488,7 +489,7 @@ function IronManStreaks() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortTable>
         </div>
       )}
       <Modals />
@@ -505,7 +506,7 @@ function RookiesOfTheYear() {
   return (
     <div>
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Team</th><th>Pos</th><th>Pts</th><th>Wins</th><th>T5</th><th>T10</th></tr></thead>
           <tbody>
             {data.map((r) => (
@@ -522,7 +523,7 @@ function RookiesOfTheYear() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <Modals />
     </div>
@@ -538,7 +539,7 @@ function WinlessStreaks() {
   return (
     <div>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>#</th><th>Driver</th><th>Races Since Win</th><th>Last Win</th></tr></thead>
           <tbody>
             {data.map((s, idx) => (
@@ -550,7 +551,7 @@ function WinlessStreaks() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <Modals />
     </div>
@@ -613,7 +614,7 @@ function MostWinsSeason() {
       <Modals />
       <div className="section-heading">MOST WINS IN A SINGLE CUP SEASON</div>
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead><tr><th>#</th><th>Driver</th><th>Year</th><th>Wins</th></tr></thead>
           <tbody>
             {data.most_wins_season.map((row, i) => (
@@ -625,7 +626,7 @@ function MostWinsSeason() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </div>
   );
@@ -644,7 +645,7 @@ function YoungestOldestWinners() {
         <div key={title} style={{ marginBottom: '1rem' }}>
           <div className="section-heading">{title}</div>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>#</th><th>Driver</th><th>Age</th><th>Year</th><th>Race</th></tr></thead>
               <tbody>
                 {rows.map((row, i) => (
@@ -657,7 +658,7 @@ function YoungestOldestWinners() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       ))}
@@ -698,7 +699,7 @@ function FirstTimeWinners() {
       </div>
       {sortMode === 'chronological' && <YearSortToggle dir={dir} onChange={setDir} />}
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th><th>Career Start</th></tr></thead>
           <tbody>
             {sorted.map((w, idx) => (
@@ -713,7 +714,7 @@ function FirstTimeWinners() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -735,7 +736,7 @@ function WeekendSweeps() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table>
+        <SortTable>
           <thead>
             <tr><th>#</th><th>Driver</th><th>Year</th><th>Week</th><th>Track</th><th>Series</th></tr>
           </thead>
@@ -757,7 +758,7 @@ function WeekendSweeps() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -779,7 +780,7 @@ function Disqualifications({ allSeries = false }) {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead>
             <tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>Car #</th><th>Driver</th><th>Team</th><th>Finished</th><th>Penalty</th></tr>
           </thead>
@@ -798,7 +799,7 @@ function Disqualifications({ allSeries = false }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -820,7 +821,7 @@ function PostRaceFights({ allSeries = false }) {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead>
             <tr><th>Year</th>{allSeries && <th>Series</th>}<th>Race #</th><th>Race</th><th>Drivers</th><th>What Happened</th></tr>
           </thead>
@@ -845,7 +846,7 @@ function PostRaceFights({ allSeries = false }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -869,7 +870,7 @@ function FinishesTable({ rows, showThird, openDriver, openTeam, emptyText, rowPr
   if (!rows || rows.length === 0) return <EmptyState>{emptyText}</EmptyState>;
   return (
     <div className="table-scroll">
-      <table className="freeze-year">
+      <SortTable className="freeze-year">
         <thead>
           <tr>
             <th>Year</th><th>Race #</th><th>Race</th><th>Team</th><th>1st Place</th><th>2nd Place</th>
@@ -889,7 +890,7 @@ function FinishesTable({ rows, showThird, openDriver, openTeam, emptyText, rowPr
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
     </div>
   );
 }
@@ -928,7 +929,7 @@ function GrandSlams() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead><tr><th>Year</th><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th></tr></thead>
           <tbody>
             {sortByYear(data, dir).map((g, idx) => (
@@ -942,7 +943,7 @@ function GrandSlams() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <RaceModal openDriver={openDriver} />
       <Modals />
@@ -965,7 +966,7 @@ function PoleAwards() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Poles</th></tr></thead>
           <tbody>
             {sortByYear(data, dir).map((y) => (
@@ -988,7 +989,7 @@ function PoleAwards() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       {open && (
         <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setSeason(null); }}>
@@ -996,7 +997,7 @@ function PoleAwards() {
             <button className="modal-close" onClick={() => setSeason(null)} aria-label="Close">X</button>
             <div className="section-heading" style={{ marginTop: 0 }}>{open.year} POLE WINNERS</div>
             <div className="table-scroll">
-              <table>
+              <SortTable>
                 <thead><tr><th>Race #</th><th>Race</th><th>#</th><th>Driver</th><th>Team</th></tr></thead>
                 <tbody>
                   {open.pole_list.map((p) => (
@@ -1009,7 +1010,7 @@ function PoleAwards() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortTable>
             </div>
             <div className="cta-row">
               <button className="cta secondary" onClick={() => setSeason(null)}>CLOSE</button>
@@ -1039,7 +1040,7 @@ function Families() {
             {family.total_starts} starts &middot; {family.total_championships} championship{family.total_championships === 1 ? '' : 's'}
           </p>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead>
                 <tr><th>Driver</th><th>#</th><th>Wins</th><th>T5</th><th>T10</th><th>Starts</th><th>Titles</th></tr>
               </thead>
@@ -1060,7 +1061,7 @@ function Families() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       ))}
@@ -1077,7 +1078,7 @@ function FemaleDrivers() {
   if (!data || data.length === 0) return <EmptyState>No female drivers have raced in the Cup Series yet.</EmptyState>;
   return (
     <div className="table-scroll">
-      <table>
+      <SortTable>
         <thead>
           <tr><th>#</th><th>Driver</th><th>Team</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th><th>Poles</th><th>Titles</th></tr>
         </thead>
@@ -1096,7 +1097,7 @@ function FemaleDrivers() {
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
       <Modals />
     </div>
   );
@@ -1113,7 +1114,7 @@ function RegularSeasonChamps() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-      <table className="freeze-year">
+      <SortTable className="freeze-year">
         <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Team</th><th>Wins</th><th>Pts</th><th>Finish</th></tr></thead>
         <tbody>
           {sortByYear(data, dir).map(r => (
@@ -1128,7 +1129,7 @@ function RegularSeasonChamps() {
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
       <Modals />
       </div>
     </div>
@@ -1148,7 +1149,6 @@ function Colleges() {
   const { data, error, loading } = useApiData(() => api.historyMiscColleges(), []);
   const [dir, setDir] = useYearSort();
   const [conference, setConference] = useState('All');
-  const [sort, setSort] = useState('titles');
   const { openDriver, openCollege, Modals } = useNameCardModals();
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} />;
@@ -1162,17 +1162,10 @@ function Colleges() {
       <div className="muted" style={{ fontSize: '0.9em' }}><CollegeNameLink name={c.college} onOpen={openCollege} /></div>
     </>
   ) : '--');
-  // Ties go to titles, conference titles, then wins.
-  const order = [sort, 'titles', 'conference_titles', 'wins', 'top5', 'top10'];
   const rows = data.colleges.filter((c) => conference === 'All' || c.conference === conference).sort((a, b) => {
-    const key = sort === 'name' ? null : order.find((k) => a[k] !== b[k]);
+    const key = ['titles', 'conference_titles', 'wins', 'top5', 'top10'].find((k) => a[k] !== b[k]);
     return key ? b[key] - a[key] : a.name.localeCompare(b.name);
   });
-  const header = (key, label) => (
-    <th key={key} aria-sort={sort === key ? (key === 'name' ? 'ascending' : 'descending') : undefined}>
-      <button type="button" className="college-sort" onClick={() => setSort(key)}>{label}{sort === key ? (key === 'name' ? ' ▲' : ' ▼') : ''}</button>
-    </th>
-  );
   return (
     <div>
       <div className="section-heading">CHAMPIONS</div>
@@ -1180,7 +1173,7 @@ function Colleges() {
         <>
           <YearSortToggle dir={dir} onChange={setDir} />
           <div className="table-scroll">
-            <table className="freeze-year">
+            <SortTable className="freeze-year">
               <thead><tr><th>Year</th><th>National</th>{data.conferences.map((c) => <th key={c}>{c}</th>)}</tr></thead>
               <tbody>
                 {sortByYear(data.champions, dir).map((r) => (
@@ -1191,7 +1184,7 @@ function Colleges() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </>
       )}
@@ -1202,8 +1195,8 @@ function Colleges() {
         ))}
       </div>
       <div className="table-scroll">
-        <table>
-          <thead><tr>{header('name', 'College')}<th>Conf.</th>{COLLEGE_COLUMNS.map(([k, l]) => header(k, l))}</tr></thead>
+        <SortTable>
+          <thead><tr><th>College</th><th>Conf.</th>{COLLEGE_COLUMNS.map(([k, l]) => <th key={k}>{l}</th>)}</tr></thead>
           <tbody>
             {rows.map((c) => (
               <tr key={c.name}>
@@ -1213,7 +1206,7 @@ function Colleges() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <Modals />
     </div>
@@ -1244,19 +1237,19 @@ function MostPopularDriver() {
           <div className="section-heading">WINNERS</div>
           <YearSortToggle dir={dir} onChange={setDir} />
           <div className="table-scroll" style={{ maxHeight: '32rem', overflowY: 'auto' }}>
-            <table className="freeze-year">
+            <SortTable className="freeze-year">
               <thead><tr><th>Year</th><th>Driver</th></tr></thead>
               <tbody>
                 {sortByYear(data.rows, dir).map((r) => (
                   <tr key={r.year}><td>{r.year}</td><td>{who(r)}</td></tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
         <div style={{ marginTop: '1.5rem' }}>
           <div className="section-heading">MOST AWARDS</div>
-          <table>
+          <SortTable>
             <thead><tr><th>Driver</th><th>Awards</th><th>Years</th></tr></thead>
             <tbody>
               {data.leaders.map((t) => (
@@ -1267,11 +1260,11 @@ function MostPopularDriver() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortTable>
           {data.favorites.length > 0 && (
             <>
               <div className="section-heading" style={{ marginTop: '1rem' }}>FAN FAVORITES TODAY</div>
-              <table>
+              <SortTable>
                 <thead><tr><th>Driver</th><th>Popularity</th><th>Awards</th></tr></thead>
                 <tbody>
                   {data.favorites.map((f) => (
@@ -1282,7 +1275,7 @@ function MostPopularDriver() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortTable>
             </>
           )}
         </div>
@@ -1317,7 +1310,7 @@ function OtherFormatChampions() {
       </p>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead>
             <tr><th>Year</th><th>{data.current_label} (Actual)</th>{data.formats.map((f) => <th key={f.key}>{f.label}</th>)}</tr>
           </thead>
@@ -1330,13 +1323,13 @@ function OtherFormatChampions() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap', marginTop: '1rem' }}>
         {data.formats.map((f) => (
           <div key={f.key} style={{ flex: '1 1 16rem' }}>
             <div className="section-heading">MOST {f.label.toUpperCase()} TITLES</div>
-            <table>
+            <SortTable>
               <thead><tr><th>Driver</th><th>Titles</th><th>Actual</th></tr></thead>
               <tbody>
                 {(data.leaders[f.key] || []).map((t) => (
@@ -1347,7 +1340,7 @@ function OtherFormatChampions() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         ))}
       </div>
@@ -1438,7 +1431,7 @@ function CarGenerations() {
             <div className="gen-label">CHAMPIONS</div>
             {gen.champions.length === 0 ? <p className="muted">No champion yet.</p> : (
               <div className="gen-scroll" style={league ? undefined : { maxWidth: '32rem' }}>
-                <table>
+                <SortTable>
                   <thead><tr><th>Year</th><th>#</th><th>Driver</th><th>Wins</th></tr></thead>
                   <tbody>
                     {gen.champions.map((c) => (
@@ -1450,7 +1443,7 @@ function CarGenerations() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             )}
           </div>
@@ -1459,7 +1452,7 @@ function CarGenerations() {
               <div className="gen-label">MOST WINS</div>
               {gen.most_wins.length === 0 ? <p className="muted">No races yet.</p> : (
                 <div className="gen-scroll">
-                  <table>
+                  <SortTable>
                     <thead><tr><th></th><th>#</th><th>Driver</th><th>Wins</th></tr></thead>
                     <tbody>
                       {gen.most_wins.map((w, i) => (
@@ -1471,7 +1464,7 @@ function CarGenerations() {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortTable>
                 </div>
               )}
             </div>
@@ -1525,7 +1518,7 @@ function PointsLeaders() {
         <div key={season.year}>
           <div className="section-heading">{season.year}{season.in_progress ? ' (in progress)' : ''}</div>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th>#</th><th>Driver</th><th>Races Led</th><th>Races</th></tr></thead>
               <tbody>
                 {season.leaders.map((l) => (
@@ -1537,7 +1530,7 @@ function PointsLeaders() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       ))}
@@ -1569,7 +1562,7 @@ function CrownJewels() {
           <>
             <YearSortToggle dir={dir} onChange={setDir} />
             <div className="table-scroll">
-              <table>
+              <SortTable>
                 <thead><tr><th style={{ width: '6rem' }}>Completed</th><th style={{ width: '12rem' }}>Driver</th><th>Crown Jewel Wins</th></tr></thead>
                 <tbody>
                   {sortByYear(data.complete, dir).map((r) => (
@@ -1580,7 +1573,7 @@ function CrownJewels() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortTable>
             </div>
           </>
         )}
@@ -1589,7 +1582,7 @@ function CrownJewels() {
         ? <p className="muted">No active drivers are one crown jewel away.</p>
         : (
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead><tr><th style={{ width: '3.5rem' }}>#</th><th style={{ width: '12rem' }}>Driver</th><th>Crown Jewel Wins</th><th style={{ width: '10rem' }}>Still Needs</th></tr></thead>
               <tbody>
                 {data.one_away.map((r) => (
@@ -1601,7 +1594,7 @@ function CrownJewels() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         )}
       <Modals />
@@ -1624,7 +1617,7 @@ function Razzies() {
             ? <p className="muted" style={{ margin: '0 0 0.75rem' }}>Nobody yet.</p>
             : (
               <div className="table-scroll">
-                <table>
+                <SortTable>
                   <thead><tr><th style={{ width: '3rem' }}>Rank</th><th style={{ width: '3.5rem' }}>#</th><th>Driver</th><th style={{ width: '7rem' }}>{list.label}</th></tr></thead>
                   <tbody>
                     {list.rows.map((r, i) => (
@@ -1636,7 +1629,7 @@ function Razzies() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             )}
         </div>
@@ -1678,7 +1671,7 @@ function RookieClasses() {
             {c.size} {c.size === 1 ? 'rookie' : 'rookies'} · {c.totals.championships} {c.totals.championships === 1 ? 'title' : 'titles'} · {c.totals.wins} wins · {c.totals.top5} top 5s · {c.totals.top10} top 10s
           </div>
           <div className="table-scroll">
-            <table>
+            <SortTable>
               <thead>
                 <tr><th>#</th><th>Driver</th><th>Rookie Team</th><th>Starts</th><th>Wins</th><th>Top 5</th><th>Top 10</th><th>Titles</th><th>Avg Fin</th></tr>
               </thead>
@@ -1697,7 +1690,7 @@ function RookieClasses() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortTable>
           </div>
         </div>
       ))}
@@ -1772,7 +1765,7 @@ export function ExhibitionResultsModal({ kind, year, onClose, openDriver, autoEv
                 </div>
               )}
               <div className="table-scroll">
-                <table>
+                <SortTable>
                   <thead>
                     <tr>
                       <th>Pos</th><th>#</th><th>Driver</th>
@@ -1801,7 +1794,7 @@ export function ExhibitionResultsModal({ kind, year, onClose, openDriver, autoEv
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             </div>
           ))}
@@ -1832,7 +1825,7 @@ function AllStarWinners() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-      <table className="freeze-year">
+      <SortTable className="freeze-year">
         <thead><tr><th>Year</th><th>Winner</th><th>Open Winner</th><th>Track</th></tr></thead>
         <tbody>
           {sortByYear(data, dir).map(r => (
@@ -1846,7 +1839,7 @@ function AllStarWinners() {
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
       </div>
       {resultsYear && <ExhibitionResultsModal kind="allstar" year={resultsYear} onClose={() => setResultsYear(null)} openDriver={openDriver} />}
       <Modals />
@@ -1866,7 +1859,7 @@ function ClashWinners() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-      <table className="freeze-year">
+      <SortTable className="freeze-year">
         <thead><tr><th>Year</th><th>Winner</th><th>Team</th><th>Field</th></tr></thead>
         <tbody>
           {sortByYear(data, dir).map(r => (
@@ -1881,7 +1874,7 @@ function ClashWinners() {
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
       {resultsYear && <ExhibitionResultsModal kind="clash" year={resultsYear} onClose={() => setResultsYear(null)} openDriver={openDriver} />}
       <Modals />
       </div>
@@ -1901,7 +1894,7 @@ function DuelWinners() {
     <div>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-      <table className="freeze-year">
+      <SortTable className="freeze-year">
         <thead><tr><th>Year</th><th>Duel 1 Winner</th><th>Duel 2 Winner</th></tr></thead>
         <tbody>
           {sortByYear(data, dir).map(r => (
@@ -1928,7 +1921,7 @@ function DuelWinners() {
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortTable>
       {resultsYear && <ExhibitionResultsModal kind="duel" year={resultsYear} onClose={() => setResultsYear(null)} openDriver={openDriver} />}
       <Modals />
       </div>
@@ -2005,25 +1998,25 @@ function MakeChallengeLeaders({ data, openDriver }) {
     <div style={{ marginBottom: '1rem' }}>
       <div className="section-heading" style={{ fontSize: '1.1rem' }}>WINS BY MANUFACTURER</div>
       <div className="table-scroll" style={{ marginBottom: '0.75rem' }}>
-        <table>
+        <SortTable>
           <thead><tr><th>Manufacturer</th><th>Wins</th><th>Years</th></tr></thead>
           <tbody>
             {Object.values(makes).sort(byWins).map((m) => (
               <tr key={m.make}><td>{swatch(m.color)}<ManufacturerNameLink name={m.make} /></td><td>{m.wins}</td><td className="muted">{years(m.years)}</td></tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <div className="section-heading" style={{ fontSize: '1.1rem' }}>RACE WINNERS</div>
       <div className="table-scroll" style={{ marginBottom: '0.75rem' }}>
-        <table>
+        <SortTable>
           <thead><tr><th>Driver</th><th>Wins</th><th>Years</th></tr></thead>
           <tbody>
             {Object.values(drivers).sort(byWins).map((d) => (
               <tr key={d.driver}><td><DriverNameLink name={d.driver} onOpen={openDriver} /></td><td>{d.wins}</td><td className="muted">{years(d.years)}</td></tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       <div className="section-heading" style={{ fontSize: '1.1rem' }}>BY YEAR</div>
     </div>
@@ -2046,7 +2039,7 @@ function SpecialEventWinners({ eventKey }) {
       {eventKey === 'manufacturers' && <MakeChallengeLeaders data={data} openDriver={openDriver} />}
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead>
             <tr>
               <th>Year</th>
@@ -2095,7 +2088,7 @@ function SpecialEventWinners({ eventKey }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
       {resultsYear && <SpecialEventResultsModal eventKey={eventKey} year={resultsYear} onClose={() => setResultsYear(null)} openDriver={openDriver} />}
       <Modals />

@@ -8,6 +8,7 @@ import NumberBadge from '../../components/NumberBadge';
 import StarRating from '../../components/StarRating';
 import { TeamProfileTop } from '../../components/TeamCardModal';
 import { ManufacturerNameLink } from '../../components/ManufacturerCardModal';
+import SortTable from '../../components/SortTable';
 
 export default function TeamLookup() {
   const [query, setQuery] = useState('');
@@ -79,6 +80,7 @@ export default function TeamLookup() {
                       ) : seat.driver}
                       {seat.driver !== 'Open' && seat.skill != null && <>{' '}<StarRating value={seat.skill} /></>}
                       {' '}<span className="tag">{seat.status}</span>
+                      {seat.position != null && <span className="muted">{' '}&middot; P{seat.position} &middot; {seat.points} pts{seat.wins ? ` \u00b7 ${seat.wins} win${seat.wins === 1 ? '' : 's'}` : ''}</span>}
                     </li>
                   ))}
                 </ul>
@@ -121,7 +123,7 @@ export default function TeamLookup() {
             <div>
               <div className="section-heading">RACE WINS</div>
               <div className="table-scroll" style={{ maxHeight: '20rem', overflowY: 'auto' }}>
-                <table className="freeze-year">
+                <SortTable className="freeze-year">
                   <thead>
                     <tr><th>Year</th><th>Race</th><th>#</th><th>Driver</th></tr>
                   </thead>
@@ -135,7 +137,7 @@ export default function TeamLookup() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             </div>
           )}
@@ -144,7 +146,7 @@ export default function TeamLookup() {
             <div>
               <div className="section-heading">DRIVERS IN TEAM HISTORY</div>
               <div className="table-scroll">
-                <table>
+                <SortTable>
                   <thead>
                     <tr><th>#</th><th>Driver</th><th>Years</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th></tr>
                   </thead>
@@ -167,7 +169,7 @@ export default function TeamLookup() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortTable>
               </div>
             </div>
           )}

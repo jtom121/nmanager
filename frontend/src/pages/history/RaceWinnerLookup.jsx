@@ -8,6 +8,7 @@ import NumberBadge from '../../components/NumberBadge';
 import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSort';
 import { useApiData, useSeriesInfo } from '../../api/useApiData';
 import { LowerSeriesResultView } from '../RaceWeekendPage';
+import SortTable from '../../components/SortTable';
 
 // "NNS martinsville" / "NTS 2027" search the National / Truck Series.
 // A team name finds that team's Cup wins.
@@ -51,7 +52,7 @@ export function CupWinnersTable({ rows, openDriver, onOpenRace }) {
     <>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead>
             <tr><th>Year</th><th>Race</th><th>Winner</th><th>Pole</th></tr>
           </thead>
@@ -71,7 +72,7 @@ export function CupWinnersTable({ rows, openDriver, onOpenRace }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </>
   );
@@ -85,7 +86,7 @@ export function LowerWinnersTable({ rows, openDriver, onOpenRace }) {
     <>
       <YearSortToggle dir={dir} onChange={setDir} />
       <div className="table-scroll">
-        <table className="freeze-year">
+        <SortTable className="freeze-year">
           <thead>
             <tr><th>Year</th><th>Week</th><th>Race</th><th>Winner</th></tr>
           </thead>
@@ -100,7 +101,7 @@ export function LowerWinnersTable({ rows, openDriver, onOpenRace }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
       </div>
     </>
   );
@@ -192,7 +193,7 @@ export default function RaceWinnerLookup() {
 
       {yearRows && (
         <div className="table-scroll">
-          <table>
+          <SortTable>
             <thead>
               <tr><th>#</th><th>Race</th><th>Winner</th><th>Pole</th><th>Most Led</th></tr>
             </thead>
@@ -227,7 +228,7 @@ export default function RaceWinnerLookup() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortTable>
         </div>
       )}
 

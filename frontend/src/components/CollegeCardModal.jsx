@@ -5,6 +5,7 @@ import { Loading, ErrorBox } from './Common';
 import NumberBadge from './NumberBadge';
 import { DriverNameLink } from './DriverCardModal';
 import StarRating from './StarRating';
+import SortTable from './SortTable';
 
 const YEAR_LABELS = ['Freshman', 'Sophomore', 'Junior', 'Senior'];
 
@@ -88,7 +89,7 @@ export default function CollegeCardModal({ college, onClose, onOpenDriver }) {
               <div>
                 <div className="section-heading">DRIVERS IN COLLEGE HISTORY</div>
                 <div className="table-scroll" style={{ maxHeight: '16rem', overflowY: 'auto' }}>
-                  <table>
+                  <SortTable>
                     <thead><tr><th>Driver</th><th>Years</th><th>Now</th></tr></thead>
                     <tbody>
                       {c.alumni.map((a) => (
@@ -99,7 +100,7 @@ export default function CollegeCardModal({ college, onClose, onOpenDriver }) {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortTable>
                 </div>
               </div>
             )}

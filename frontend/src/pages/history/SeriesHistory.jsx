@@ -8,6 +8,7 @@ import { useNameCardModals } from '../../components/useNameCardModals';
 import NumberBadge from '../../components/NumberBadge';
 import { PastSeasonStandings } from '../StandingsPage';
 import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSort';
+import SortTable from '../../components/SortTable';
 
 // " (6🏁)" after a champion's name -- that season's wins.
 const winsTag = (wins) => (wins == null ? null : <>{' '}<span style={{ whiteSpace: 'nowrap' }}>({wins}🏁)</span></>);
@@ -68,7 +69,7 @@ export default function SeriesHistory() {
         <YearSortToggle dir={dir} onChange={setDir} />
         <div className="table-scroll">
           {/* Every series' column the same width (the Year column narrower). */}
-          <table className="freeze-year equal-cols" style={{ tableLayout: 'fixed', width: `${YEAR_COL_REM + (2 + historyCols.length) * SERIES_COL_REM}rem` }}>
+          <SortTable className="freeze-year equal-cols" style={{ tableLayout: 'fixed', width: `${YEAR_COL_REM + (2 + historyCols.length) * SERIES_COL_REM}rem` }}>
             <colgroup>
               <col style={{ width: `${YEAR_COL_REM}rem` }} />
               {Array.from({ length: 2 + historyCols.length }, (_x, i) => <col key={i} style={{ width: `${SERIES_COL_REM}rem` }} />)}
@@ -132,7 +133,7 @@ export default function SeriesHistory() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortTable>
         </div>
         <Modals />
       </div>

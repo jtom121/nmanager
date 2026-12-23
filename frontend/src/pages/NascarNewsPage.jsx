@@ -4,6 +4,7 @@ import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
 import { RumorTracker } from '../components/SillySeasonBits';
 import PaintSchemes from '../components/PaintSchemes';
+import SortTable from '../components/SortTable';
 
 // Newer stories carry their category from the game itself; this keyword
 // guess is only a fallback for older archived weeks that predate that.
@@ -146,7 +147,7 @@ function SeasonPreviewModal({ onClose }) {
             ))}
             <div className="section-heading" style={{ marginTop: '1rem' }}>PREDICTED CHASE FIELD</div>
             <div className="table-scroll">
-              <table>
+              <SortTable>
                 <thead>
                   <tr><th>#</th><th>Driver</th><th>Team</th></tr>
                 </thead>
@@ -159,7 +160,7 @@ function SeasonPreviewModal({ onClose }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortTable>
             </div>
           </div>
         )}
