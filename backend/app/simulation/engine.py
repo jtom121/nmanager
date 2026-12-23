@@ -6778,6 +6778,44 @@ def pick_own_car_number(name, taken, rng):
     return str(rng.choices(numbers, weights=[weights[n] for n in numbers])[0])
 
 
+def spare_car_number(taken, rng):
+    """1-99 are all taken: a "0X" number (00-09), never 100 or more. With
+    those gone too, a number has to be shared."""
+    free = [f"0{n}" for n in range(10) if f"0{n}" not in taken]
+    return rng.choice(free) if free else str(rng.randint(1, 99))
+
+
+def _is_three_digit(number):
+    return str(number).isdigit() and int(str(number)) >= 100
+
+
+def _college_conference_of():
+    """{driver: conference} of everyone in the College Series."""
+    return {p["name"]: (college_by_name(p.get("college")) or {}).get("conference") for p in college_drivers()}
+
+
+def repair_three_digit_numbers():
+    """Saves from before 0.0.18.0 could have 100+ in an own-car series:
+    those drivers get a proper number, this season's standings included."""
+    for key in tuple(OWN_CAR_SERIES) + tuple(k for k in EXTRA_SERIES_KEYS if k not in OWN_CAR_SERIES):
+        year_numbers = own_car_numbers_dict(key).get(current_year) or {}
+        bad = [n for n, e in year_numbers.items() if _is_three_digit(e.get("number"))]
+        if not bad:
+            continue
+        for name in bad:
+            del year_numbers[name]
+        season = lower_series_standings_dict(key).get(current_year) or {}
+        for name in bad:
+            number, colors = get_own_car_number(key, name)
+            if name in season:
+                season[name].update({"number": number, "number_colors": colors})
+        if key == COLLEGE_KEY:
+            college_set_number_colors()
+            for name in bad:
+                if name in season and name in year_numbers:
+                    season[name]["number_colors"] = year_numbers[name].get("colors")
+
+
 def get_own_car_number(series, name):
     """(number, colors) this driver runs in the EV or Junior Series this
     season: last season's number there if it's free, else a new one.
@@ -6787,13 +6825,20 @@ def get_own_car_number(series, name):
     if name in year_numbers:
         entry = year_numbers[name]
         return str(entry["number"]), entry.get("colors")
-    taken = {str(e["number"]) for e in year_numbers.values()}
+    if series == COLLEGE_KEY:
+        # Each conference races on its own: a number can be used once in each.
+        conference = _college_conference_of()
+        taken = {str(e["number"]) for n, e in year_numbers.items() if conference.get(n) == conference.get(name)}
+    else:
+        taken = {str(e["number"]) for e in year_numbers.values()}
     rng = random.Random(f"{league_salt()}{series}-number:{current_year}:{name}")
     previous = None
     for year in sorted((y for y in numbers if int(y) < current_year), key=int, reverse=True):
         if name in numbers[year]:
             previous = numbers[year][name]
             break
+    if previous and _is_three_digit(previous["number"]):
+        previous = None
     # Keep last season's number most of the time -- less often when it's
     # an uncommon one (a high number that isn't a favorite), so those
     # thin out over time instead of sticking around for good.
@@ -6823,7 +6868,7 @@ def get_own_car_number(series, name):
         number, colors = str(cup_number), cup_colors or get_historical_number_colors(str(cup_number))
     else:
         number = pick_own_car_number(name, taken | ({str(previous["number"])} if previous else set()), rng) \
-            or pick_own_car_number(name, taken, rng) or str(rng.randint(100, 199))
+            or pick_own_car_number(name, taken, rng) or spare_car_number(taken, rng)
         colors = None
     colors = colors or get_lower_series_fallback_colors(number, f"{series}:{name}")
     year_numbers[name] = {"number": number, "colors": colors}
@@ -41943,7 +41988,7 @@ def iroc_field_numbers(names, tkey="iroc"):
             number, colors = str(entry["number"]), entry.get("colors")
         else:
             rng = random.Random(f"{league_salt()}iroc-number:{current_year}:{name}")
-            number = pick_own_car_number(name, taken, rng) or str(rng.randint(100, 199))
+            number = pick_own_car_number(name, taken, rng) or spare_car_number(taken, rng)
             colors = get_lower_series_fallback_colors(number, f"{tkey}:{name}")
             numbers[name] = {"number": number, "colors": colors}
         out[name] = (str(number), (flag_number_colors(name) if is_olympics(tkey) else None) or colors)
@@ -51909,17 +51954,17 @@ def _scouted_personality_range(name, key, record):
 
 
 def personality_view(name):
-    """[{key, label, text}] for a driver's page, or None (retired)."""
+    """[{key, label, low, high}] (0-5; a range for prospects) for a driver's
+    page, or None (retired)."""
     record, is_prospect = get_driver_or_prospect_record(name)
     if not record:
         return None
     level = popularity_level(name)
-    rows = [{"key": "popularity", "label": "Popularity", "value": level, "text": PERSONALITY_LABELS[level]}]
+    rows = [{"key": "popularity", "label": "Popularity", "low": level, "high": level}]
     for key, label in PERSONALITY_TRAITS:
         low, high = (_scouted_personality_range(name, key, record) if is_prospect and is_true_prospect(record)
                      else (personality(name, key),) * 2)
-        rows.append({"key": key, "label": label, "value": low if low == high else None,
-                     "text": PERSONALITY_LABELS[low] if low == high else f"{PERSONALITY_LABELS[low]} to {PERSONALITY_LABELS[high]}"})
+        rows.append({"key": key, "label": label, "low": low, "high": high})
     return rows
 
 
@@ -52367,3 +52412,13 @@ def sponsor_card(seat):
         "average_finish": round(sum(runs) / len(runs), 1) if runs else None,
         "through": current_year + deal.get("years", 1) - 1,
     }}
+
+
+def college_history():
+    """{year: season record}, with this season's once its last race is run
+    (it's otherwise written when the offseason starts)."""
+    results = lower_series_results_history_list(COLLEGE_KEY) or []
+    plan = extra_series_plan(COLLEGE_KEY) if is_series_enabled(COLLEGE_KEY) else []
+    if plan and len(results) >= len(plan) and all(results[:len(plan)]):
+        record_college_season()
+    return (college_def() or {}).get("history") or {}

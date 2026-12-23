@@ -988,13 +988,9 @@ table.schedule-table td:nth-child(3){ white-space: nowrap; }
   line-height: 1.75;
 }
 .driver-profile-row strong{ font-weight: 700; }
-/* Ratings and personality: the label left, its stars or word right. */
-.driver-profile-row.split{
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-}
-.driver-profile-row.split > :last-child{ text-align: right; }
+.personality-level{ font-weight: 600; }
+:root{ --level-0: var(--page-level-0); --level-1: var(--page-level-1); --level-2: var(--page-level-2); --level-3: var(--page-level-3); --level-4: var(--page-level-4); --level-5: var(--page-level-5); }
+.modal-card{ --level-0: var(--popup-level-0); --level-1: var(--popup-level-1); --level-2: var(--popup-level-2); --level-3: var(--popup-level-3); --level-4: var(--popup-level-4); --level-5: var(--popup-level-5); }
 .driver-profile-row .driver-name-link{ font-size: inherit; }
 @media (max-width: 640px){
   .driver-profile-name{ font-size: 2rem; }
@@ -1709,3 +1705,6 @@ tr.qual-latest-row td{ background: rgba(212, 168, 75, 0.16); }
 .gen-bar-row{ display:flex; align-items:center; gap:0.4rem; margin:0.2rem 0; font-size:0.9rem; }
 .gen-bar-label{ width:5.5rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .gen-bar{ height:0.6rem; border-radius:3px; display:inline-block; box-shadow:0 0 0 1px rgba(255,255,255,0.25); }
+
+/* Misc. Stats > Colleges: headers that sort. */
+.college-sort{ font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }

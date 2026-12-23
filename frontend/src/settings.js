@@ -139,12 +139,55 @@ export function applySettings(settings) {
     html.style.removeProperty('--bg-base');
   }
 
+  // Personality words: None to Very High, readable on this background.
+  // Pop-ups sit on the panel color, pages on the darker backdrop.
+  levelColors(shades ? shades.panel : '#302f36').forEach((hex, i) => html.style.setProperty(`--popup-level-${i}`, hex));
+  levelColors(shades ? shades.bgBase : '#17171a').forEach((hex, i) => html.style.setProperty(`--page-level-${i}`, hex));
+
   applyColorVar(html, '--white', resolveColor(settings.textColor, TEXT_COLORS, 'white'));
   // The heading color is the app's accent: headings, buttons, links, stars
   // and every other gold touch (--heading follows --gold).
   const accent = resolveColor(settings.headingColor, HEADING_COLORS, 'gold');
   applyColorVar(html, '--gold', accent);
   applyColorVar(html, '--gold-dim', accent ? scaleHex(accent, 0.62) : null);
+}
+
+// Personality levels 0-5: grey, red, orange, yellow, green, blue, as
+// [hue, saturation]. The background can be any color, so each one is made
+// lighter (on dark) or darker (on light) until it reads clearly on it --
+// but never so far that it stops looking like its color.
+const LEVEL_HUES = [[220, 6], [2, 85], [26, 92], [50, 92], [135, 60], [212, 92]];
+const LEVEL_CONTRAST = 4.6; // WCAG AA for normal text is 4.5
+
+function hslToRgb(h, s, l) {
+  const a = (s / 100) * Math.min(l / 100, 1 - l / 100);
+  return [0, 8, 4].map((n) => {
+    const k = (n + h / 30) % 12;
+    return Math.round(255 * (l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  });
+}
+
+function luminance(rgb) {
+  const [r, g, b] = rgb.map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function levelColors(background) {
+  const back = luminance([1, 3, 5].map((i) => parseInt(background.slice(i, i + 2), 16)));
+  const contrast = (lum) => (Math.max(lum, back) + 0.05) / (Math.min(lum, back) + 0.05);
+  const lighter = contrast(1) >= contrast(0);
+  return LEVEL_HUES.map(([h, s]) => {
+    let l = lighter ? 55 : 45;
+    let rgb = hslToRgb(h, s, l);
+    while (contrast(luminance(rgb)) < LEVEL_CONTRAST && l > 18 && l < 86) {
+      l += lighter ? 1 : -1;
+      rgb = hslToRgb(h, s, l);
+    }
+    return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  });
 }
 
 function applyColorVar(html, name, hex) {

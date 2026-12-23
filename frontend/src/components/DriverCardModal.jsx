@@ -8,7 +8,7 @@ import CareerTotalsLine from './CareerTotalsLine';
 import LowerSeriesWinsSections from './LowerSeriesWinsSections';
 import StarRating from './StarRating';
 import { CollegeNameLink } from './CollegeCardModal';
-import { DRIVER_STATS, PersonalityFields, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField, SeriesField } from '../pages/EditorPage';
+import { DRIVER_STATS, PERSONALITY_LEVELS, PersonalityFields, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField, SeriesField } from '../pages/EditorPage';
 import ConfirmDialog, { isConfirmSkipped } from './ConfirmDialog';
 import { getSettings } from '../settings';
 import { ManufacturerNameLink } from './ManufacturerCardModal';
@@ -65,6 +65,11 @@ const NON_TEAM_VALUES = ['Free Agent', 'Retired', 'Retired/Inactive', 'Not activ
 function carText(number, status) {
   if (number !== null && number !== undefined && number !== '') return status ? `#${number} \u2022 ${status}` : `#${number}`;
   return status || null;
+}
+
+// "High", in its level's color (settings.js fits them to the background).
+function PersonalityLevel({ level }) {
+  return <span className="personality-level" style={{ color: `var(--level-${level})` }}>{PERSONALITY_LEVELS[level]}</span>;
 }
 
 /**
@@ -137,16 +142,19 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, onOpenColle
           <div className="driver-profile-col ratings">
             <div className="driver-profile-heading">RATINGS</div>
             {PROFILE_RATING_ITEMS.map(({ key, label }) => (
-              <div key={key} className="driver-profile-row split">
-                <span><strong>{label}</strong>:</span>
-                {driver.ratings[key] !== undefined && driver.ratings[key] !== null ? <StarRating value={driver.ratings[key]} /> : <span>{'\u2014'}</span>}
+              <div key={key} className="driver-profile-row">
+                <strong>{label}</strong>:{' '}
+                {driver.ratings[key] !== undefined && driver.ratings[key] !== null ? <StarRating value={driver.ratings[key]} /> : '\u2014'}
               </div>
             ))}
             {(driver.personality || []).length > 0 && (
               <>
                 <div className="driver-profile-heading" style={{ marginTop: '0.75rem' }}>PERSONALITY</div>
                 {driver.personality.map((p) => (
-                  <div key={p.key} className="driver-profile-row split"><span><strong>{p.label}</strong>:</span><span>{p.text}</span></div>
+                  <div key={p.key} className="driver-profile-row">
+                    <strong>{p.label}</strong>: <PersonalityLevel level={p.low} />
+                    {p.high !== p.low && <> to <PersonalityLevel level={p.high} /></>}
+                  </div>
                 ))}
               </>
             )}

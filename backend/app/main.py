@@ -2028,6 +2028,14 @@ def history_misc_other_format_champions():
         return api.api_misc_other_format_champions()
 
 
+@app.get("/api/history/misc/colleges")
+def history_misc_colleges():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_misc_colleges()
+
+
 @app.get("/api/history/misc/most-popular-driver")
 def history_misc_most_popular_driver():
     require_active_game()

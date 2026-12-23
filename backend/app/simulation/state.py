@@ -877,6 +877,7 @@ def load_state(state: dict):
     engine.repair_owner_bonus_points()
     engine.repair_owner_chase_seed_points()
     engine.align_extra_series_plans_on_load()
+    engine.repair_three_digit_numbers()
     engine.repair_mansfield_dirt()
     engine.rename_old_default_race_names()
     if engine.player_team_exists():

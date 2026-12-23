@@ -43,7 +43,7 @@ function FieldTable({ title, entries, openDriver, openTeam, note }) {
   );
 }
 
-function ResultsBox({ title, subtitle, results, events, laps, openDriver, openTeam, onEvents, tags = {} }) {
+function ResultsBox({ title, subtitle, results, events, laps, openDriver, openTeam, onEvents }) {
   if (!results || results.length === 0) return null;
   const hasStatus = results.some((r) => r.status);
   return (
@@ -57,7 +57,7 @@ function ResultsBox({ title, subtitle, results, events, laps, openDriver, openTe
       )}
       <div className="table-scroll">
         <table>
-          <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th>{hasStatus && <th>Status</th>}<th></th></tr></thead>
+          <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th>{hasStatus && <th>Status</th>}</tr></thead>
           <tbody>
             {results.map((r) => (
               <tr key={`${r.position}-${r.driver}`} className={r.position === 1 ? 'lead-row' : ''}>
@@ -66,7 +66,6 @@ function ResultsBox({ title, subtitle, results, events, laps, openDriver, openTe
                 <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
                 <td>{r.team ? <TeamNameLink name={r.team} onOpen={openTeam} /> : '—'}</td>
                 {hasStatus && <td className="muted">{r.status || '—'}</td>}
-                <td>{tags[r.driver] && <span className={`tag${tags[r.driver] === 'TRANSFERRED' ? ' win' : ''}`}>{tags[r.driver]}</span>}</td>
               </tr>
             ))}
           </tbody>
@@ -102,7 +101,7 @@ export function AllStarCard({ openDriver, openTeam, onChanged, pageBusy, startOp
   if (!data) return null;
 
   const { available, completed, year, open_track, allstar_track, open_field, allstar_field,
-    open_results, open_transferees, fan_vote_candidates, fan_vote_winner, allstar_results } = data;
+    open_results, fan_vote_candidates, fan_vote_winner, allstar_results } = data;
 
   if (!available && !completed) {
     return (
@@ -117,9 +116,6 @@ export function AllStarCard({ openDriver, openTeam, onChanged, pageBusy, startOp
   const reached = (step) => STEP_ORDER.indexOf(stepAt) >= STEP_ORDER.indexOf(step);
   const ran = { open: reached('fan_vote'), fan_vote: reached('allstar_field'), allstar: reached('complete') };
   const fanVoteName = fan_vote_winner ? entryName(fan_vote_winner) : null;
-  const tags = {};
-  (open_transferees || []).forEach((t) => { tags[entryName(t)] = 'TRANSFERRED'; });
-  if (fanVoteName) tags[fanVoteName] = 'FAN VOTE';
 
   const watch = (title, result) => {
     // Watch Races: a race you just ran plays its events straight away.
@@ -218,7 +214,7 @@ export function AllStarCard({ openDriver, openTeam, onChanged, pageBusy, startOp
 
       {active === 'open' && (
         <ResultsBox title="THE OPEN — RESULTS" subtitle={open_track} results={open_results} events={data.open_events}
-          laps={data.open_laps} openDriver={openDriver} openTeam={openTeam} tags={tags}
+          laps={data.open_laps} openDriver={openDriver} openTeam={openTeam}
           onEvents={() => setEvents({ title: `${year} ${(open_track || 'The Open').toUpperCase()}`, events: data.open_events, rows: open_results, laps: data.open_laps, trackType: data.open_track_type })} />
       )}
 
@@ -257,7 +253,7 @@ export function AllStarCard({ openDriver, openTeam, onChanged, pageBusy, startOp
       {active === 'allstar' && ran.allstar && (
         <>
           <ResultsBox title="ALL-STAR RACE — RESULTS" subtitle={allstar_track} results={allstar_results} events={data.allstar_events}
-            laps={data.allstar_laps} openDriver={openDriver} openTeam={openTeam} tags={tags}
+            laps={data.allstar_laps} openDriver={openDriver} openTeam={openTeam}
             onEvents={() => setEvents({ title: `${year} ${(allstar_track || 'All-Star Race').toUpperCase()}`, events: data.allstar_events, rows: allstar_results, laps: data.allstar_laps, trackType: data.allstar_track_type })} />
           {allstar_results && allstar_results[0] && (
             <p style={{ marginTop: '-0.25rem', color: 'var(--gold)', fontFamily: 'var(--font-pixel)', display: 'flex', alignItems: 'center', gap: '0.375rem' }}>

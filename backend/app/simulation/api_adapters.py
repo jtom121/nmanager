@@ -4234,14 +4234,7 @@ def api_exhibition_results(kind: str, year: int):
             "track_type": result.get("allstar_track_type"),
         }]
         if result.get("open_results"):
-            transferees = [t.get("driver") for t in (result.get("open_transferees") or []) if t.get("driver")]
-            fan = (result.get("fan_vote_winner") or {}).get("driver") if isinstance(result.get("fan_vote_winner"), dict) else result.get("fan_vote_winner")
             rows = _exhibition_rows(result.get("open_results"))
-            for row in rows:
-                if row["driver"] in transferees:
-                    row["tag"] = "TRANSFERRED"
-                elif fan and row["driver"] == fan:
-                    row["tag"] = "FAN VOTE"
             sections.append({"title": result.get("open_track") or "The Open", "kind": "open", "rows": rows,
                              "race_events": result.get("open_events") or [], "laps": result.get("open_laps"),
                              "track_type": result.get("open_track_type")})
@@ -14496,7 +14489,7 @@ def api_college(name):
                         "season": int(p.get("college_seasons") or 0) + 1, "skill": p.get("skill"),
                         "points": r.get("points", 0), "wins": r.get("wins", 0), "position": pos.get(p["name"])})
     # History: titles, conference titles, wins and the drivers who raced here.
-    history = (engine.college_def().get("history") or {})
+    history = engine.college_history()
     titles, conf_titles, alumni = [], [], {}
     for y, rec in sorted(history.items()):
         college_of = rec.get("college_of") or {}
@@ -14921,3 +14914,54 @@ def api_misc_most_popular_driver():
                           "awards": len(counts.get(name, [])), "number": card_number or number,
                           "number_colors": engine.get_number_colors_for_driver(name) if card_number else colors})
     return {"rows": rows, "leaders": leaders, "favorites": favorites}
+
+
+def api_misc_colleges():
+    """Misc. Stats > Colleges: each College Series season's national and
+    conference champions with their schools, and every college's all-time
+    totals (this season so far included)."""
+    if not engine.college_def():
+        return {"champions": [], "colleges": [], "conferences": []}
+    history = engine.college_history()
+    numbers = engine.own_car_numbers_dict("college")
+    conferences = list(engine.college_conferences())
+
+    def cell(year, driver, college):
+        if not driver:
+            return None
+        entry = (numbers.get(int(year)) or {}).get(driver) or {}
+        return {"driver": driver, "college": college, "number": entry.get("number"),
+                "number_colors": engine.college_colors(college) or entry.get("colors")}
+
+    blank = {"titles": 0, "conference_titles": 0, "playoffs": 0, "starts": 0, "wins": 0, "top5": 0, "top10": 0, "poles": 0}
+    totals = {c["name"]: {**blank, "drivers": set()} for c in engine.college_list()}
+    champions = []
+    for year, rec in sorted(history.items(), key=lambda kv: -int(kv[0])):
+        college_of = rec.get("college_of") or {}
+        row = {"year": int(year), "national": cell(year, rec.get("champion"), college_of.get(rec.get("champion"))), "conferences": {}}
+        for conf, driver in (rec.get("conference_champions") or {}).items():
+            if conf not in conferences:
+                conferences.append(conf)
+            row["conferences"][conf] = cell(year, driver, college_of.get(driver))
+            if college_of.get(driver) in totals:
+                totals[college_of[driver]]["conference_titles"] += 1
+        if college_of.get(rec.get("champion")) in totals:
+            totals[college_of[rec["champion"]]]["titles"] += 1
+        champions.append(row)
+    now = {p["name"]: p.get("college") for p in engine.college_drivers()}
+    for year, rows in (engine.lower_series_standings_dict("college") or {}).items():
+        college_of = (history.get(str(year)) or {}).get("college_of") or (now if int(year) == engine.current_year else {})
+        for driver, r in rows.items():
+            t = totals.get(college_of.get(driver))
+            if t is None:
+                continue
+            t["drivers"].add(driver)
+            for key in ("starts", "wins", "top5", "top10", "poles"):
+                t[key] += r.get(key) or 0
+            t["playoffs"] += bool(r.get("chase_seed"))
+    colleges = []
+    for c in engine.college_list():
+        t = totals[c["name"]]
+        colleges.append({"name": c["name"], "conference": c.get("conference"), "colors": engine.college_colors(c),
+                         **{k: v for k, v in t.items() if k != "drivers"}, "drivers": len(t["drivers"])})
+    return {"champions": champions, "colleges": colleges, "conferences": conferences}

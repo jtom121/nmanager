@@ -392,6 +392,7 @@ export const api = {
   throwbackLabImport: (data) => post('/api/throwback-lab/import', { data }),
   historyMiscPointsLeaders: () => get('/api/history/misc/points-leaders'),
   historyMiscOtherFormatChampions: () => get('/api/history/misc/other-format-champions'),
+  historyMiscColleges: () => get('/api/history/misc/colleges'),
   historyMiscMostPopularDriver: () => get('/api/history/misc/most-popular-driver'),
   historyMiscCarGenerations: () => get('/api/history/misc/car-generations'),
   renameCarGeneration: (gen, name) => post(`/api/history/misc/car-generations/${gen}/name`, { data: { name } }),

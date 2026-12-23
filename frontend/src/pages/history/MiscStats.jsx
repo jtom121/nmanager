@@ -8,6 +8,7 @@ import { TeamNameLink } from '../../components/TeamCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import HighlightedText from '../../components/HighlightedText';
 import NumberBadge from '../../components/NumberBadge';
+import { CollegeNameLink } from '../../components/CollegeCardModal';
 import { ordinal } from '../../format';
 import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSort';
 import RaceResultSummary, { RaceEventsModal } from '../../components/RaceResultSummary';
@@ -49,6 +50,7 @@ const MISC_TABS = [
   'Rookie of the Year',
   'Rookie Classes',
   'Schedule Changes',
+  'Colleges',
   // Exhibition races
   'All-Star Winners',
   'Clash Winners',
@@ -1136,6 +1138,88 @@ function RegularSeasonChamps() {
 // Who'd have won each Cup title under the two championship formats the
 // league isn't using (Full Season, Chase, Playoffs), replayed from the
 // season's results.
+const COLLEGE_COLUMNS = [
+  ['titles', 'National Titles'], ['conference_titles', 'Conf. Titles'], ['playoffs', 'Playoff Spots'], ['wins', 'Wins'],
+  ['top5', 'Top 5s'], ['top10', 'Top 10s'], ['poles', 'Poles'], ['starts', 'Starts'], ['drivers', 'Drivers'],
+];
+
+// The College Series: every season's champions and each school's record.
+function Colleges() {
+  const { data, error, loading } = useApiData(() => api.historyMiscColleges(), []);
+  const [dir, setDir] = useYearSort();
+  const [conference, setConference] = useState('All');
+  const [sort, setSort] = useState('titles');
+  const { openDriver, openCollege, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} />;
+  if (!data) return null;
+  const champ = (c) => (c ? (
+    <>
+      <div style={{ whiteSpace: 'nowrap' }}>
+        <NumberBadge number={c.number} colors={c.number_colors} driverName={c.driver} size="sm" />{' '}
+        <DriverNameLink name={c.driver} onOpen={openDriver} />
+      </div>
+      <div className="muted" style={{ fontSize: '0.9em' }}><CollegeNameLink name={c.college} onOpen={openCollege} /></div>
+    </>
+  ) : '--');
+  // Ties go to titles, conference titles, then wins.
+  const order = [sort, 'titles', 'conference_titles', 'wins', 'top5', 'top10'];
+  const rows = data.colleges.filter((c) => conference === 'All' || c.conference === conference).sort((a, b) => {
+    const key = sort === 'name' ? null : order.find((k) => a[k] !== b[k]);
+    return key ? b[key] - a[key] : a.name.localeCompare(b.name);
+  });
+  const header = (key, label) => (
+    <th key={key} aria-sort={sort === key ? (key === 'name' ? 'ascending' : 'descending') : undefined}>
+      <button type="button" className="college-sort" onClick={() => setSort(key)}>{label}{sort === key ? (key === 'name' ? ' ▲' : ' ▼') : ''}</button>
+    </th>
+  );
+  return (
+    <div>
+      <div className="section-heading">CHAMPIONS</div>
+      {data.champions.length === 0 ? <p className="muted">No College Series season has finished yet.</p> : (
+        <>
+          <YearSortToggle dir={dir} onChange={setDir} />
+          <div className="table-scroll">
+            <table className="freeze-year">
+              <thead><tr><th>Year</th><th>National</th>{data.conferences.map((c) => <th key={c}>{c}</th>)}</tr></thead>
+              <tbody>
+                {sortByYear(data.champions, dir).map((r) => (
+                  <tr key={r.year}>
+                    <td>{r.year}</td>
+                    <td>{champ(r.national)}</td>
+                    {data.conferences.map((c) => <td key={c}>{champ(r.conferences[c])}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      <div className="section-heading" style={{ marginTop: '1.5rem' }}>ALL-TIME BY COLLEGE</div>
+      <div className="year-sort-row" style={{ gap: '0.375rem' }}>
+        {['All', ...data.conferences].map((c) => (
+          <button key={c} className={`year-sort-btn${conference === c ? ' active' : ''}`} onClick={() => setConference(c)}>{c}</button>
+        ))}
+      </div>
+      <div className="table-scroll">
+        <table>
+          <thead><tr>{header('name', 'College')}<th>Conf.</th>{COLLEGE_COLUMNS.map(([k, l]) => header(k, l))}</tr></thead>
+          <tbody>
+            {rows.map((c) => (
+              <tr key={c.name}>
+                <td style={{ whiteSpace: 'nowrap' }}><CollegeNameLink name={c.name} onOpen={openCollege} /></td>
+                <td>{c.conference}</td>
+                {COLLEGE_COLUMNS.map(([k]) => <td key={k}>{c[k]}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Modals />
+    </div>
+  );
+}
+
 function MostPopularDriver() {
   const { data, error, loading } = useApiData(() => api.historyMiscMostPopularDriver(), []);
   const [dir, setDir] = useYearSort();
@@ -1694,7 +1778,7 @@ export function ExhibitionResultsModal({ kind, year, onClose, openDriver, autoEv
                       <th>Pos</th><th>#</th><th>Driver</th>
                       {section.kind === 'clash' && <th>Team</th>}
                       {section.kind === 'duel' && !section.note && <th>Pts</th>}
-                      {(section.kind === 'duel' || section.kind === 'open') && !section.note && <th></th>}
+                      {section.kind === 'duel' && !section.note && <th></th>}
                       {section.kind !== 'duel' && section.rows.some((r) => r.status) && <th>Status</th>}
                     </tr>
                   </thead>
@@ -1713,7 +1797,6 @@ export function ExhibitionResultsModal({ kind, year, onClose, openDriver, autoEv
                             {r.entry_status === 'open' && r.transfer_status === 'dnq' && <span className="tag dnq">DNQ</span>}
                           </td>
                         )}
-                        {section.kind === 'open' && <td>{r.tag && <span className={`tag${r.tag === 'TRANSFERRED' ? ' win' : ''}`}>{r.tag}</span>}</td>}
                         {section.kind !== 'duel' && section.rows.some((x) => x.status) && <td className="muted">{r.status || '—'}</td>}
                       </tr>
                     ))}
@@ -1877,6 +1960,7 @@ const MISC_COMPONENTS = {
   'Regular Season Champs': RegularSeasonChamps,
   'Other Format Champions': OtherFormatChampions,
   'Most Popular Driver': MostPopularDriver,
+  'Colleges': Colleges,
   'Car Generations': CarGenerations,
   'Points Leaders': PointsLeaders,
   'Pole Awards': PoleAwards,
@@ -2028,7 +2112,8 @@ export default function MiscStats() {
       setShownSpecial(on);
     }).catch(() => {});
   }, []);
-  const tabs = MISC_TABS.filter((t) => !SPECIAL_TABS[t] || t === 'Manufacturers Challenge' || shownSpecial[SPECIAL_TABS[t]]);
+  const series = useSeriesInfo();
+  const tabs = MISC_TABS.filter((t) => (t !== 'Colleges' || (series.ready && series.enabled('college'))) && (!SPECIAL_TABS[t] || t === 'Manufacturers Challenge' || shownSpecial[SPECIAL_TABS[t]]));
   const [tab, setTab] = useState(MISC_TABS[0]);
   const [allSeries, setAllSeries] = useState(false);
   const Component = MISC_COMPONENTS[tab];
