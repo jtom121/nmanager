@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import StarRating from '../../components/StarRating';
 import { api } from '../../api/client';
 import { useApiData, useSeriesInfo } from '../../api/useApiData';
 import { Loading, ErrorBox, EmptyState } from '../../components/Common';
@@ -1270,7 +1269,7 @@ function MostPopularDriver() {
                   {data.favorites.map((f) => (
                     <tr key={f.driver}>
                       <td>{who(f)}</td>
-                      <td><StarRating value={f.popularity} /></td>
+                      <td>{f.popularity.toFixed(1)}</td>
                       <td>{f.awards || '--'}</td>
                     </tr>
                   ))}

@@ -20,6 +20,15 @@ export function CollegeNameLink({ name, onOpen }) {
   );
 }
 
+/** Conference and national titles together, oldest first (a season's
+ * conference title is won before its national one). */
+function titlesByYear(c) {
+  return [
+    ...c.conference_titles.map((t) => ({ ...t, title: t.conference, order: 0 })),
+    ...c.national_titles.map((t) => ({ ...t, title: 'National', order: 1 })),
+  ].sort((a, b) => a.year - b.year || a.order - b.order);
+}
+
 /** A college's pop-up: about, this season's drivers, titles, alumni. */
 export default function CollegeCardModal({ college, onClose, onOpenDriver }) {
   const { data: c, error, loading, refetch } = useApiData(() => api.college(college), [college]);
@@ -75,11 +84,8 @@ export default function CollegeCardModal({ college, onClose, onOpenDriver }) {
               <div>
                 <div className="section-heading">CHAMPIONSHIPS</div>
                 <ul className="list-clean">
-                  {c.national_titles.map((t) => (
-                    <li key={`n${t.year}`}><strong>{t.year}</strong> &middot; National Champion &middot; <DriverNameLink name={t.driver} onOpen={onOpenDriver} /></li>
-                  ))}
-                  {c.conference_titles.map((t) => (
-                    <li key={`c${t.year}`}><strong>{t.year}</strong> &middot; {t.conference} Champion &middot; <DriverNameLink name={t.driver} onOpen={onOpenDriver} /></li>
+                  {titlesByYear(c).map((t) => (
+                    <li key={`${t.year}-${t.title}`}><strong>{t.year}</strong> &middot; {t.title} Champion &middot; <DriverNameLink name={t.driver} onOpen={onOpenDriver} /></li>
                   ))}
                 </ul>
               </div>
@@ -94,7 +100,10 @@ export default function CollegeCardModal({ college, onClose, onOpenDriver }) {
                     <tbody>
                       {c.alumni.map((a) => (
                         <tr key={a.driver}>
-                          <td><DriverNameLink name={a.driver} onOpen={onOpenDriver} /></td>
+                          <td>
+                            {a.number != null && <><NumberBadge number={a.number} colors={a.number_colors} driverName={a.driver} size="sm" />{' '}</>}
+                            <DriverNameLink name={a.driver} onOpen={onOpenDriver} />
+                          </td>
                           <td>{a.years}</td>
                           <td>{a.now || '-'}</td>
                         </tr>

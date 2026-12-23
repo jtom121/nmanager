@@ -1244,8 +1244,7 @@ def api_lower_series_last_result(series):
 
 def _mark_lower_series_chase_eliminated(series, rows):
     """Live Chase standings: mark Chase drivers who can no longer catch the
-    leader (more than LOWER_SERIES_MAX_POINTS_PER_RACE (76) points per race
-    left behind)."""
+    leader (further behind than the series' points system can still pay)."""
     for row in rows:
         row["chase_eliminated"] = False
     if not engine.is_lower_series_chase_active(series):
@@ -1269,7 +1268,7 @@ def _mark_lower_series_chase_eliminated(series, rows):
     )
     leader_points = max(r["points"] for r in chase_rows)
     for row in chase_rows:
-        row["chase_eliminated"] = leader_points - row["points"] > races_left * engine.LOWER_SERIES_MAX_POINTS_PER_RACE
+        row["chase_eliminated"] = leader_points - row["points"] > engine.series_most_points_left(series, races_left)
 
 
 def api_lower_series_standings(series):
@@ -1555,6 +1554,7 @@ def api_race_weekend_run_race(pending_session: dict, hold=False):
         result["held"] = True
         return result, session
     if not session["race_done"]:
+        ensure_week_news()
         engine.run_race(session)
 
     engine.race_history[race_index] = engine.build_saved_race_result(session, race_index)
@@ -2378,7 +2378,7 @@ def _build_owner_standings_rows(races, colors_for_car, chase=None):
         if chase_started and not is_final and chase_field:
             # Mathematical elimination, same check as the drivers' recap.
             leader_points = max(cars[n]["points"] for n in chase_field)
-            max_points_left = max(0, total_races - (idx + 1)) * engine.MAX_POINTS_PER_RACE
+            max_points_left = engine.series_most_points_left("cup", max(0, total_races - (idx + 1)))
             for number in chase_field:
                 if leader_points - cars[number]["points"] > max_points_left:
                     eliminated.add(number)
@@ -3345,6 +3345,7 @@ def api_allstar_cast_fan_vote(pending_allstar: dict, chosen_driver: str):
 def api_allstar_run_race(pending_allstar: dict, auto_induct_hof: bool = True):
     """Run the All-Star Race proper. No points awarded, no race_history entry.
     Caches the result so the page can show it even after navigation."""
+    ensure_week_news()
     session = dict(pending_allstar or {})
     allstar_field = session.get("allstar_field", [])
 
@@ -3465,6 +3466,7 @@ def _run_allstar_quietly():
     reaches the All-Star week and the event hasn't been run yet."""
     if engine.allstar_result_cache and engine.allstar_result_cache.get("year") == engine.current_year:
         return  # Already done this year
+    ensure_week_news()
     pending = api_allstar_run_open(None)
     candidates = pending.get("fan_vote_candidates", [])
     # Pick fan vote winner randomly from the candidates
@@ -3481,6 +3483,15 @@ def _run_allstar_quietly():
 _QUIET_WEEK = {"lower": []}
 
 
+def ensure_week_news():
+    """Write this week's NASCAR News if nobody has opened it yet, so every
+    week has an edition even when it's raced past."""
+    try:
+        api_nascar_news(full=True)
+    except Exception:
+        pass
+
+
 def _run_one_race_quietly():
     """One race weekend, advancing current_race by one. Returns the saved
     race result dict (same shape as api_race_result_detail), or None if the
@@ -3495,6 +3506,7 @@ def _run_one_race_quietly():
         engine.current_race = race_index + 1
         return engine.race_history[race_index]
     track = engine.schedule[race_index]
+    ensure_week_news()
     session = engine.create_race_session(track, engine.team)
     engine.run_qualifying(session)
     engine.run_race(session)
@@ -13759,7 +13771,10 @@ def api_rumor_tracker():
                 reason = "Final season"
             elif d and (d.get("contract_years") or 0) <= 1 and not engine.is_driver_owner_for_team(name, t) and not d.get("is_player"):
                 reason = _resign_outlook(d, t, seat)
-            extra = pressure.get((t.get("name"), str(seat.get("number"))))
+            resigned = engine.announced_deal_for(name, kinds=("extension",)) if name else None
+            if resigned and resigned.get("driver") == name and resigned.get("team") == t.get("name"):
+                reason = "Re-signed"
+            extra = None if reason == "Re-signed" else pressure.get((t.get("name"), str(seat.get("number"))))
             preset_links = None
             if extra and reason in (None, "Likely to re-sign", "Expected to re-sign"):
                 reason, preset_links = extra[0], extra[1]
@@ -13772,7 +13787,7 @@ def api_rumor_tracker():
                 deal = engine.announced_deal_for(name, kinds=("replacement",))
                 links = [dict(_driver_line(deal["successor"], "announced as the replacement"))] if deal else []
             else:
-                links = ([] if reason == "Likely to re-sign"
+                links = ([] if reason in ("Likely to re-sign", "Re-signed")
                          else _seat_candidates(t, exclude, limit=2 if reason == "Expected to re-sign" else 3))
             linked |= {x["driver"] for x in links}
             number = seat.get("number")
@@ -13782,7 +13797,7 @@ def api_rumor_tracker():
                 "driver": name, "status": reason, "links": links,
             })
     order = {"Open seat": 0, "Final season": 1, "Leaving": 1, "Likely to move": 2, "Seat at risk": 2,
-             "Charter could be sold": 2, "Uncertain": 2, "Wants a better ride": 3, "Retirement watch": 3, "Expected to re-sign": 3, "Likely to re-sign": 4}
+             "Charter could be sold": 2, "Uncertain": 2, "Wants a better ride": 3, "Retirement watch": 3, "Expected to re-sign": 3, "Likely to re-sign": 4, "Re-signed": 5}
     cup_rows.sort(key=lambda r: (order.get(r["status"], 9), r["team"], str(r["number"])))
     deals = []
     for ev in getattr(engine, "announced_deals", None) or []:
@@ -14370,7 +14385,35 @@ def driver_history_events(name):
     events.sort(key=lambda e: (e.get("year") or 0, e.get("order", e.get("race_number") or 0)))
     for e in events:
         e.pop("order", None)
+        if e.get("type") == "retirement":
+            age = _age_in_year(name, e.get("year"))
+            if age:
+                e["text"] = re.sub(r"^(Retired|Stepped away from racing)\b", rf"\1 at age {age}", e.get("text") or "", count=1)
     return events
+
+
+def _age_in_year(name, year):
+    """How old a driver was that season."""
+    if not isinstance(year, int):
+        return None
+    record = next((r for r in engine.retired_drivers_history if r.get("name") == name), None)
+    if record:
+        if record.get("retired_year") == year:
+            if isinstance(record.get("season_age"), int):
+                born = record.get("birth_year")
+                return year - born if isinstance(born, int) else record["season_age"]
+            if isinstance(record.get("age"), int):
+                # Saved before 0.0.18.4: an offseason retirement was saved a
+                # birthday later than the season itself.
+                offseason = year >= getattr(engine, "league_start_year", 2027) and record.get("reason") != "Career-ending injury"
+                return record["age"] - (1 if offseason else 0)
+        if isinstance(record.get("birth_year"), int):
+            return year - record["birth_year"]
+        return None
+    record, _prospect = engine.get_driver_or_prospect_record(name)
+    if record and isinstance(record.get("age"), int):
+        return record["age"] - (engine.current_year - year)
+    return None
 
 
 
@@ -14523,6 +14566,16 @@ def api_college(name):
                if (rec.get("college_of") or {}).get(d) == name)
     if str(year) not in history:
         wins += sum(dr["wins"] or 0 for dr in drivers)
+    all_numbers = engine.own_car_numbers_dict("college")
+
+    def badge(d):
+        """The number he ran for this college (his last one here)."""
+        for y in sorted(alumni[d], reverse=True):
+            number = ((all_numbers.get(y) or {}).get(d) or {}).get("number")
+            if number not in (None, ""):
+                return {"number": number, "number_colors": engine.college_colors(c)}
+        return {"number": None, "number_colors": None}
+
     where_now = {}
     for d in alumni:
         src = engine.get_lower_series_source(d) or engine.get_driver_data(d) or {}
@@ -14537,7 +14590,7 @@ def api_college(name):
         "name": c["name"], "conference": c.get("conference"), "location": c.get("location"),
         "home_track": c.get("home_track"), "colors": engine.college_colors(c),
         "drivers": drivers, "national_titles": titles, "conference_titles": conf_titles, "wins": wins,
-        "alumni": [{"driver": d, "years": f"{min(ys)}" + (f"-{max(ys)}" if max(ys) != min(ys) else ""),
+        "alumni": [{"driver": d, **badge(d), "years": f"{min(ys)}" + (f"-{max(ys)}" if max(ys) != min(ys) else ""),
                     "now": where_now.get(d)} for d, ys in sorted(alumni.items(), key=lambda kv: (-max(kv[1]), kv[0]))],
     }, None
 
@@ -14926,7 +14979,7 @@ def api_misc_most_popular_driver():
                        key=lambda n: -engine.driver_popularity[n])[:10]:
         number, colors = engine.get_driver_career_number(name)
         card_number = engine.get_driver_number(name) if hasattr(engine, "get_driver_number") else None
-        favorites.append({"driver": name, "linked": True, "popularity": engine.popularity_rating(name),
+        favorites.append({"driver": name, "linked": True, "popularity": round(engine.driver_popularity[name], 1),
                           "awards": len(counts.get(name, [])), "number": card_number or number,
                           "number_colors": engine.get_number_colors_for_driver(name) if card_number else colors})
     return {"rows": rows, "leaders": leaders, "favorites": favorites}

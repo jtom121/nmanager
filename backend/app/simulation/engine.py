@@ -8614,7 +8614,7 @@ def _run_lower_series_race(series):
     if event_session is not None:
         try:
             event_session["live_standings"] = build_lower_series_live_standings(
-                series, event_session, year_standings, results, stage_top10s)
+                series, event_session, year_standings, results, stage_top10s, pole_sitter, lineup.get("heats"))
         except Exception:
             event_session["live_standings"] = None
     global _lower_event_series
@@ -9786,6 +9786,7 @@ def retire_old_unsigned_free_agents():
 def advance_to_next_year():
 		global current_year
 		current_year += 1
+		globals()["_offseason_aged_year"] = None
 		# The season just finished is packed now (phones' memory).
 		pack_season_archives()
 		clear_request_caches()
@@ -12532,6 +12533,9 @@ def get_driver_accomplishment_seed(driver_name):
 
 retired_drivers_history = []
 
+_offseason_aged_year = None   # the season whose offseason birthdays are done
+
+
 def build_retired_driver_record(driver, reason="Retired"):
     driver_name = driver.get("name") if isinstance(driver, dict) else str(driver)
     stats_snapshot = career_stats.get(driver_name, {}).copy()
@@ -12548,8 +12552,12 @@ def build_retired_driver_record(driver, reason="Retired"):
         ]:
             if key in driver:
                 record[key] = driver.get(key)
-        if record.get("birth_year") is None and isinstance(record.get("age"), int):
-            record["birth_year"] = current_year - record["age"]
+        if isinstance(record.get("age"), int):
+            # The offseason has everyone's next birthday before anyone
+            # retires: his age in the season he retired after is a year less.
+            record["season_age"] = record["age"] - (1 if _offseason_aged_year == current_year else 0)
+            if record.get("birth_year") is None:
+                record["birth_year"] = current_year - record["season_age"]
     return record
 
 def add_retired_driver_record(driver, reason="Retired"):
@@ -20683,15 +20691,34 @@ def build_schedule_change_news_story(year):
     changes = [c for c in schedule_change_history.get(year, []) if c and not c.startswith("No major schedule changes")]
     if not changes:
         return None
+    # Every other series' changes open with its name; the Cup Series' don't.
+    others = sorted({get_series_name(k) for k in ALL_LOWER_SERIES_KEYS} | set(LOWER_SERIES_LABELS.values()), key=len, reverse=True)
+    grouped = {}
+    for change in changes:
+        label = next((n for n in others if n and re.match(re.escape(n) + r"(:| schedule change:)", change)), None)
+        grouped.setdefault(label or "Cup Series", []).append(change)
+    if len(grouped) == 1:
+        label = next(iter(grouped))
+        what = f"next season's {label} schedule"
+        released = f"NASCAR has released next season's {label} schedule."
+    else:
+        what = f"next season's schedules across {len(grouped)} series"
+        released = "NASCAR has released next season's schedules."
     first = changes[0]
     if len(changes) == 1:
-        headline = first.replace("Schedule change: ", "").replace("Date swap: ", "")
-        if headline == first:
-            headline = first
-        headline = "Schedule change for next season: " + headline[0].lower() + headline[1:] if headline[:1].isupper() and headline.startswith("Race ") else headline
+        headline = re.sub(r"^(Schedule change|Date swap): ", "", first)
+        if headline.startswith("Race "):
+            headline = "Schedule change for next season: " + headline[0].lower() + headline[1:]
     else:
-        headline = f"NASCAR announces {len(changes)} changes to next season's Cup Series schedule."
-    article = ["NASCAR has released next season's Cup Series schedule. Here's what's different:", "\n".join(changes)]
+        headline = f"NASCAR announces {len(changes)} changes to {what}."
+    article = [released + " Here's what's different:"]
+    if len(grouped) == 1:
+        article.append("\n".join(changes))
+    else:
+        for label in sorted(grouped, key=lambda n: n != "Cup Series"):
+            strip = re.escape(label) + r"(?::| schedule change:) *"
+            article.append(f"{label}:\n" + "\n".join(
+                "- " + (lambda c: c[:1].upper() + c[1:])(re.sub("^" + strip, "", c)) for c in grouped[label]))
     return {"headline": headline, "article": "\n\n".join(article)}
 
 
@@ -24512,6 +24539,9 @@ def record_suspension(driver_name, races, reason, race_name, number=None, team=N
     if _cup_news_driver(driver_name, driver_suspensions[driver_name]):
         queue_timely_news(suspension_news, note)
 
+    if reason == "Off-track incident":
+        lose_fans_over_off_track_incident(driver_name)
+
     # Off-track incidents (behaviour off the racetrack) carry a real-world
     # risk of the team cutting the driver immediately rather than waiting
     # for the suspension to serve out. 25% chance, excluding the player's
@@ -25598,9 +25628,8 @@ def print_race_info(session):
 
 def get_stage_points(stage_results):
 		stage_points = {}
-		points_awarded = STAGE_POINTS_SYSTEM
-		for i, result in enumerate(stage_results[:10]):
-				stage_points[result["driver"]] = points_awarded[i]
+		for result, points in zip(stage_results, STAGE_POINTS_SYSTEM):
+				stage_points[result["driver"]] = points
 		return stage_points
 
 
@@ -30249,6 +30278,77 @@ OPENING_RUN_END_TAGS = {"Caution", "Competition caution", "Pit Road", "Pit stop"
 LIVE_STANDINGS_TOP = 5
 
 
+def series_stage_count(key):
+    """Stages that pay points before the checkered flag (2 by default)."""
+    if not (stages_enabled if key == "cup" else series_has_stages(key)):
+        return 0
+    try:
+        return len([p for p in series_stage_end_pcts(key) if p < 1]) or 2
+    except Exception:
+        return 2
+
+
+def series_most_points(key, stages=None):
+    """The most points one car can score in a race with this series' own
+    payouts: a win, every stage, and each bonus it has on (76 by default)."""
+    stage_table = series_stage_points_table(key)
+    heats = heat_race_points_table(key) if get_series_setting(key, "heat_points") else []
+    return (series_points_table(key)[0] + (series_stage_count(key) if stages is None else stages) * (stage_table[0] if stage_table else 0)
+            + sum(int(get_series_setting(key, b) or 0) for b in ("fastest_lap_bonus", "lap_leader_bonus", "most_laps_led_bonus", "pole_bonus"))
+            + (heats[0] if heats else 0))
+
+
+def series_most_points_left(key, races_left):
+    """The most points one car can still score this season (a double-points
+    finale counts twice)."""
+    double = races_left > 0 and series_postseason(key)[0] in ("chase", "full_season") and get_series_setting(key, "double_points_finale")
+    return max(0, races_left + (1 if double else 0)) * series_most_points(key)
+
+
+def _live_points_rules(key, double, pole, heats, drivers_in):
+    """How this race pays, for the live points tracker: the finishing table,
+    the pole and heat race points already earned, and the laps-led bonuses."""
+    known = {}
+    for d in drivers_in:
+        pts = heat_race_points(key, heats, d) + (int(get_series_setting(key, "pole_bonus") or 0) if d == pole else 0)
+        if pts:
+            known[d] = pts
+    return {"table": list(series_points_table(key)), "mult": 2 if double else 1, "known": known,
+            "led": int(get_series_setting(key, "lap_leader_bonus") or 0),
+            "most_led": int(get_series_setting(key, "most_laps_led_bonus") or 0)}
+
+
+def _live_laps_led(session, lap):
+    """{driver: laps led} through this lap."""
+    if lap >= int(session.get("race_laps") or 0):
+        led = {r.get("driver"): r.get("laps_led") or 0 for r in session.get("race_results") or []}
+        if any(led.values()):
+            return {d: n for d, n in led.items() if n}
+    led = {}
+    for seg in session.get("lead_timeline") or []:
+        start = seg.get("start")
+        if start is None or not seg.get("driver") or start > lap:
+            continue
+        led[seg["driver"]] = led.get(seg["driver"], 0) + min(lap, seg.get("end", start)) - start + 1
+    return led
+
+
+def _live_bonus(session, ctx, lap):
+    """{driver: bonus points} at this lap: pole, heat race and laps-led."""
+    rules = ctx.get("rules") or {}
+    out = dict(rules.get("known") or {})
+    if rules.get("led") or rules.get("most_led"):
+        led = _live_laps_led(session, lap)
+        for d in led:
+            out[d] = out.get(d, 0) + rules.get("led", 0)
+        if led and rules.get("most_led"):
+            # Ties go to the better finisher, as in the race's own scoring.
+            place = {r.get("driver"): i for i, r in enumerate(session.get("race_results") or [])}
+            top = max(led, key=lambda d: (led[d], -place.get(d, 999)))
+            out[top] = out.get(top, 0) + rules["most_led"]
+    return out
+
+
 def _title_contenders(points, entered, most):
     """Of {driver: points}, those the leader can't outscore from here: no
     more than `most` (this race's most points) behind -- the game's own
@@ -30259,7 +30359,7 @@ def _title_contenders(points, entered, most):
     return [d for d in points if leader - points[d] <= (most if d in entered else 0)]
 
 
-def build_lower_series_live_standings(series, session, year_standings, results, stage_top10s):
+def build_lower_series_live_standings(series, session, year_standings, results, stage_top10s, pole=None, heats=None):
     """The race events' live points tracker for a National/Truck/ARCA race
     (same shape as get_live_standings_context()), built once the points are
     in: points before = points now less this race's. The series' last race
@@ -30295,15 +30395,16 @@ def build_lower_series_live_standings(series, session, year_standings, results, 
         chase = get_lower_series_chase_info(series)
         pool = [d for d in (chase or {}).get("alive") or (chase or {}).get("field") or [] if d in before] or ordered
         stages = len([lap for lap in session.get("stage_end_laps") or [] if lap < (session.get("race_laps") or 0)])
-        table = series_points_table(series)
-        most = table[0] + stages * (stage_table[0] if stage_table else 0) + int(get_series_setting(series, "fastest_lap_bonus") or 0)
+        most = series_most_points(series, stages)
         if session.get("double_points"):
             most *= 2
         mode = "points"
         drivers = _title_contenders({d: before[d] for d in pool}, set(raced), most)
         drivers.sort(key=lambda d: -before[d])
     return {"mode": mode, "drivers": drivers, "before": {d: before[d] for d in drivers},
-            "scorers": scorers, "stage_points": stage_points, "final": final, "label": label}
+            "scorers": scorers, "stage_points": stage_points, "final": final, "label": label,
+            "no_bonus": [r["driver"] for r in results if r.get("disqualified")],
+            "rules": _live_points_rules(series, session.get("double_points"), pole, heats, list(raced))}
 
 
 def get_live_standings_context(session, rows):
@@ -30333,14 +30434,19 @@ def get_live_standings_context(session, rows):
                    if not (is_result_part_time_open(r) or r.get("injury_substitute") or ringer_earns_no_cup_points(r))]
         stage_points = [get_stage_points(session.get(key) or []) for key in STAGE_RESULT_KEYS]
         stage_total = session.get("stage_points") or {}
+        double = (bool(schedule) and current_race == len(schedule) - 1
+                  and series_postseason("cup")[0] in ("chase", "full_season")
+                  and bool(get_series_setting("cup", "double_points_finale")))
+        rules = _live_points_rules("cup", double, (get_pole_result(session) or {}).get("driver"),
+                                   session.get("heat_results"), list(entered))
         final = {}
         for pos, r in enumerate(rows, start=1):
             d = r["driver"]
             if d not in scorers or r.get("disqualified"):
                 final[d] = 0
                 continue
-            final[d] = (POINTS_SYSTEM[pos - 1] if pos <= len(POINTS_SYSTEM) else 0) + stage_total.get(d, 0) \
-                + (FASTEST_LAP_BONUS_POINTS if r.get("fastest_lap") else 0)
+            final[d] = ((POINTS_SYSTEM[pos - 1] if pos <= len(POINTS_SYSTEM) else 0) + stage_total.get(d, 0)
+                        + (int(get_series_setting("cup", "fastest_lap_bonus") or 0) if r.get("fastest_lap") else 0)) * rules["mult"]
         mode, drivers = "standings", list(before)
         if schedule and current_race == len(schedule) - 1:
             if championship_format == "playoffs" and chase_active and playoff_round == 4 and playoff_field:
@@ -30349,11 +30455,12 @@ def get_live_standings_context(session, rows):
                 pool = [d for d in chase_field if d not in chase_eliminated_drivers] \
                     if chase_enabled and chase_active and chase_field else list(before)
                 stages = len([lap for lap in session.get("stage_end_laps") or [] if lap < (session.get("race_laps") or 0)])
-                most = POINTS_SYSTEM[0] + stages * STAGE_POINTS_SYSTEM[0] + FASTEST_LAP_BONUS_POINTS
+                most = series_most_points("cup", stages) * rules["mult"]
                 mode = "points"
                 drivers = _title_contenders({d: before.get(d, 0) for d in pool}, entered, most)
         ctx = {"mode": mode, "drivers": drivers, "before": {d: before.get(d, 0) for d in drivers},
-               "scorers": scorers, "stage_points": stage_points, "final": final}
+               "scorers": scorers, "stage_points": stage_points, "final": final, "rules": rules,
+               "no_bonus": [r["driver"] for r in rows if r.get("disqualified")]}
     session["live_standings"] = ctx
     return ctx
 
@@ -30410,7 +30517,8 @@ def live_standings_snapshot(session, ctx, order, lap):
     driver, live points], ...] in standings order (top five, or every title
     contender in the last race). Live points = points before the race +
     stage points from the stages already run + what their running spot
-    pays; at the finish, what they actually scored."""
+    pays + bonuses earned so far (pole, heat, laps led), all by the series'
+    own points system; at the finish, what they actually scored."""
     race_laps = int(session.get("race_laps") or 0)
     final = lap >= race_laps
     ends = session.get("stage_end_laps") or []
@@ -30422,14 +30530,18 @@ def live_standings_snapshot(session, ctx, order, lap):
                 stage_pts[name] = stage_pts.get(name, 0) + pts
     where = {d: i + 1 for i, d in enumerate(order)}
     rank = {d: i for i, d in enumerate(ctx["drivers"])}
+    rules = ctx.get("rules") or {}
+    table, mult = rules.get("table") or POINTS_SYSTEM, rules.get("mult") or 1
+    bonus = _live_bonus(session, ctx, lap)
+    no_bonus = set(ctx.get("no_bonus") or []) if final else set()
     out = []
     for d in ctx["drivers"]:
         pos = where.get(d)
         live = ctx["before"].get(d, 0)
         if final and d in (ctx.get("final") or {}):
-            live += ctx["final"][d]
+            live += ctx["final"][d] + (bonus.get(d, 0) * mult if d in scorers and d not in no_bonus else 0)
         elif pos and d in scorers:
-            live += (POINTS_SYSTEM[pos - 1] if pos <= len(POINTS_SYSTEM) else 0) + stage_pts.get(d, 0)
+            live += ((table[pos - 1] if pos <= len(table) else 0) + stage_pts.get(d, 0) + bonus.get(d, 0)) * mult
         entry = [pos, d, live]
         if pos is None:
             # Not in this race (injured, suspended...): their own number
@@ -31537,7 +31649,7 @@ def build_chase_elimination_update(race_number):
 
     leader_points = chase_standings[0]["points"]
     races_left = max(0, len(schedule) - race_number)
-    max_points_left = races_left * MAX_POINTS_PER_RACE
+    max_points_left = series_most_points_left("cup", races_left)
 
     newly_eliminated = []
     for entry in chase_standings[1:]:
@@ -37627,6 +37739,8 @@ def offseason():
     personality_nudges = personality_skill_nudges(bool(new_generation))
     evolve_personalities(bool(new_generation))
 		#DRIVER AGE-UP AND DEVELOPMENT
+    global _offseason_aged_year
+    _offseason_aged_year = current_year
     for driver in drivers:
         driver["age"] += 1
         driver["contract_years"] = driver.get("contract_years", 1) - 1
@@ -51856,12 +51970,12 @@ CAR_GEN_OPPOSITES = [("more_data", "less_data"), ("spec_aero", "team_freedom"), 
 
 # The real cars (start year, end year, name, description).
 REAL_CAR_GENERATIONS = {
-    1: (1949, 1966, "Gen 1", "\u201cStrictly stock\u201d: showroom sedans with few changes beyond safety equipment. A car's speed depended mostly on what the factory built."),
-    2: (1967, 1980, "Gen 2", "Purpose-built race cars under factory-style bodies. This era brought the aero wars, with the winged Dodge Daytona and Plymouth Superbird."),
-    3: (1981, 1991, "Gen 3", "Downsized to a 110-inch wheelbase to match smaller street cars. Bodies were still shaped from factory sheet metal, but more heavily modified."),
-    4: (1992, 2006, "Gen 4", "Aero matters: lower, sleeker bodies that were no longer stock sheet metal. Templates kept them close together, and wind-tunnel shaping decided speed."),
-    5: (2007, 2012, "Car of Tomorrow", "Safety-first design with a taller, wider, boxier body and a front splitter. It started with a rear wing and switched back to a spoiler in 2010."),
-    6: (2013, 2021, "Gen 6", "Brand identity returns: lighter cars with bodies styled to look more like their showroom models, plus more carbon-fiber parts."),
+    1: (1949, 1966, "Gen-1", "\u201cStrictly stock\u201d: showroom sedans with few changes beyond safety equipment. A car's speed depended mostly on what the factory built."),
+    2: (1967, 1980, "Gen-2", "Purpose-built race cars under factory-style bodies. This era brought the aero wars, with the winged Dodge Daytona and Plymouth Superbird."),
+    3: (1981, 1991, "Gen-3", "Downsized to a 110-inch wheelbase to match smaller street cars. Bodies were still shaped from factory sheet metal, but more heavily modified."),
+    4: (1992, 2007, "Gen-4", "Aero matters: lower, sleeker bodies that were no longer stock sheet metal. Templates kept them close together, and wind-tunnel shaping decided speed."),
+    5: (2008, 2012, "Car of Tomorrow", "Safety-first design with a taller, wider, boxier body and a front splitter. It started with a rear wing and switched back to a spoiler in 2010."),
+    6: (2013, 2021, "Gen-6", "Brand identity returns: lighter cars with bodies styled to look more like their showroom models, plus more carbon-fiber parts."),
     7: (2022, None, "Next Gen", "A spec chassis from single suppliers, 18-inch single-lug wheels, independent rear suspension, a sequential gearbox and a composite body with a rear diffuser."),
 }
 
@@ -52218,6 +52332,31 @@ def _family_appeal(name, year=None):
     return appeal
 
 
+# What an off-track suspension costs a driver with the fans: a big share of
+# his fan base at once, and a lower ceiling for the seasons it takes them to
+# forgive him (by seasons since).
+OFF_TRACK_FAN_LOSS = 0.45
+OFF_TRACK_FAN_LOSS_MIN = 15
+OFF_TRACK_GRUDGE = (40, 25, 12)
+
+
+def lose_fans_over_off_track_incident(name):
+    try:
+        ensure_mpd_history()
+        seed_driver_popularity()
+    except Exception:
+        pass
+    pop = driver_popularity.get(name)
+    if pop is not None:
+        driver_popularity[name] = round(max(1.0, pop - max(OFF_TRACK_FAN_LOSS_MIN, pop * OFF_TRACK_FAN_LOSS)), 2)
+
+
+def _off_track_grudge(name, year):
+    return max((OFF_TRACK_GRUDGE[year - r["year"]] for r in suspension_history or []
+                if r.get("driver") == name and r.get("reason") == "Off-track incident"
+                and isinstance(r.get("year"), int) and 0 <= year - r["year"] < len(OFF_TRACK_GRUDGE)), default=0)
+
+
 def _popularity_target(name, year):
     """What a driver's fan base is heading toward after `year`."""
     row = (driver_yearly_stats.get(name) or {}).get(year) or {}
@@ -52233,6 +52372,7 @@ def _popularity_target(name, year):
         target += MPD_FEMALE_BONUS
     if (rec.get("age") or 99) - (current_year - year) <= 25 and wins and name not in _retired_names():
         target += 4   # a young winner is the new thing
+    target -= _off_track_grudge(name, year)
     return max(5.0, min(100.0, target))
 
 
@@ -52428,10 +52568,17 @@ def set_personality(name, key, value):
         driver_personality[name][PERSONALITY_KEYS.index(key)] = value
 
 
+def user_owns_team():
+    """Does the player run a team that's still racing?"""
+    return any(is_user_team_data(t) and not t.get("closed") for t in teams)
+
+
 def _scouted_personality_range(name, key, record):
     """What's known of a prospect's rating: three levels up to age 20, two up
     to 23 (one step surer for the player's own prospects), then exact."""
     value = personality(name, key)
+    if not user_owns_team():
+        return value, value   # nobody to keep guessing
     age = record.get("age") or 25
     width = 3 if age <= 20 else 2 if age <= 23 else 1
     if name in player_dev_prospect_names():
