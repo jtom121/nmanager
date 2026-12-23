@@ -116,6 +116,8 @@ STATE_VARS = [
     "car_generation_features",
     "car_generation_names",
     "driver_popularity",
+    "driver_personality",
+    "personality_changed",
     "real_mpd_names",
     "most_popular_driver_history",
     "track_location_overrides",
@@ -263,6 +265,8 @@ STATE_VARS = [
 # in the module).
 SNAPSHOT_DEFAULT_VARS = {
     "driver_popularity",
+    "driver_personality",
+    "personality_changed",
     "real_mpd_names",
     "most_popular_driver_history",
     "car_generation_features",
@@ -869,6 +873,7 @@ def load_state(state: dict):
     # seats (and saves from before the people system are converted).
     engine.sync_player_people()
     engine.ensure_prospect_potentials()
+    engine.ensure_personalities()
     engine.repair_owner_bonus_points()
     engine.repair_owner_chase_seed_points()
     engine.align_extra_series_plans_on_load()

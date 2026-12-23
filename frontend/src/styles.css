@@ -988,6 +988,13 @@ table.schedule-table td:nth-child(3){ white-space: nowrap; }
   line-height: 1.75;
 }
 .driver-profile-row strong{ font-weight: 700; }
+/* Ratings and personality: the label left, its stars or word right. */
+.driver-profile-row.split{
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.driver-profile-row.split > :last-child{ text-align: right; }
 .driver-profile-row .driver-name-link{ font-size: inherit; }
 @media (max-width: 640px){
   .driver-profile-name{ font-size: 2rem; }

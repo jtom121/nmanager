@@ -727,6 +727,21 @@ def team_resign_crew_chief(req: ResignCrewChiefRequest):
     return _team_action(api.api_resign_crew_chief, req.car_number, req.salary, req.years)
 
 
+class SponsorRequest(BaseModel):
+    car_number: str
+    name: Optional[str] = None
+
+
+@app.post("/api/team/sign-sponsor")
+def team_sign_sponsor(req: SponsorRequest):
+    return _team_action(api.api_sign_sponsor, req.car_number, req.name)
+
+
+@app.post("/api/team/renew-sponsor")
+def team_renew_sponsor(req: SponsorRequest):
+    return _team_action(api.api_renew_sponsor, req.car_number)
+
+
 @app.get("/api/upgrade-shop")
 def upgrade_shop_status():
     require_active_game()

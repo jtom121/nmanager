@@ -4301,6 +4301,7 @@ def get_lower_series_retirement_chance(driver):
         chance = 15
     elif age >= 38 - shift:
         chance = 5
+    chance *= 1 - 0.08 * _trait(driver.get("name"), "work_ethic")
 
     if had_strong_recent_lower_series_season(driver.get("name")):
         if age >= 50 - shift:
@@ -4342,6 +4343,8 @@ def get_retirement_chance(driver):
         chance = 15
     elif age >= 38:
         chance = 5
+    # A hard worker hangs on a little longer.
+    chance *= 1 - 0.08 * _trait(driver.get("name"), "work_ethic")
 
     if had_strong_recent_season(driver.get("name")):
         if age >= 50:
@@ -7754,8 +7757,9 @@ def unpack_race_events(result):
 # for NASCAR Classics and lists; the Cup Series keeps its results and stages
 # out (stats, popups and owner points read them all the time) and packs only
 # the recap article, incidents and post-race standings.
-LOWER_PACKED_ROW_KEYS = ("results", "full_results", "standings_after", "stage_1_results", "stage_2_results", "stage_3_results")
-CUP_PACKED_ROW_KEYS = ("article", "incidents", "standings_after")
+LOWER_PACKED_ROW_KEYS = ("results", "full_results", "standings_after", "stage_1_results", "stage_2_results", "stage_3_results",
+                         "bonus_points")
+CUP_PACKED_ROW_KEYS = ("article", "incidents", "standings_after", "bonus_points")
 
 
 def pack_archived_race_rows(result, keys, keep_top=0):
@@ -8567,6 +8571,10 @@ def _run_lower_series_race(series):
             bonus *= 2 if double_points else 1
             res["points"] += bonus
             year_standings[res["driver"]]["points"] += bonus
+    bonus_points = race_bonus_earners(
+        series, [{"driver": r["driver"], "laps_led": laps_led.get(r["driver"], 0), "fastest_lap": r.get("fastest_lap")}
+                 for r in results if r.get("scores_points") and not r.get("disqualified")],
+        pole_sitter, most_laps_name, lineup.get("heats"), 2 if double_points else 1)
     session_info = event_session or {}
     new_injuries = list(session_info.get("new_injuries") or [])
     new_suspensions = list(session_info.get("new_suspensions") or [])
@@ -8604,6 +8612,7 @@ def _run_lower_series_race(series):
         "race_laps": race_laps,
         "dnf_count": len(dnfs),
         "stage_winners": stage_winners,
+        "bonus_points": bonus_points,
         "pole": pole_sitter,
         "fastest_lap": {
             "driver": results[fastest_lap_index]["driver"],
@@ -13776,6 +13785,8 @@ def apply_offseason_team_rating_change(team_data, team_rating_variance):
     # Hard cap guard: very elite teams can still cool off naturally
     if old_rating >= 92 and delta > 0 and random.randint(1, 100) > 40:
         delta = 0
+
+    delta += technical_team_rating_nudge(team_data)
 
     team_data["car_rating"] = max(floor, min(cap, old_rating + delta))
     return team_data["car_rating"]
@@ -23401,6 +23412,7 @@ def rename_driver_everywhere(old_name, new_name):
     history_revision += 1
     if not old_name or not new_name or old_name == new_name:
         return
+    ensure_personalities()
     # Most Popular Driver awards follow him too, real-life ones included.
     ensure_mpd_history()
     if not real_mpd_names:
@@ -30719,6 +30731,11 @@ def _run_cup_race(session):
     double_points = (current_race == len(schedule) - 1 and series_postseason("cup")[0] in ("chase", "full_season")
                      and bool(get_series_setting("cup", "double_points_finale")))
     session["double_points"] = double_points
+    session["bonus_points"] = race_bonus_earners(
+        "cup", [r for r in race_results
+                if not (is_result_part_time_open(r) or r.get("injury_substitute", False) or r.get("disqualified")
+                        or ringer_earns_no_cup_points(r))],
+        pole_name, most_laps_name, session.get("heat_results"), 2 if double_points else 1)
     for position, result in enumerate(race_results, start=1):
         ensure_driver_records(result["driver"])
         finish_points = 0
@@ -31344,6 +31361,7 @@ def build_saved_race_result(session, race_index):
         "weather_note": session.get("weather_note", ""),
         "most_laps_led_driver": session.get("most_laps_led", {}).get("driver") if session.get("most_laps_led") else "N/A",
         "owner_bonus_counted": True,
+        **({"bonus_points": session["bonus_points"]} if session.get("bonus_points") is not None else {}),
         "most_laps_led": session.get("most_laps_led", {}).get("laps_led", 0) if session.get("most_laps_led") else 0,
         "fastest_lap": dict(session["fastest_lap"]) if session.get("fastest_lap") else None,
         "standings_after": build_post_race_standings(
@@ -32039,6 +32057,11 @@ REAL_CUP_NUMBER_STARTS = {
 }
 
 
+# Close calls that go to the number the driver is known for: Larson is the
+# #5 (both titles), a few starts short of his old #42.
+NOT_CAREER_NUMBER = {("Kyle Larson", "42")}
+
+
 def get_driver_career_number(driver_name):
     """(number, colors) a driver made the most Cup starts with: their
     year-by-year stats here plus a real driver's starts before the game
@@ -32049,6 +32072,8 @@ def get_driver_career_number(driver_name):
     starts_by_number = {}
     latest = {}
     for key, starts in (REAL_CUP_NUMBER_STARTS.get(driver_name) or {}).items():
+        if (driver_name, key) in NOT_CAREER_NUMBER:
+            continue
         starts_by_number[key] = starts
         latest[key] = (0, key, None)
     for year, row in (driver_yearly_stats.get(driver_name) or {}).items():
@@ -36682,6 +36707,7 @@ def contract_re_sign_chance(driver, current_team=None, current_seat=None):
         re_sign_chance = max(re_sign_chance, 98)
     if standings.get(driver["name"], 0) < resign_points_floor() and driver["skill"] < 78:
         re_sign_chance -= 10
+    re_sign_chance += loyalty_resign_bonus(driver["name"])
     return max(35, min(99, re_sign_chance))
 
 
@@ -36954,12 +36980,14 @@ def offseason():
     # it reads the season that just ended with this season's ratings.
     update_lower_series_advancement()
     full_time_cup_names = get_full_time_driver_names()
+    personality_nudges = personality_skill_nudges(bool(new_generation))
+    evolve_personalities(bool(new_generation))
 		#DRIVER AGE-UP AND DEVELOPMENT
     for driver in drivers:
         driver["age"] += 1
         driver["contract_years"] = driver.get("contract_years", 1) - 1
         old_skill = driver["skill"]
-        driver["skill"] += get_age_skill_change(driver)
+        driver["skill"] += get_age_skill_change(driver) + personality_nudges.get(driver.get("name"), 0)
         # Winning in the National/Truck Series develops a driver the same
         # way winning in Cup does (get_age_skill_change() only looks at Cup
         # wins). Young, non-full-time-Cup drivers only.
@@ -37102,7 +37130,8 @@ def offseason():
             early = driver.pop("early_resign_roll", None)
             if early and early[0] == current_year and driver.get("announced_departure_year") != current_year:
                 re_sign_chance = 100 if early[1] else 0
-            if random.randint(1, 100) <= re_sign_chance:
+            roll = random.randint(1, 100)
+            if roll <= re_sign_chance:
                 driver["contract_years"] = 1 if is_current_open_seat else contract_length(driver)
                 if current_team and current_seat and is_full_time_seat(current_seat):
                     number_text = get_seat_number_text(current_seat)
@@ -37111,7 +37140,9 @@ def offseason():
                         f"{driver['name']} re-signs with {current_team['name']} in the {number_text} car for {driver['contract_years']} year{'s' if driver['contract_years'] != 1 else ''}.",
                         driver=driver["name"],
                         team=current_team.get("name"),
-                        number=str(current_seat.get("number"))
+                        number=str(current_seat.get("number")),
+                        # He'd have left but for his loyalty (the recap says so).
+                        loyalty=not early and roll > re_sign_chance - loyalty_resign_bonus(driver["name"])
                     )
             else:
                 expired_contracts.append(driver)
@@ -42444,6 +42475,30 @@ def series_bonus_points(key, row, pole_name, most_laps_name, heats=None):
     return bonus
 
 
+def race_bonus_earners(key, rows, pole_name, most_laps_name, heats=None, multiplier=1):
+    """Who earned each bonus the series has on, for the full race results:
+    [{key, label, drivers: [[name, points], ...]}]. `rows` are the cars that
+    score points, each {driver, laps_led, fastest_lap}. Worked out at the
+    race, so a later settings change doesn't rewrite it."""
+    rows = [r for r in rows if r.get("driver")]
+    leaders = sorted((r for r in rows if (r.get("laps_led") or 0) > 0), key=lambda r: -r["laps_led"])
+    out = []
+    for bonus, label, names in (
+        ("pole_bonus", "Pole", [r["driver"] for r in rows if pole_name and r["driver"] == pole_name]),
+        ("fastest_lap_bonus", "Fastest Lap", [r["driver"] for r in rows if r.get("fastest_lap")]),
+        ("lap_leader_bonus", "Led a Lap", [r["driver"] for r in leaders]),
+        ("most_laps_led_bonus", "Most Laps Led", [r["driver"] for r in rows if most_laps_name and r["driver"] == most_laps_name]),
+    ):
+        points = int(get_series_setting(key, bonus) or 0) * multiplier
+        if points and names:
+            out.append({"key": bonus, "label": label, "drivers": [[n, points] for n in names]})
+    heat = [[r["driver"], heat_race_points(key, heats, r["driver"]) * multiplier] for r in rows]
+    heat = sorted((h for h in heat if h[1]), key=lambda h: -h[1])
+    if heat:
+        out.append({"key": "heat_points", "label": "Heat Races", "drivers": heat})
+    return out
+
+
 def choose_postseason_field(order, wins, qualifiers, wild_cards=0, win_and_in=False):
     """The Chase/Playoffs field from the regular-season points order.
     win_and_in: regular-season winners first (most wins, then points), the
@@ -42906,7 +42961,7 @@ def player_spend(amount, category):
 
 
 def player_earn(amount, category, year=None):
-    if category in ("sponsor_appearance", "prize_money", "points_fund"):
+    if category in ("sponsor_appearance", "sponsorship", "sponsor_bonuses", "prize_money", "points_fund"):
         amount = amount * car_gen_factor("income")
     team["budget"] += int(amount)
     ledger_add(category, int(amount), year)
@@ -43209,7 +43264,7 @@ def player_staff_qualifying_bonus(team_name, number, driver):
     if seat is None:
         return 0
     cc = player_crew_chief(seat)
-    bonus = (cc.get("setup", 50) - NEUTRAL_STAFF_RATING) * 0.15 + minigame_effect("qual")
+    bonus = (driver_backed_setup(cc, driver) - NEUTRAL_STAFF_RATING) * 0.15 + minigame_effect("qual")
     if ((_minigame_record() or {}).get("effects") or {}).get("rear"):
         bonus -= 1000  # failed inspection: to the rear
     return bonus
@@ -43225,7 +43280,7 @@ def player_staff_race_bonus(team_name, number, driver):
     cc = player_crew_chief(seat)
     pit = (team.get("pit_crews") or {}).get(_car_key(seat), {}).get("rating", NEW_PIT_CREW_RATING) + minigame_effect("pit")
     morale = (team.get("morale") or {}).get(driver, NEUTRAL_MORALE)
-    bonus = (cc.get("setup", 50) - NEUTRAL_STAFF_RATING) * 0.06
+    bonus = (driver_backed_setup(cc, driver) - NEUTRAL_STAFF_RATING) * 0.06
     bonus += (cc.get("strategy", 50) - NEUTRAL_STAFF_RATING) * 0.05
     bonus += (crew_chief_chemistry(cc, driver) - 50) * 0.02
     bonus += (morale - NEUTRAL_MORALE) * 0.04
@@ -43304,6 +43359,7 @@ def player_people_after_cup_race(session):
         player_spend(dev / weeks, "development_salaries")
     car_dev_after_race()
     pay_manufacturer_support()
+    sponsors_after_cup_race(session)
     # Morale and chemistry for the drivers who raced.
     expected = _expected_finishes(results)
     by_driver = {r.get("driver"): (i + 1, r) for i, r in enumerate(results)}
@@ -43331,7 +43387,8 @@ def player_people_after_cup_race(session):
             if not cc.get("interim"):
                 # About +18 a season with an average crew chief.
                 chem = cc.setdefault("chemistry", {})
-                chem[name] = min(100, chem.get(name, 30) + max(0.2, 0.5 + (cc.get("leadership", 50) - 70) * 0.015))
+                chem[name] = min(100, chem.get(name, 30) + max(0.2, 0.5 + (cc.get("leadership", 50) - 70) * 0.015)
+                                 * (1 + 0.12 * _trait(name, "adaptability")))
         m += (target - m) * 0.1
         morale[name] = round(max(0, min(100, m)), 1)
 
@@ -43427,14 +43484,17 @@ def rival_offers_for_player_drivers():
         rng = _offer_rng(name)
         expiring = c.get("years", 1) <= 1
         morale = (team.get("morale") or {}).get(name, NEUTRAL_MORALE)
+        # A loyal driver puts up with more and listens less.
+        loyal = _trait(name, "loyalty") * loyalty_tenure(name)
+        unhappy = morale < 35 - 4 * loyal
         d = get_driver_data(name) or {}
         stats = (driver_yearly_stats.get(name) or {}).get(current_year) or {}
-        interest = 15 + (d.get("skill", 65) - 70) * 2 + (stats.get("wins") or 0) * 8 + (stats.get("top10") or 0) * 1.2
+        interest = 15 + (d.get("skill", 65) - 70) * 2 + (stats.get("wins") or 0) * 8 + (stats.get("top10") or 0) * 1.2 - 5 * loyal
         if not expiring:
-            interest -= 20 if morale >= 35 else 0  # under contract: only a buyout for an unhappy driver
+            interest -= 0 if unhappy else 20  # under contract: only a buyout for an unhappy driver
         if rng.uniform(0, 100) > interest or not ai_teams:
             continue
-        suitor = _rival_suitor(name, ai_teams, rng, unhappy=morale < 35)
+        suitor = _rival_suitor(name, ai_teams, rng, unhappy=unhappy)
         if suitor is None:
             continue
         value = driver_market_value(name)
@@ -43442,8 +43502,8 @@ def rival_offers_for_player_drivers():
         offers.append({
             "driver": name, "team": suitor.get("name"), "salary": salary,
             "years": _preferred_years(d.get("age", 30) + 1),
-            "match_salary": _round_money(max(salary, c.get("salary", 0)) * (1.2 if morale < 35 else 1.0)),
-            "expiring": expiring, "unhappy": morale < 35,
+            "match_salary": _round_money(max(salary, c.get("salary", 0)) * (1.2 if unhappy else 1.0) * (1 - 0.03 * loyal)),
+            "expiring": expiring, "unhappy": unhappy,
         })
     return offers
 
@@ -43498,6 +43558,7 @@ def player_people_season_end(completed_year):
             add_team_news(f"Crew chief {cc['name']}'s contract ran out; he's back on the market.")
     team["offer_decisions"] = {}
     dev_people_season_end()
+    sponsors_season_end()
 
 
 def snapshot_player_seats():
@@ -43572,6 +43633,7 @@ def player_people_new_season():
             elif cc["age"] > 58:
                 cc[key] = max(40, cc.get(key, 60) - rng.choice([0, 1, 2]))
     team["talks"] = {}
+    sponsors_new_season()
     dev_people_new_season()
     car_dev_new_season()
     refresh_player_mfr_tier(current_year - 1)
@@ -43640,6 +43702,7 @@ def sync_player_people():
         if name not in seated:
             contracts.pop(name, None)
             team["morale"].pop(name, None)
+    sync_sponsors()
     for key in list(team["crew_chiefs"]):
         if not any(_car_key(s) == key for s in player_active_seats()):
             cc = team["crew_chiefs"].pop(key)
@@ -43737,6 +43800,7 @@ def develop_prospect(prospect):
             change += get_lower_series_development_bonus(prospect.get("name"))
         if prospect.get("name") in player_dev_prospect_names():
             change += 1  # the player's coaching
+        change += prospect_work_ethic_nudge(prospect)
         change = min(change, potential + 1 - old_skill)
     prospect["skill"] = old_skill + change
     return old_skill
@@ -44236,7 +44300,7 @@ def car_project_quote(area, size, aggressive=False):
     cost = _round_money(base * _area_cost_factor(area) * (1.25 if aggressive else 1) * (1 - player_mfr_discount()))
     target = target * (1.4 if aggressive and area != "reliability" else 1)
     spread = max(0.1, 0.3 - 0.04 * lvl + (0.1 if aggressive else 0))
-    mean = 1 + 0.08 * lvl
+    mean = (1 + 0.08 * lvl) * technical_rnd_factor()
     return {
         "area": area, "size": size, "aggressive": bool(aggressive and area != "reliability"),
         "weeks": max(2, weeks - fab), "cost": cost, "target": round(target, 1),
@@ -45345,6 +45409,9 @@ def _play_more_minigames(rec, view, action, data):
                                       "rest": (0, 3, f"A quiet day: {get_pronoun(driver)} comes in fresh.")}[pick]
         if money:
             player_earn(money, "sponsor_appearance")
+        for s in (team.get("sponsors") or {}).values():
+            if driver and s.get("driver") == driver and pick != "rest":
+                s["happiness"] = min(100, s.get("happiness", SPONSOR_START_HAPPINESS) + 4)  # their sponsor noticed
         morale = team.setdefault("morale", {})
         if driver:
             morale[driver] = round(max(0, min(100, morale.get(driver, NEUTRAL_MORALE) + morale_change)), 1)
@@ -51473,6 +51540,53 @@ REAL_MPD_HISTORY = {
     2026: "Kyle Busch",
 }
 
+# The car each real winner ran that season.
+REAL_MPD_NUMBERS = {
+    1949: "41", 1952: "42", 1953: "42", 1954: "42", 1955: "300", 1956: "99", 1957: "22", 1958: "21", 1959: "47",
+    1960: "4", 1961: "8", 1962: "43", 1963: "28", 1964: "43", 1965: "28", 1966: "16", 1967: "21", 1968: "43",
+    1969: "71", 1970: "43", 1971: "12", 1972: "12", 1973: "12", **{y: "43" for y in range(1974, 1979)},
+    1979: "21", 1980: "15", 1981: "28", 1982: "88", 1983: "22", **{y: "9" for y in range(1984, 1989)},
+    1989: "17", 1990: "17", 1991: "9", 1992: "11", 1993: "11", 1994: "11", **{y: "94" for y in range(1995, 2001)},
+    2001: "3", 2002: "9", **{y: "8" for y in range(2003, 2008)}, **{y: "88" for y in range(2008, 2018)},
+    **{y: "9" for y in range(2018, 2026)}, 2026: "8",
+}
+
+
+def _colors(bg, text, border):
+    return {"bg": bg, "text": text, "border": border}
+
+
+# Paint schemes the champion icons and throwbacks don't have (or have only
+# as a one-off special scheme). 1956, 1958, 1959, 1966 and 1971-81 are
+# approximations.
+REAL_MPD_COLORS = {
+    1956: _colors("#4b2e83", "#ffffff", "#ffffff"), 1958: _colors("#ffffff", "#b51a00", "#b51a00"),
+    1959: _colors("#ffffff", "#b51a00", "#000000"), 1966: _colors("#b51a00", "#ffffff", "#ffffff"),
+    **{y: _colors("#b51a00", "#fecb3e", "#fecb3e") for y in (1971, 1972, 1973)},
+    1979: _colors("#ffffff", "#a67b01", "#b51a00"), 1981: _colors("#ffffff", "#ff6a00", "#ff6a00"),
+    1982: _colors("#ffffff", "#003d01", "#003d01"), 1991: _colors("#0042a9", "#ffffff", "#ffffff"),
+    2001: _colors("#000000", "#ffffff", "#e22400"),
+    **{y: _colors("#e22400", "#ffffff", "#ffffff") for y in range(2003, 2008)},
+}
+
+
+def real_mpd_badge(year):
+    """(number, colors) of a real-life winner's car: that season's paint
+    scheme, or the nearest season's the game has for him in that number."""
+    number, name = REAL_MPD_NUMBERS.get(year), REAL_MPD_HISTORY.get(year)
+    if not number:
+        return None, None
+    if year in REAL_MPD_COLORS:
+        return number, dict(REAL_MPD_COLORS[year])
+    known = [(abs(y - year), 0, {"bg": v[1], "border": v[2], "text": v[3]})
+             for (y, d), v in REAL_LIFE_CHAMPION_ICONS.items() if d == name and str(v[0]) == number]
+    known += [(abs(t["year"] - year), 1, dict(t["colors"])) for t in BASE_THROWBACKS
+              if t.get("driver") == name and str(t.get("number")) == number and t.get("year")]
+    if known:
+        return number, min(known, key=lambda k: k[:2])[2]
+    return number, get_historical_number_colors(number)
+
+
 # Today's real drivers' fan bases when a league opens (everyone else's is
 # worked out from their record).
 REAL_POPULARITY_SEED = {
@@ -51480,7 +51594,7 @@ REAL_POPULARITY_SEED = {
     "Connor Zilisch": 68, "Denny Hamlin": 66, "Joey Logano": 64, "Ross Chastain": 64, "Brad Keselowski": 62,
     "Christopher Bell": 62, "William Byron": 62, "Carson Hocevar": 60, "Chase Briscoe": 60, "Tyler Reddick": 58,
     "Alex Bowman": 58, "Austin Dillon": 56, "Ty Gibbs": 56, "Daniel Suarez": 58, "Jimmie Johnson": 66,
-    "Erik Jones": 52, "Ricky Stenhouse Jr.": 54, "AJ Allmendinger": 54, "Kyle Busch": 70, "Corey Heim": 54,
+    "Erik Jones": 52, "Ricky Stenhouse Jr.": 54, "A.J. Allmendinger": 54, "Kyle Busch": 70, "Corey Heim": 54,
 }
 # Real drivers from racing families (their family's standing with fans).
 REAL_RACING_FAMILY_APPEAL = {
@@ -51528,6 +51642,8 @@ def _driver_record_any(name):
 
 def _popularity_charisma(name):
     """A driver's own personality with fans (stable for the career)."""
+    if name in driver_personality:
+        return driver_personality[name][-1]
     rng = random.Random(f"charisma:{league_rng_key()}:{name}")
     return max(-12.0, min(12.0, rng.gauss(0, 6)))
 
@@ -51671,3 +51787,583 @@ def popularity_rating(name):
     if pop is None:
         return None
     return int(round(60 + pop * 0.39))
+
+
+# =============================================================================
+# Personality ratings (NMBeta-0.0.17.6)
+# =============================================================================
+# 0 None, 1 Very Low, 2 Low, 3 Average, 4 High, 5 Very High. 3 is neutral: an
+# all-average driver develops, re-signs and retires as he did before these
+# existed. They nudge the offseason (never a race directly, for AI teams) and
+# stay well behind the skill ratings: together they can move a driver by at
+# most 1 skill point a season.
+#   leadership  -> teammates' development (the team's best leader counts)
+#   work_ethic  -> his own development when young, his decline when old
+#   loyalty     -> re-signing, once he's been with a team a while; morale
+#   technical   -> his team's car (R&D and a weak crew chief for the player)
+#   adaptability-> a new team, crew chief or car generation
+# Popularity is the sixth: it's the Most Popular Driver fan base above.
+PERSONALITY_LABELS = ["None", "Very Low", "Low", "Average", "High", "Very High"]
+PERSONALITY_TRAITS = [
+    ("leadership", "Leadership"), ("work_ethic", "Work Ethic"), ("loyalty", "Loyalty"),
+    ("technical", "Technical Knowledge"), ("adaptability", "Adaptability"),
+]
+PERSONALITY_KEYS = [k for k, _l in PERSONALITY_TRAITS]
+PERSONALITY_WEIGHTS = [1, 12, 22, 35, 22, 8]
+PERSONALITY_MAX_SKILL_EFFECT = 1.0
+# Lowest fan base for each popularity level 1-5, and the fan base the Editor
+# gives a level.
+POPULARITY_LEVEL_FLOORS = (10, 26, 42, 58, 76)
+POPULARITY_LEVEL_VALUES = (5, 18, 34, 50, 67, 88)
+
+driver_personality = {}   # name -> [the five ratings in order, charisma]
+personality_changed = {}  # name -> last year one of his ratings moved
+DRIVER_RENAME_STATE_VARS += ["driver_personality", "personality_changed"]
+
+
+def _new_personality(record):
+    """A driver's starting ratings: random for this league (real drivers
+    too), leaning toward his father's and brothers'. Leadership and
+    technical knowledge come with age."""
+    name = record.get("name")
+    rng = random.Random(f"personality:{league_rng_key()}:{name}")
+    values = [rng.choices(range(6), PERSONALITY_WEIGHTS)[0] for _k in PERSONALITY_KEYS]
+    brothers = record.get("brothers") or []
+    family = [n for n in [record.get("father"), *(brothers if isinstance(brothers, list) else [])]
+              if n in driver_personality]
+    age = record.get("age") or 25
+    for i, key in enumerate(PERSONALITY_KEYS):
+        if family and rng.random() < 0.4:
+            values[i] = max(1, min(5, driver_personality[family[0]][i] + rng.choice((-1, 0, 0, 1))))
+        elif key in ("leadership", "technical"):
+            if age < 23 and values[i] >= 2 and rng.random() < 0.5:
+                values[i] -= 1
+            elif age >= 33 and 1 <= values[i] <= 4 and rng.random() < 0.4:
+                values[i] += 1
+    charisma = random.Random(f"charisma:{league_rng_key()}:{name}").gauss(0, 6)
+    return values + [round(max(-12.0, min(12.0, charisma)), 2)]
+
+
+def ensure_personalities():
+    """Ratings for everyone who has none yet (new drivers, older saves)."""
+    for record in list(drivers) + list(prospects):
+        name = record.get("name")
+        if name and name not in driver_personality:
+            driver_personality[name] = _new_personality(record)
+
+
+def personality(name, key):
+    row = driver_personality.get(name)
+    if not row:
+        record, _p = get_driver_or_prospect_record(name)
+        if not record:
+            return 3
+        row = driver_personality[name] = _new_personality(record)
+    return row[PERSONALITY_KEYS.index(key)]
+
+
+def _trait(name, key):
+    """A rating's distance from average: -3 to +2."""
+    return personality(name, key) - 3 if name else 0
+
+
+def popularity_level(name):
+    """0-5 from his fan base; a driver outside Cup has only what his family
+    and personality bring."""
+    ensure_mpd_history()
+    seed_driver_popularity()
+    pop = driver_popularity.get(name)
+    if pop is None:
+        pop = _popularity_target(name, current_year) * 0.75
+    return sum(pop >= floor for floor in POPULARITY_LEVEL_FLOORS)
+
+
+def set_personality(name, key, value):
+    """The Editor: an exact 0-5 rating."""
+    value = max(0, min(5, int(value)))
+    if key == "popularity":
+        if popularity_level(name) != value:
+            driver_popularity[name] = float(POPULARITY_LEVEL_VALUES[value])
+        return
+    personality(name, key)
+    if name in driver_personality:
+        driver_personality[name][PERSONALITY_KEYS.index(key)] = value
+
+
+def _scouted_personality_range(name, key, record):
+    """What's known of a prospect's rating: three levels up to age 20, two up
+    to 23 (one step surer for the player's own prospects), then exact."""
+    value = personality(name, key)
+    age = record.get("age") or 25
+    width = 3 if age <= 20 else 2 if age <= 23 else 1
+    if name in player_dev_prospect_names():
+        width -= 1
+    if width <= 1:
+        return value, value
+    rng = random.Random(f"personality-scout:{league_rng_key()}:{name}:{key}")
+    low3 = max(0, min(3, value - rng.randint(0, 2)))
+    if width == 3:
+        return low3, low3 + 2
+    low2 = low3 if value == low3 else low3 + 1 if value == low3 + 2 else low3 + rng.randint(0, 1)
+    return low2, low2 + 1
+
+
+def personality_view(name):
+    """[{key, label, text}] for a driver's page, or None (retired)."""
+    record, is_prospect = get_driver_or_prospect_record(name)
+    if not record:
+        return None
+    level = popularity_level(name)
+    rows = [{"key": "popularity", "label": "Popularity", "value": level, "text": PERSONALITY_LABELS[level]}]
+    for key, label in PERSONALITY_TRAITS:
+        low, high = (_scouted_personality_range(name, key, record) if is_prospect and is_true_prospect(record)
+                     else (personality(name, key),) * 2)
+        rows.append({"key": key, "label": label, "value": low if low == high else None,
+                     "text": PERSONALITY_LABELS[low] if low == high else f"{PERSONALITY_LABELS[low]} to {PERSONALITY_LABELS[high]}"})
+    return rows
+
+
+def personality_values(name):
+    """The exact ratings, for the Editor."""
+    return {"popularity": popularity_level(name), **{k: personality(name, k) for k in PERSONALITY_KEYS}}
+
+
+# --- What they do ---------------------------------------------------------------
+
+def _season_team(name, year):
+    row = (driver_yearly_stats.get(name) or {}).get(year) or {}
+    t = row.get("team")
+    return (get_current_team_name_for(t) or t) if t else None
+
+
+def loyalty_tenure(name):
+    """How much his loyalty counts, 0-1: a third for each season in a row
+    with his team (seasons before the league count as two)."""
+    record = get_driver_data(name) or {}
+    current = _season_team(name, current_year)
+    if not current:
+        current, _seat = find_team_and_seat(name)
+        current = (current or {}).get("name")
+    if not current or not record:
+        return 0.0
+    seasons, year = 1, current_year - 1
+    while seasons < 3 and _season_team(name, year) == current:
+        seasons, year = seasons + 1, year - 1
+    if seasons < 3 and year < league_start_year:
+        seasons += 2
+    return min(1.0, seasons / 3)
+
+
+def loyalty_resign_bonus(name):
+    """Points on the chance he re-signs (-9 to +6)."""
+    return round(_trait(name, "loyalty") * 3 * loyalty_tenure(name))
+
+
+def personnel_morale_hit(name, points):
+    """Morale lost over a teammate or crew chief leaving: a loyal driver
+    takes it better."""
+    return round(points * (1 - 0.2 * _trait(name, "loyalty")), 1)
+
+
+def _team_full_time_drivers(team_data):
+    return [s["driver"] for s in (team_data or {}).get("seats", [])
+            if s.get("driver") and is_full_time_seat(s) and not is_inactive_seat(s)]
+
+
+def _round_by_chance(value, rng):
+    """0.3 -> 1 three times in ten, so small nudges add up over seasons."""
+    whole = int(value)
+    if rng.random() < abs(value - whole):
+        whole += 1 if value > 0 else -1
+    return whole
+
+
+def technical_team_rating_nudge(team_data):
+    """An AI team's car: its drivers' average technical knowledge."""
+    names = _team_full_time_drivers(team_data)
+    if not names:
+        return 0
+    average = sum(_trait(n, "technical") for n in names) / len(names)
+    rng = random.Random(f"personality-tech:{league_rng_key()}:{current_year}:{team_data.get('name')}")
+    return _round_by_chance(max(-0.5, min(0.5, average * 0.25)), rng)
+
+
+def technical_rnd_factor():
+    """The player's R&D: 3% per level, from his most technical driver."""
+    levels = [_trait(n, "technical") for n in player_team_driver_names()]
+    return 1 + 0.03 * max(levels) if levels else 1.0
+
+
+def driver_backed_setup(cc, driver):
+    """The crew chief's setup rating, with a technical driver covering part
+    (a quarter at High, half at Very High) of what he's short of average."""
+    setup = cc.get("setup", 50)
+    if driver and setup < NEUTRAL_STAFF_RATING:
+        setup += (NEUTRAL_STAFF_RATING - setup) * 0.25 * max(0, _trait(driver, "technical"))
+    return setup
+
+
+def personality_skill_nudges(new_generation=False):
+    """{driver: -1, 0 or +1} for this offseason's development. Worked out
+    before anyone changes teams, on the season just finished."""
+    ensure_personalities()
+    raw = {}
+    for record in drivers:
+        name, age = record.get("name"), record.get("age") or 25
+        ethic = _trait(name, "work_ethic")
+        raw[name] = ethic * (0.2 if age <= 27 or age >= 36 else 0.05)
+    for team_data in teams:
+        names = _team_full_time_drivers(team_data)
+        for name in names:
+            adapt = _trait(name, "adaptability")
+            before, now = _season_team(name, current_year - 1), _season_team(name, current_year)
+            if before and now and before != now:
+                raw[name] = raw.get(name, 0) + adapt * 0.2
+            if new_generation:
+                raw[name] = raw.get(name, 0) + adapt * 0.3
+            mates = [n for n in names if n != name]
+            if not mates:
+                continue
+            weight = 1.0 if (_driver_record_any(name).get("age") or 30) < 26 else 0.5
+            lead = max(_trait(n, "leadership") for n in mates)
+            if lead > 0:
+                raw[name] = raw.get(name, 0) + lead * 0.25 * weight
+            else:
+                # Only a star nobody can follow drags the others down.
+                star = max(mates, key=lambda n: _driver_record_any(n).get("skill") or 0)
+                level = _trait(star, "leadership")
+                if level <= -2 and (_driver_record_any(star).get("skill") or 0) >= 86:
+                    raw[name] = raw.get(name, 0) + (level + 1) * 0.25 * weight
+    out = {}
+    for name, value in raw.items():
+        value = max(-PERSONALITY_MAX_SKILL_EFFECT, min(PERSONALITY_MAX_SKILL_EFFECT, value))
+        change = _round_by_chance(value, random.Random(f"personality-dev:{league_rng_key()}:{current_year}:{name}"))
+        if change > 0 and (_driver_record_any(name).get("skill") or 0) >= 95:
+            change = 0
+        out[name] = change
+    return out
+
+
+def prospect_work_ethic_nudge(prospect):
+    """A prospect's work ethic: how surely he gets to his potential."""
+    name = prospect.get("name")
+    rng = random.Random(f"personality-dev:{league_rng_key()}:{current_year}:{name}")
+    return _round_by_chance(_trait(name, "work_ethic") * 0.2, rng)
+
+
+def evolve_personalities(new_generation=False):
+    """Season's end: now and then something changes a driver -- one rating,
+    one step, at most every three seasons."""
+    ensure_personalities()
+    alive = {r.get("name") for r in list(drivers) + list(prospects) + list(retired_drivers_history)}
+    for store in (driver_personality, personality_changed):
+        for name in [n for n in store if n not in alive]:
+            del store[name]
+    for record in drivers:
+        name, age = record.get("name"), record.get("age") or 25
+        years = driver_yearly_stats.get(name) or {}
+        row = years.get(current_year)
+        if not row or (row.get("starts") or 0) < 10 or current_year - personality_changed.get(name, 0) < 3:
+            continue
+        seasons = sum(1 for r in years.values() if (r.get("starts") or 0) >= 10)
+        rng = random.Random(f"personality-evolve:{league_rng_key()}:{current_year}:{name}")
+        champion = current_year in cup_title_years(name)
+        options = [
+            ("leadership", 1, 25 if champion else 4 if seasons >= 6 else 0, 5 if champion else 4,
+             "after winning the championship" if champion else "with experience"),
+            ("technical", -1, max(0, 25 - 10 * _trait(name, "adaptability")) if new_generation else 0, None,
+             "with a new generation of car to learn"),
+            ("technical", 1, 5 if seasons >= 4 and not new_generation else 0, 4, "with experience"),
+            ("loyalty", 1, 4 if loyalty_tenure(name) >= 1 and seasons >= 5 else 0, 4, "after years with the same team"),
+            ("work_ethic", -1, 5 if age >= 37 else 0, None, "late in his career"),
+            ("work_ethic", 1, 4 if age <= 25 else 0, 4, "as he matured"),
+            ("adaptability", -1, 4 if age >= 38 else 0, None, "late in his career"),
+        ]
+        for key, step, chance, ceiling, why in options:
+            value = personality(name, key)
+            if rng.uniform(0, 100) >= chance or (step > 0 and value >= ceiling) or (step < 0 and value <= 1):
+                continue
+            driver_personality[name][PERSONALITY_KEYS.index(key)] = value + step
+            personality_changed[name] = current_year
+            if get_driver_gender(name) == "female":
+                why = why.replace("his ", "her ").replace("as he ", "as she ")
+            add_driver_timeline_note(
+                name, f"{dict(PERSONALITY_TRAITS)[key]} {'rose' if step > 0 else 'fell'} to "
+                      f"{PERSONALITY_LABELS[value + step]} {why}.", order=900)
+            break
+
+
+# =============================================================================
+# Sponsors: the player's team only (NMBeta-0.0.17.8)
+# =============================================================================
+# Each car can have one main sponsor: team["sponsors"][car#] = {name,
+# industry, kind, salary (a season), win_bonus, goal, years, happiness 0-100,
+# driver, popularity, finishes, signed_year, renewal?}. What it pays comes
+# from the driver's fan base, the team's appeal and recent results; results
+# (or the driver's popularity) keep it happy, and a happy sponsor renews.
+SPONSOR_COMPANIES = [
+    ("Torqline", "Motor Oil"), ("Brasswick", "Tools"), ("Hollow Pine", "Outdoor Gear"), ("Quillstone", "Insurance"),
+    ("Voltara", "Batteries"), ("Kettlerun", "Coffee"), ("Pellworth", "Paints"), ("Sunmeadow", "Foods"),
+    ("Tallgrass Feed & Seed", "Farm Supply"), ("Nimbuline", "Wireless"), ("Harrowgate", "Banking"),
+    ("Duskfire", "Hot Sauce"), ("Smokejaw", "Barbecue Sauce"), ("Glintworks", "Car Washes"),
+    ("Overpass", "Truck Stops"), ("Cobbleton", "Home Building"), ("Zephyrine", "Airline"), ("Fennmoor", "Pharmacies"),
+    ("Crankwell", "Auto Parts"), ("Lakeholt", "Boats"), ("Parsonfield", "Tractors"), ("Snapjack", "Snacks"),
+    ("Northvale", "Credit Union"), ("Wexley & Sons", "Plumbing Supply"), ("Orbitfox", "Video Games"),
+    ("Loomhaven", "Mattresses"), ("Stagbrook", "Beef Jerky"), ("Pinwheel", "Pizza"), ("Marrowdale", "Pet Food"),
+    ("Clearfen", "Bottled Water"), ("Amberline", "Propane"), ("Gridspan", "Electric Supply"), ("Hushabout", "Hotels"),
+    ("Fieldmark", "Fertilizer"), ("Bolt & Barrow", "Hardware"), ("Tiderock", "Seafood"), ("Vantrell", "Software"),
+    ("Juniper Gulch", "Workwear"), ("Fizzwick", "Soda"), ("Ironpeak", "Energy Drinks"), ("Dixmoor", "Trucking"),
+    ("Hearthlow", "Heating & Cooling"), ("Galebrook", "Generators"), ("Pocketwise", "Tax Services"),
+    # The user's own.
+    ("Lentz Technology Inc.", "Technology"), ("Eiter Instruments", "Instruments"), ("Trypus Auto", "Automotive"),
+    ("Ernst Medical", "Medical Supplies"), ("Sylvis Brothers Construction", "Construction"),
+    ("Schram Landscaping", "Landscaping"), ("Wagner Mowers", "Lawn Mowers"),
+    ("Manning Manufacturing", "Manufacturing"), ("Wozniak Logistics", "Logistics"), ("Huwe Trucking", "Trucking"),
+    ("Dupree Manufacturing", "Manufacturing"), ("Senisi Enterprises", "Holding Company"),
+    ("Richards Pharmaceutical", "Pharmaceuticals"), ("J.B. Spray Paints", "Spray Paint"),
+    ("EQS Welding International", "Welding"), ("The Kaminski Zoo", "Zoo"),
+    ("Gristlewood", "Grills & Smokers"), ("Tumbleford", "RVs & Campers"), ("Larkmere", "Dairy"),
+    ("Brindlecove", "Ice Cream"), ("Hobnail Creek", "Work Boots"), ("Steelwren", "Knives"), ("Ottermark", "Coolers"),
+    ("Flintlow", "Fireplaces"), ("Bramblewick", "Jams & Jellies"), ("Copperlathe", "Machine Shops"),
+    ("Rowdy Pickle Co.", "Pickles"), ("Moonridge", "Mattress Outlets"), ("Tarrowby", "Roofing"),
+    ("Quarrystone Bros.", "Concrete"), ("Halvorane", "Farm Equipment"), ("Wickerfield", "Furniture"),
+    ("Peppergate", "Chicken Wings"), ("Sundrift", "Pools & Spas"), ("Yarrowtech", "Security Systems"),
+    ("Bucklethorn", "Western Wear"), ("Old Fenwick", "Root Beer"), ("Marlspring", "Bottled Tea"),
+    ("Gearhollow", "Used Cars"), ("Rackley Point", "Fishing Tackle"), ("Stormvale", "Windows & Doors"),
+    ("Trellison", "Garden Centers"), ("Beaconmoor", "Life Insurance"), ("Nettlebrand", "Seasonings"),
+    ("Oxgate", "Trailers"), ("Plankwell", "Flooring"), ("Cinderbay", "Charcoal"), ("Driftmoor", "Kayaks"),
+    ("Emberly Farms", "Popcorn"), ("Foxglen", "Golf Resorts"), ("Grumbly's", "Diners"),
+    ("Hexbolt Supply", "Fasteners"), ("Inkwell & Rowe", "Printing"), ("Jolly Heron", "Seafood Restaurants"),
+    ("Knuckleduster", "Hand Cleaner"), ("Lumenport", "LED Lighting"), ("Mudlark", "Off-Road Tires"),
+    ("Noblehook", "Towing"), ("Pantherville", "Casino Resort"), ("Quickbarrow", "Tool Rental"),
+    ("Rosthwaite", "Elevators"), ("Saddlepost", "Leather Goods"), ("Thunderbrook", "Fireworks"),
+    ("Underhill & Pike", "Law Firm"), ("Vexley", "Headphones"), ("Whistlestop", "Convenience Stores"),
+    ("Yellowknoll", "Honey"), ("Zimmerwick", "Clocks & Watches"), ("Axlebury", "Transmissions"),
+    ("Birchrow", "Paper Towels"), ("Cloverhitch", "Livestock Auctions"), ("Dusty Lantern", "Campgrounds"),
+    ("Elmsprocket", "Bicycles"), ("Fathomline", "Marine Engines"), ("Gladwater", "Water Heaters"),
+    ("Hickory Quill", "School Supplies"),
+]
+SPONSOR_OFFER_WEEKS = 6        # new offers every so many races
+SPONSOR_RENEWAL_SEASON_SHARE = 2 / 3  # renewals are talked about from here on
+SPONSOR_START_HAPPINESS = 60
+SPONSOR_KINDS = {
+    "steady": "Patient partner", "results": "Results driven", "image": "Wants a star", "local": "Small backer",
+}
+
+
+def _fan_base(name):
+    """0-100 (a driver new to Cup has only his name and personality)."""
+    ensure_mpd_history()
+    seed_driver_popularity()
+    pop = driver_popularity.get(name)
+    return float(pop if pop is not None else _popularity_target(name, current_year) * 0.75)
+
+
+def player_sponsor(car):
+    return (team.get("sponsors") or {}).get(_car_key(car)) if player_team_exists() else None
+
+
+def sponsor_market_value(seat):
+    """What a season on this car is worth to a sponsor."""
+    name = seat.get("driver")
+    if not name:
+        return 0
+    value = 150000 + player_team_appeal() * 7000 + 140 * _fan_base(name) ** 2
+    seasons = driver_yearly_stats.get(name) or {}
+    last = seasons.get(current_year - 1) or {}
+    value += 70000 * min(6, last.get("wins") or 0) + 8000 * min(20, last.get("top10") or 0)
+    if current_year - 1 in cup_title_years(name):
+        value += 400000
+    return _round_money(value)
+
+
+def sponsor_finish_goal(seat):
+    """A fair average finish for this car and driver in a full field."""
+    def strength(rating, name):
+        return (rating or 75) * 0.55 + (_driver_record_any(name).get("skill") or 70) * 0.35
+    td = player_team_data() or {}
+    mine = strength(td.get("car_rating"), seat.get("driver"))
+    better = sum(1 for t in teams if not t.get("closed") for n in _team_full_time_drivers(t)
+                 if n != seat.get("driver") and strength(t.get("car_rating"), n) > mine)
+    return max(8, min(30, round(9 + 0.55 * better)))
+
+
+def sponsor_offers(seat):
+    """Up to three offers for a car with a driver and no sponsor. Seeded per
+    six-race stretch, so looking at them never changes them."""
+    if not player_team_exists() or current_race >= len(schedule) or not seat.get("driver") or player_sponsor(seat):
+        return []
+    car, name = _car_key(seat), seat["driver"]
+    rng = _people_rng("sponsor", current_year, current_race // SPONSOR_OFFER_WEEKS, car, name)
+    value, goal, level = sponsor_market_value(seat), sponsor_finish_goal(seat), popularity_level(name)
+    taken = {s.get("name") for s in (team.get("sponsors") or {}).values()} | set(team.get("former_sponsors") or [])
+    pool = [c for c in SPONSOR_COMPANIES if c[0] not in taken]
+    # The team's other open cars draw from different companies.
+    open_cars = sorted(_car_key(s) for s in player_active_seats() if not player_sponsor(s))
+    shuffled = _people_rng("sponsor-pool", current_year, current_race // SPONSOR_OFFER_WEEKS)
+    shuffled.shuffle(pool)
+    start = 3 * (open_cars.index(car) if car in open_cars else 0)
+    offers = []
+    for kind, (company, industry) in zip(("steady", "results", "image" if level >= 3 else "local"), pool[start:start + 3]):
+        rate, years, bonus, want = {
+            "steady": (1.0, rng.choice((2, 3)), 0, goal + 2),
+            "results": (0.75, rng.choice((1, 2)), 0.12, goal - 1),
+            "image": (1.15, rng.choice((1, 2)), 0.03, None),
+            "local": (0.8, 1, 0, goal + 5),
+        }[kind]
+        offers.append({
+            "name": company, "industry": industry, "kind": kind, "kind_label": SPONSOR_KINDS[kind],
+            "salary": _round_money(value * rate * rng.uniform(0.92, 1.08)), "years": years,
+            "win_bonus": _round_money(value * bonus) if bonus else 0,
+            "goal": max(5, min(35, want)) if want else None, "wants_popularity": level if kind == "image" else None,
+        })
+    return offers
+
+
+def sign_sponsor(seat, offer):
+    team.setdefault("sponsors", {})[_car_key(seat)] = {
+        **{k: offer.get(k) for k in ("name", "industry", "kind", "salary", "years", "win_bonus", "goal", "wants_popularity")},
+        "happiness": SPONSOR_START_HAPPINESS, "driver": seat.get("driver"), "popularity": round(_fan_base(seat["driver"]), 1),
+        "finishes": [], "signed_year": current_year,
+    }
+    add_team_news(f"{offer['name']} signs on as the #{_car_key(seat)}'s sponsor: ${offer['salary']:,} a season through {current_year + offer['years'] - 1}.")
+
+
+def sponsor_mood(happiness):
+    return ("Thrilled" if happiness >= 80 else "Happy" if happiness >= 60 else "Content" if happiness >= 40
+            else "Unhappy" if happiness >= 20 else "Ready to leave")
+
+
+def sponsor_renewal(seat):
+    """A sponsor in its last season, late in the year: its offer to stay, or
+    {"refused": True} when it's leaving. None while it's too early (or
+    already renewed). A popular driver keeps a sponsor through a bad year."""
+    deal = player_sponsor(seat)
+    if not deal or deal.get("years", 1) > 1 or deal.get("renewal") or not seat.get("driver"):
+        return None
+    if current_race < len(schedule) * SPONSOR_RENEWAL_SEASON_SHARE:
+        return None
+    level, happiness = popularity_level(seat["driver"]), deal.get("happiness", SPONSOR_START_HAPPINESS)
+    if happiness < 60 - 6 * level:
+        return {"refused": True}
+    value = sponsor_market_value(seat) * {"steady": 1.0, "results": 0.75, "image": 1.15, "local": 0.8}.get(deal.get("kind"), 1.0)
+    goal = sponsor_finish_goal(seat) + {"steady": 2, "results": -1, "local": 5}.get(deal.get("kind"), 0)
+    return {"salary": _round_money(value * (0.9 + max(0, happiness - 40) / 60 * 0.25)), "years": 3 if level >= 4 else 2,
+            "goal": max(5, min(35, goal)) if deal.get("goal") else None}
+
+
+def accept_sponsor_renewal(seat):
+    offer, deal = sponsor_renewal(seat), player_sponsor(seat)
+    if not offer or offer.get("refused"):
+        return False
+    deal["renewal"] = offer
+    add_team_news(f"{deal['name']} renews with the #{_car_key(seat)}: ${offer['salary']:,} a season through {current_year + offer['years']}.")
+    return True
+
+
+def sponsors_after_cup_race(session):
+    """A race week: the sponsors pay for cars that raced, and react."""
+    deals = team.get("sponsors") or {}
+    if not deals:
+        return
+    results = session.get("race_results") or []
+    for seat in player_active_seats():
+        deal = deals.get(_car_key(seat))
+        if not deal:
+            continue
+        name = seat.get("driver")
+        pos = next((i for i, r in enumerate(results, 1) if name and r.get("driver") == name), None)
+        if name and name != deal.get("driver"):
+            # A new face on the car: better or worse known than the last one.
+            now = _fan_base(name)
+            change = max(-20, min(10, (now - (deal.get("popularity") or now)) * 0.3))
+            deal["happiness"] = max(0, min(100, deal["happiness"] + change))
+            deal.update({"driver": name, "popularity": round(now, 1)})
+            if change <= -5:
+                add_team_news(f"{deal['name']} isn't happy about the driver change in the #{_car_key(seat)}.")
+        if pos is None:
+            deal["happiness"] = round(max(0, deal["happiness"] - 1.5), 1)
+            continue
+        player_earn(deal.get("salary", 0) / max(1, len(schedule)), "sponsorship")
+        if pos == 1 and deal.get("win_bonus"):
+            player_earn(deal["win_bonus"], "sponsor_bonuses")
+        deal.setdefault("finishes", []).append(pos)
+        change = 5 if pos == 1 else 1.5 if pos <= 5 else 0
+        if deal.get("goal"):
+            change += max(-1.5, min(1.5, (deal["goal"] - pos) * 0.12))
+        else:
+            change += (popularity_level(name) - (deal.get("wants_popularity") or 3)) * 0.8 + max(-0.5, min(0.5, (20 - pos) * 0.05))
+        happy = deal["happiness"] + change
+        deal["happiness"] = round(max(0, min(100, happy + (SPONSOR_START_HAPPINESS - happy) * 0.03)), 1)
+
+
+def sponsors_season_end():
+    """Before Silly Season: fed-up sponsors pull out, and deals that ran out
+    without a renewal end."""
+    deals = team.get("sponsors") or {}
+    for car, deal in list(deals.items()):
+        if deal.get("happiness", 60) < 20 and not deal.get("renewal"):
+            why = "pulls out of the #{} after a disappointing season"
+        elif deal.get("years", 1) <= 1 and not deal.get("renewal"):
+            why = "leaves the #{}: its deal is up"
+        else:
+            continue
+        deals.pop(car)
+        add_team_news(f"{deal['name']} {why.format(car)}.")
+        former = team.setdefault("former_sponsors", [])
+        former.append(deal["name"])
+        del former[:-9]
+
+
+def sponsors_new_season():
+    for deal in (team.get("sponsors") or {}).values():
+        renewal = deal.pop("renewal", None)
+        if renewal:
+            deal.update({k: renewal[k] for k in ("salary", "years", "goal")})
+        else:
+            deal["years"] = max(1, deal.get("years", 1) - 1)
+        deal["finishes"] = []
+
+
+def sync_sponsors():
+    """Sponsors follow their cars: a renumbered car keeps its sponsor, a car
+    that's gone doesn't."""
+    deals = team.get("sponsors")
+    if not deals:
+        return
+    keys = [_car_key(s) for s in player_active_seats()]
+    orphans, bare = [k for k in deals if k not in keys], [k for k in keys if k not in deals]
+    if len(orphans) == 1 and len(bare) == 1:
+        deals[bare[0]] = deals.pop(orphans[0])
+        return
+    for k in orphans:
+        deals.pop(k)
+
+
+def auto_handle_sponsors(new_season=False):
+    """Skip Ahead: renew happy sponsors before Silly Season and fill bare
+    cars with the best-paying offer when a season starts."""
+    if not player_team_exists():
+        return
+    for seat in player_active_seats():
+        if not new_season:
+            accept_sponsor_renewal(seat)
+        elif not player_sponsor(seat):
+            offers = sponsor_offers(seat)
+            if offers:
+                sign_sponsor(seat, max(offers, key=lambda o: o["salary"]))
+
+
+def sponsor_card(seat):
+    """A car's sponsor for My Team: the deal, or the offers for it."""
+    deal = player_sponsor(seat)
+    if not deal:
+        return {"deal": None, "offers": sponsor_offers(seat)}
+    runs = deal.get("finishes") or []
+    return {"offers": [], "renewal_offer": sponsor_renewal(seat), "deal": {
+        **{k: deal.get(k) for k in ("name", "industry", "kind", "salary", "years", "win_bonus", "goal", "renewal")},
+        "kind_label": SPONSOR_KINDS.get(deal.get("kind"), ""), "happiness": round(deal.get("happiness", 60)),
+        "mood": sponsor_mood(deal.get("happiness", 60)),
+        "average_finish": round(sum(runs) / len(runs), 1) if runs else None,
+        "through": current_year + deal.get("years", 1) - 1,
+    }}

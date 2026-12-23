@@ -388,6 +388,45 @@ export function RaceEventsModal({ title, events, rows, onClose, scheduledLaps, t
   );
 }
 
+// Who earned each bonus the series had on (full results, between the stages
+// and the standings). `results` is the full finishing order, for the badges.
+export function RaceBonusPoints({ bonuses, results, openDriver }) {
+  if (!bonuses || !bonuses.length) return null;
+  const byDriver = Object.fromEntries((results || []).map((r) => [r.driver, r]));
+  return (
+    <div style={{ marginTop: '1rem' }}>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>BONUS POINTS</div>
+      <table>
+        <thead><tr><th>Bonus</th><th>Pts</th><th>Earned By</th></tr></thead>
+        <tbody>
+          {bonuses.map((b) => {
+            const same = b.drivers.every((d) => d[1] === b.drivers[0][1]);
+            return (
+              <tr key={b.key}>
+                <td>{b.label}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{same ? `+${b.drivers[0][1]}` : '—'}</td>
+                <td>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem 1rem' }}>
+                    {b.drivers.map(([name, points]) => {
+                      const r = byDriver[name] || {};
+                      return (
+                        <span key={name} style={{ whiteSpace: 'nowrap' }}>
+                          <NumberBadge number={r.number} colors={r.number_colors} driverName={name} alt={r.number_colors_alt} size="sm" />{' '}
+                          <DriverNameLink name={name} onOpen={openDriver} />{!same && ` +${points}`}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 // Points standings right after a race (top 10), with how many spots each
 // driver moved in it.
 export function PostRaceStandings({ rows, openDriver, label }) {
@@ -523,6 +562,8 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
           </div>
         </div>
       )}
+
+      {showFullResults && <RaceBonusPoints bonuses={data.bonus_points} results={data.results} openDriver={openDriver} />}
 
       {showFullResults && <PostRaceStandings rows={data.standings_after} label={data.standings_label} openDriver={openDriver} />}
 

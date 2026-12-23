@@ -7,7 +7,7 @@ import { Loading, ErrorBox, OpenCarDot } from '../components/Common';
 import { DriverNameLink, ChaseDriversContext } from '../components/DriverCardModal';
 import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
-import RaceResultSummary, { RaceEventsModal, PostRaceStandings } from '../components/RaceResultSummary';
+import RaceResultSummary, { RaceEventsModal, PostRaceStandings, RaceBonusPoints } from '../components/RaceResultSummary';
 import NumberBadge from '../components/NumberBadge';
 import WeekendChallenge from '../components/WeekendChallenge';
 import { getSettings } from '../settings';
@@ -1076,13 +1076,15 @@ export function LowerSeriesResultView({ result, openDriver, autoWatch = false, d
           {(result.stage_2_results || []).length > 0 && <LowerSeriesStageTable title="STAGE 2 TOP 10" rows={result.stage_2_results} openDriver={openDriver} />}
         </div>
       )}
+      {full && <RaceBonusPoints bonuses={result.bonus_points} results={fullRows} openDriver={openDriver} />}
       {full && <PostRaceStandings rows={result.standings_after} label={result.standings_label} openDriver={openDriver} />}
-      {full && result.fastest_lap && (
+      {/* Listed with the bonus points when it earned one. */}
+      {full && result.fastest_lap && !(result.bonus_points || []).some((b) => b.key === 'fastest_lap_bonus') && (
         <p className="muted" style={{ margin: '1rem 0 0' }}>
           Fastest Lap:{' '}
           <NumberBadge number={result.fastest_lap.number} colors={result.fastest_lap.number_colors} driverName={result.fastest_lap.driver} size="sm" />{' '}
           <DriverNameLink name={result.fastest_lap.driver} onOpen={openDriver} />
-          {result.fastest_lap.bonus_point ? ' (+1 bonus point)' : ''}
+          {!result.bonus_points && result.fastest_lap.bonus_point ? ' (+1 bonus point)' : ''}
         </p>
       )}
     </div>

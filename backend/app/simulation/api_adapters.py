@@ -3627,7 +3627,9 @@ def _skip_run_offseason(session):
     # Nobody's at the desk during Skip Ahead: keep the player's team
     # together where the money allows.
     engine.auto_keep_player_people()
+    engine.auto_handle_sponsors()
     result = api_run_silly_season()
+    engine.auto_handle_sponsors(new_season=True)
     session["season_recaps"].append({"year": year_completed, "recap": result["season_recap"]})
 
 
@@ -4527,9 +4529,6 @@ def api_driver_lookup(driver_name: str):
             "superspeedway": ss,
             "road_course": road,
         }
-        pop = engine.popularity_rating(driver_name)
-        if pop is not None:
-            ratings["popularity"] = pop
         # Identify standout track type
         track_scores = {
             "intermediate": inter,
@@ -4646,6 +4645,8 @@ def api_driver_lookup(driver_name: str):
         "history_events": driver_history_events(driver_name),
         "exhibition_results": engine.get_driver_exhibition_results(driver_name),
         "accomplishments": accomplishments,
+        "personality": engine.personality_view(driver_name),
+        "personality_values": engine.personality_values(driver_name) if engine.get_driver_or_prospect_record(driver_name)[0] else None,
         "scouting_report": scouting_report,
         "ratings": ratings,
         "stages_enabled": engine.stages_enabled,
@@ -5724,7 +5725,8 @@ def build_offseason_recap(year, events, recap):
             age = year + 1 - data["birth_year"]
         who = f"The {age}-year-old" if isinstance(age, int) else _recap_last_name(driver)
         extensions.append({"headline": f"{driver} re-signs with {team}.",
-                           "detail": f"{who} signs a contract extension to stay in the {number} car through {year + years}.",
+                           "detail": (f"{who} signs a contract extension to stay in the {number} car through {year + years}."
+                                      + (" Loyalty won out over the open market." if ev.get("loyalty") else "")),
                            **_recap_car_badge(team, number, (after, before))})
 
     # Extensions announced during the season (the offseason honours them,
@@ -7934,6 +7936,7 @@ def _car_summary(team_data, seat, primary_number):
         "free_next_season": engine.player_car_free_next_season(seat),
         "next_season_deal": next(({"name": n, **d} for n, d in (engine.team.get("poach_deals") or {}).items()
                                   if str(d.get("car")) == str(seat.get("number"))), None),
+        "sponsor": engine.sponsor_card(seat),
         "crew_chief": _cc_summary(cc, driver_name),
         "pit_crew": {
             "rating": pit_rating,
@@ -7969,7 +7972,7 @@ LEDGER_LABELS = {
     "expansion": "New cars", "driver_development": "Driver development", "signing": "Signing costs",
     "development_salaries": "Development program", "transfer_fees": "Release fees",
     "manufacturer_support": "Manufacturer support", "manufacturer_deal": "Manufacturer deal",
-    "sponsor_appearance": "Sponsor appearances",
+    "sponsor_appearance": "Sponsor appearances", "sponsorship": "Sponsors", "sponsor_bonuses": "Sponsor win bonuses",
     "logistics": "Travel & logistics", "car_parts": "Car parts", "car_rnd": "R&D projects", "facilities": "Facilities", "facility_upkeep": "Facility upkeep",
 }
 
@@ -8453,7 +8456,7 @@ def api_release_driver(car_number):
     engine.add_team_news(f"{name} has been released" + (f" (${cost:,} buyout)." if cost else "."))
     # Teammates notice.
     for other in engine.player_team_driver_names():
-        engine.team["morale"][other] = max(0, engine.team["morale"].get(other, 60) - 3)
+        engine.team["morale"][other] = max(0, engine.team["morale"].get(other, 60) - engine.personnel_morale_hit(other, 3))
     return api_team_status(), None
 
 
@@ -8572,8 +8575,27 @@ def api_fire_crew_chief(car_number):
     engine.team.setdefault("cc_market", []).append({k: v for k, v in current.items() if k not in ("salary", "years", "chemistry", "hired_year", "starts_next_season")})
     driver = seat.get("driver")
     if driver:
-        engine.team["morale"][driver] = max(0, engine.team["morale"].get(driver, 60) - 4)
+        engine.team["morale"][driver] = max(0, engine.team["morale"].get(driver, 60) - engine.personnel_morale_hit(driver, 4))
     engine.add_team_news(f"Crew chief {current['name']} has been let go from the #{car_number}" + (f" (${buyout:,} buyout)." if buyout else "."))
+    return api_team_status(), None
+
+
+def api_sign_sponsor(car_number, name):
+    """Take one of the car's sponsor offers as it stands."""
+    _team_data, seat = _find_player_seat(car_number)
+    if not seat:
+        return None, f"Car #{car_number} isn't one of yours."
+    offer = next((o for o in engine.sponsor_offers(seat) if o["name"] == name), None)
+    if not offer:
+        return None, f"{name} isn't offering a deal for the #{car_number} any more."
+    engine.sign_sponsor(seat, offer)
+    return api_team_status(), None
+
+
+def api_renew_sponsor(car_number):
+    _team_data, seat = _find_player_seat(car_number)
+    if not seat or not engine.accept_sponsor_renewal(seat):
+        return None, f"There's no renewal on the table for the #{car_number}."
     return api_team_status(), None
 
 
@@ -10210,6 +10232,7 @@ def api_editor_get_drivers():
             "short_track": d.get("short_track"),
             "superspeedway": d.get("superspeedway"),
             "road_course": d.get("road_course"),
+            **engine.personality_values(name),
             "contract_years": d.get("contract_years"),
             "is_player": d.get("is_player", False),
             "is_prospect": False,
@@ -10238,6 +10261,7 @@ def api_editor_get_drivers():
             "short_track": p.get("short_track"),
             "superspeedway": p.get("superspeedway"),
             "road_course": p.get("road_course"),
+            **engine.personality_values(p.get("name", "")),
             "contract_years": p.get("contract_years"),
             "is_player": False,
             "is_prospect": True,
@@ -10411,6 +10435,13 @@ def api_editor_update_driver(name: str, updates: dict):
                 if key == "age" and value < engine.MIN_CUP_DRIVER_AGE and engine.get_driver_team_name(driver_data.get("name")) not in (None, "", "Free Agent"):
                     value = engine.MIN_CUP_DRIVER_AGE   # a Cup driver is at least 18
                 driver_data[key] = value
+        if not is_retired:
+            for key in ["popularity"] + engine.PERSONALITY_KEYS:
+                if key in updates:
+                    try:
+                        engine.set_personality(driver_data.get("name", name), key, updates[key])
+                    except (TypeError, ValueError):
+                        continue
 
     def _apply_family():
         # "father"/"brothers" are stored directly on this record. "sons"
@@ -14850,11 +14881,9 @@ def _mpd_badge(year, name):
     if entry and entry.get("number") not in (None, ""):
         number = entry.get("number")
         return number, entry.get("number_colors") or engine.get_historical_number_colors(number)
-    if (year, name) == (2026, "Kyle Busch"):
-        return "8", engine.get_historical_number_colors("8")
-    icon = engine.REAL_LIFE_CHAMPION_ICONS.get((year, name))
-    if icon:
-        return icon[0], {"bg": icon[1], "border": icon[2], "text": icon[3]}
+    number, colors = engine.real_mpd_badge(year)
+    if number:
+        return number, colors
     return engine.get_hof_number(name)
 
 

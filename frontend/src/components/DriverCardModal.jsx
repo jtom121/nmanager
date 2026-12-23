@@ -8,7 +8,7 @@ import CareerTotalsLine from './CareerTotalsLine';
 import LowerSeriesWinsSections from './LowerSeriesWinsSections';
 import StarRating from './StarRating';
 import { CollegeNameLink } from './CollegeCardModal';
-import { DRIVER_STATS, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField, SeriesField } from '../pages/EditorPage';
+import { DRIVER_STATS, PersonalityFields, randomizeDriverRatings, randomizeDriverName, SignatureCelebrationField, HomeField, SeriesField } from '../pages/EditorPage';
 import ConfirmDialog, { isConfirmSkipped } from './ConfirmDialog';
 import { getSettings } from '../settings';
 import { ManufacturerNameLink } from './ManufacturerCardModal';
@@ -137,15 +137,18 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, onOpenColle
           <div className="driver-profile-col ratings">
             <div className="driver-profile-heading">RATINGS</div>
             {PROFILE_RATING_ITEMS.map(({ key, label }) => (
-              <div key={key} className="driver-profile-row">
-                <strong>{label}</strong>:{' '}
-                {driver.ratings[key] !== undefined && driver.ratings[key] !== null ? <StarRating value={driver.ratings[key]} /> : '\u2014'}
+              <div key={key} className="driver-profile-row split">
+                <span><strong>{label}</strong>:</span>
+                {driver.ratings[key] !== undefined && driver.ratings[key] !== null ? <StarRating value={driver.ratings[key]} /> : <span>{'\u2014'}</span>}
               </div>
             ))}
-            {driver.ratings.popularity !== undefined && driver.ratings.popularity !== null && (
-              <div className="driver-profile-row" title="Fan popularity">
-                <strong>Popularity</strong>: <StarRating value={driver.ratings.popularity} />
-              </div>
+            {(driver.personality || []).length > 0 && (
+              <>
+                <div className="driver-profile-heading" style={{ marginTop: '0.75rem' }}>PERSONALITY</div>
+                {driver.personality.map((p) => (
+                  <div key={p.key} className="driver-profile-row split"><span><strong>{p.label}</strong>:</span><span>{p.text}</span></div>
+                ))}
+              </>
             )}
           </div>
         )}
@@ -411,6 +414,8 @@ function DriverEditPanel({ driverName, isProspect, isRetired, initial, onSaved, 
       <HomeField initialValue={initial.home} setEdits={setEdits} />
       <SignatureCelebrationField initialValue={initial.signature_celebration} setEdits={setEdits} />
 
+      {!isRetired && <PersonalityFields values={merged} setEdits={setEdits} />}
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>RATINGS</div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.375rem', marginBottom: '0.5rem' }}>
         {DRIVER_STATS.map(({ key, label, min, max }) => (
           <label key={key} style={{ fontSize: '1.0rem' }}>
@@ -520,6 +525,7 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
             isRetired={!!driver.bio.is_retired}
             initial={{
               ...driver.ratings,
+              ...(driver.personality_values || {}),
               age: driver.bio.age,
               contract_years: driver.bio.contract_years,
               team: driver.bio.team,

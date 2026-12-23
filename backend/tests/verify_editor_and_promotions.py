@@ -423,6 +423,9 @@ def check_lower_series_retire_younger_than_cup():
     if not engine.is_lower_series_only_driver(lower) or engine.is_lower_series_only_driver(cup):
         print("FAILED: lower-series/Cup driver classification for retirement is wrong.")
         return False
+    # Average work ethic: the plain brackets (it shifts them by 8% a level).
+    engine.set_personality(cup["name"], "work_ethic", 3)
+    engine.set_personality(lower["name"], "work_ethic", 3)
     shift = engine.LOWER_SERIES_RETIREMENT_AGE_SHIFT
     for cup_age, expected in ((38, 5), (42, 15), (46, 35), (48, 60), (50, 72)):
         cup["age"] = cup_age

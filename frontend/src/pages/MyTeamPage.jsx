@@ -712,6 +712,102 @@ function RatingBar({ label, value }) {
   );
 }
 
+// What a sponsor pays and expects, on one or two lines.
+function SponsorTerms({ d }) {
+  return (
+    <>
+      <div className="person-line">
+        {money(d.salary)} / season{d.win_bonus ? ` + ${moneyShort(d.win_bonus)} per win` : ''}
+      </div>
+      <div className="person-line muted">
+        {d.goal ? `Expects an average finish of ${d.goal} or better` : 'Cares most about the driver\'s popularity'}
+      </div>
+    </>
+  );
+}
+
+function SponsorBlock({ car, onAction }) {
+  const { deal, offers = [], renewal_offer: renewal } = car.sponsor || {};
+  if (deal) {
+    return (
+      <div className="person-block">
+        <div className="person-role">SPONSOR</div>
+        <div className="person-name">{deal.name} <span className="muted">· {deal.industry}</span></div>
+        <SponsorTerms d={deal} />
+        <div className="person-line">
+          {seasons(deal.years)} left{deal.average_finish ? ` · averaging ${deal.average_finish} this season` : ''}
+          {deal.years <= 1 && !deal.renewal && <span className="tag small warn">EXPIRING</span>}
+        </div>
+        <RatingBar label={deal.mood.toUpperCase()} value={deal.happiness} />
+        {deal.renewal && <div className="person-line">Renewed: {money(deal.renewal.salary)} × {deal.renewal.years} from next season.</div>}
+        {renewal && renewal.refused && <div className="market-note warn-text">Not interested in renewing. It leaves after this season unless things pick up.</div>}
+        {renewal && !renewal.refused && (
+          <div className="person-actions">
+            <button className="cta small" onClick={() => onAction('renew_sponsor', car)}>
+              RENEW — {moneyShort(renewal.salary)} × {renewal.years}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="person-block">
+      <div className="person-role">SPONSOR</div>
+      {offers.length ? (
+        <>
+          <p className="muted person-empty">{offers.length} companies want to be on this car.</p>
+          <div className="person-actions">
+            <button className="cta small" onClick={() => onAction('sponsor', car)}>SEE SPONSOR OFFERS</button>
+          </div>
+        </>
+      ) : (
+        <p className="muted person-empty">{car.driver ? 'No sponsor. New offers come in next season.' : 'Sponsors want to know who\'s driving first.'}</p>
+      )}
+    </div>
+  );
+}
+
+function SponsorModal({ car, onClose, onDone }) {
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState(null);
+  const sign = async (o) => {
+    setBusy(o.name);
+    setError(null);
+    try {
+      await api.signSponsor(car.number, o.name);
+      await onDone();
+      onClose();
+    } catch (err) {
+      setError(err);
+      setBusy(null);
+    }
+  };
+  return (
+    <Modal title={`SPONSOR THE #${car.number}`} onClose={onClose} narrow>
+      <p className="muted" style={{ marginTop: 0 }}>
+        A popular driver, a good team and results bring bigger offers. Keep a sponsor happy and it will want to renew. New offers come in every six races.
+      </p>
+      <ErrorBox error={error} />
+      <div className="market-list">
+        {car.sponsor.offers.map((o) => (
+          <div key={o.name} className="market-row">
+            <div className="market-main">
+              <div className="market-name">{o.name} <span className="tag small">{o.kind_label.toUpperCase()}</span></div>
+              <div className="market-sub muted">{o.industry}</div>
+              <SponsorTerms d={o} />
+            </div>
+            <div className="market-side">
+              <div className="market-ask">{seasons(o.years)}</div>
+              <button className="cta secondary small" disabled={busy !== null} onClick={() => sign(o)}>{busy === o.name ? '...' : 'SIGN'}</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
 function CarCard({ car, status, onAction, openDriver }) {
   const d = car.driver_info;
   const cc = car.crew_chief && !car.crew_chief.interim ? car.crew_chief : null;
@@ -808,6 +904,8 @@ function CarCard({ car, status, onAction, openDriver }) {
           </>
         )}
       </div>
+
+      <SponsorBlock car={car} onAction={onAction} />
 
       <div className="person-block">
         <div className="person-role">PIT CREW</div>
@@ -1077,10 +1175,10 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
   };
 
   const onAction = async (kind, car, person) => {
-    if (kind === 'pit') {
+    if (kind === 'pit' || kind === 'renew_sponsor') {
       setError(null);
       try {
-        await api.upgradePitCrew(car.number);
+        await (kind === 'pit' ? api.upgradePitCrew(car.number) : api.renewSponsor(car.number));
         await onRefresh();
       } catch (err) {
         setError(err);
@@ -1166,6 +1264,9 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
         </div>
       </div>
 
+      {popup && popup.kind === 'sponsor' && (
+        <SponsorModal car={popup.car} onClose={close} onDone={onRefresh} />
+      )}
       {popup && popup.kind === 'sign' && (
         <DriverMarketModal carNumber={popup.car.number} year={status.year} onClose={close} onSigned={onRefresh} openDriver={openDriver} />
       )}

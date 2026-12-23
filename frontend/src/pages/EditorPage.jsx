@@ -35,6 +35,32 @@ export const DRIVER_STATS = [
   { key: 'road_course', label: 'Road Course', min: 40, max: 150 },
 ];
 
+// Personality ratings, 0-5 (3 is average).
+export const PERSONALITY_LEVELS = ['None', 'Very Low', 'Low', 'Average', 'High', 'Very High'];
+const PERSONALITY_FIELDS = [
+  ['popularity', 'Popularity'], ['leadership', 'Leadership'], ['work_ethic', 'Work Ethic'],
+  ['loyalty', 'Loyalty'], ['technical', 'Technical Knowledge'], ['adaptability', 'Adaptability'],
+];
+
+export function PersonalityFields({ values, setEdits }) {
+  return (
+    <>
+      <div className="section-heading" style={{ fontSize: '1.1rem' }}>PERSONALITY</div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.375rem', marginBottom: '0.5rem' }}>
+        {PERSONALITY_FIELDS.map(([key, label]) => (
+          <label key={key} style={{ fontSize: '1.0rem' }}>
+            {label}:<br />
+            <select value={values[key] ?? 3} style={{ width: '100%' }}
+              onChange={(e) => { const v = Number(e.target.value); setEdits((p) => ({ ...p, [key]: v })); }}>
+              {PERSONALITY_LEVELS.map((name, i) => <option key={name} value={i}>{i} - {name}</option>)}
+            </select>
+          </label>
+        ))}
+      </div>
+    </>
+  );
+}
+
 // Small built-in fallback, used only if the /api/editor/name-lists fetch
 // hasn't resolved yet (or fails) -- normally overridden by the real,
 // much larger pool generate_prospects() actually draws from (see
@@ -333,6 +359,7 @@ function DriverRow({ driver, teams, nameLists, onRefresh }) {
                 onChange={(e) => setEdits((p) => ({ ...p, age: e.target.value }))} />
             </label>
           </div>
+          {!driver.is_retired && <PersonalityFields values={merged} setEdits={setEdits} />}
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>FAMILY</div>
           <div style={{ marginBottom: '0.5rem' }}>
             <label style={{ fontSize: '1.0rem', display: 'block', marginBottom: '0.25rem' }}>
