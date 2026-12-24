@@ -37699,6 +37699,11 @@ announced_deals = []
 rumor_tracker_log = {}
 DRIVER_RENAME_STATE_VARS.append("rumor_tracker_log")
 
+# Trophy Case: the trading cards the user has and the packs waiting to be
+# opened (see trading_cards.py).
+trophy_case = {}
+DRIVER_RENAME_STATE_VARS.append("trophy_case")
+
 
 FORM_RACES = 5            # a hot or cold streak is about the last this many races
 STREAK_FORM = 0.6         # how far from expected counts as one (form runs -1 to 1)

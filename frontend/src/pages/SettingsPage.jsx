@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { ErrorBox } from '../components/Common';
+import { useGame } from '../GameContext';
 import { getSettings, saveSettings, resetSetting, TEXT_SIZES, BG_COLORS, TEXT_COLORS, HEADING_COLORS } from '../settings';
 
 function ExportLeaguePanel() {
@@ -73,6 +74,37 @@ function DisplayCountryPanel() {
       <div className="cta-row">
         <button className={enabled ? 'nav-btn active' : 'nav-btn'} onClick={() => choose(true)}>On</button>
         <button className={!enabled ? 'nav-btn active' : 'nav-btn'} onClick={() => choose(false)}>Off</button>
+      </div>
+    </div>
+  );
+}
+
+function TradingCardsPanel() {
+  const { refreshMenuState } = useGame();
+  const [settings, setSettings] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => { api.appSettings().then(setSettings).catch(setError); }, []);
+  const choose = async (value) => {
+    setError(null);
+    try {
+      setSettings(await api.updateAppSettings({ trading_cards: value }));
+      refreshMenuState().catch(() => {});
+    } catch (err) {
+      setError(err);
+    }
+  };
+  const on = settings?.trading_cards !== false;
+  return (
+    <div className="box">
+      <div className="section-heading">TRADING CARDS</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        A pack of cards after every race, to open and collect in the Trophy Case. It's just for fun and has no effect on
+        the racing. Turning it off stops new packs and hides the cards; you keep the ones you have.
+      </p>
+      <ErrorBox error={error} />
+      <div className="cta-row">
+        <button className={settings && on ? 'nav-btn active' : 'nav-btn'} disabled={!settings} onClick={() => choose(true)}>On</button>
+        <button className={settings && !on ? 'nav-btn active' : 'nav-btn'} disabled={!settings} onClick={() => choose(false)}>Off</button>
       </div>
     </div>
   );
@@ -365,6 +397,7 @@ export default function SettingsPage() {
       <WatchRacesPanel />
       <DisplayCountryPanel />
       <AutosavePanel />
+      <TradingCardsPanel />
       <ReplayMemoryPanel />
 
       <ExportLeaguePanel />

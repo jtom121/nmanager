@@ -35,6 +35,7 @@ from app import db
 from app.simulation import state
 from app.simulation import engine
 from app.simulation import api_adapters as api
+from app.simulation import trading_cards
 
 app = FastAPI(title="NManager API")
 
@@ -155,6 +156,7 @@ def maybe_autosave_after_seasons(year_before: int, result):
 class AppSettingsRequest(BaseModel):
     autosave_enabled: Optional[bool] = None
     replay_keep_seasons: Optional[int] = None
+    trading_cards: Optional[bool] = None
 
 
 REPLAY_KEEP_CHOICES = (0, 25, 10, 5)
@@ -170,16 +172,28 @@ def apply_replay_setting():
     return engine.REPLAY_KEEP_SEASONS
 
 
+def trading_cards_on() -> bool:
+    try:
+        return bool(db.get_app_setting("trading_cards", True))
+    except Exception:
+        return True
+
+
+trading_cards.is_on = trading_cards_on
+
+
 @app.get("/api/app-settings")
 def get_app_settings():
     return {"autosave_enabled": is_autosave_enabled(), "autosave_slot_name": get_autosave_slot_name() if CURRENT_STATE else None,
-            "replay_keep_seasons": apply_replay_setting()}
+            "replay_keep_seasons": apply_replay_setting(), "trading_cards": trading_cards_on()}
 
 
 @app.post("/api/app-settings")
 def update_app_settings(req: AppSettingsRequest):
     if req.autosave_enabled is not None:
         db.set_app_setting("autosave_enabled", bool(req.autosave_enabled))
+    if req.trading_cards is not None:
+        db.set_app_setting("trading_cards", bool(req.trading_cards))
     if req.replay_keep_seasons is not None and int(req.replay_keep_seasons) in REPLAY_KEEP_CHOICES:
         db.set_app_setting("replay_keep_seasons", int(req.replay_keep_seasons))
         apply_replay_setting()
@@ -286,7 +300,110 @@ def menu_state():
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return api.api_menu_state()
+        return {**api.api_menu_state(), "trophy_case": trading_cards.status()}
+
+
+# ---------------------------------------------------------------------------
+# Trophy Case (trading_cards.py)
+# ---------------------------------------------------------------------------
+
+class OpenPacksRequest(BaseModel):
+    count: int = 1
+    index: Optional[int] = None
+
+
+def _trophy(fn, *args):
+    """Run a Trophy Case call; anything it sets up or changes is kept."""
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        # The league's usually live already (a long one takes a while to
+        # check over again, and cards don't change anything else).
+        if not all(CURRENT_STATE.get(k) is getattr(engine, k) for k in ("trophy_case", "drivers", "teams", "race_winner_history", "race_history")) \
+                or (CURRENT_STATE.get("current_year"), CURRENT_STATE.get("current_race")) != (engine.current_year, engine.current_race):
+            state.load_state(CURRENT_STATE)
+        result = fn(*args)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+    return result
+
+
+def _trophy_or_error(fn, *args):
+    result, error = _trophy(fn, *args)
+    if error:
+        raise HTTPException(status_code=409, detail=error)
+    return result
+
+
+@app.get("/api/trophy-case")
+def trophy_case_overview():
+    return _trophy(trading_cards.overview)
+
+
+@app.get("/api/trophy-case/set/{year}")
+def trophy_case_set(year: int):
+    return _trophy(trading_cards.set_cards, year)
+
+
+@app.get("/api/trophy-case/cards")
+def trophy_case_cards(driver: Optional[str] = None, team: Optional[str] = None):
+    return _trophy(trading_cards.my_cards, driver, team)
+
+
+@app.get("/api/trophy-case/card")
+def trophy_case_card(id: str):
+    try:
+        found = _trophy(trading_cards.card_detail, trading_cards.from_id(id))
+    except (ValueError, KeyError):
+        found = None
+    if not found:
+        raise HTTPException(status_code=404, detail="That card isn't in this league.")
+    return found
+
+
+@app.post("/api/trophy-case/open")
+def trophy_case_open(req: OpenPacksRequest):
+    return _trophy(trading_cards.open_packs, req.count, req.index)
+
+
+class CardRequest(BaseModel):
+    id: str
+    count: int = 1
+
+
+class BuyPackRequest(BaseModel):
+    year: int
+
+
+def _card_ref(text):
+    try:
+        return trading_cards.from_id(text)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="That card isn't in this league.")
+
+
+@app.post("/api/trophy-case/pick")
+def trophy_case_pick(req: CardRequest):
+    return _trophy_or_error(trading_cards.pick_card, _card_ref(req.id))
+
+
+@app.post("/api/trophy-case/sell")
+def trophy_case_sell(req: CardRequest):
+    return _trophy_or_error(trading_cards.sell_card, _card_ref(req.id), req.count)
+
+
+@app.post("/api/trophy-case/sell-duplicates")
+def trophy_case_sell_duplicates():
+    return _trophy_or_error(trading_cards.sell_duplicates)
+
+
+@app.post("/api/trophy-case/buy-pack")
+def trophy_case_buy_pack(req: BuyPackRequest):
+    return _trophy_or_error(trading_cards.buy_pack, req.year)
+
+
+@app.post("/api/trophy-case/buy-card")
+def trophy_case_buy_card(req: CardRequest):
+    return _trophy_or_error(trading_cards.buy_card, _card_ref(req.id))
 
 
 @app.get("/api/nascar-news")

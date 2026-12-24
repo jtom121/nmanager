@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { OwnedCards, useTrophyCase } from './TradingCards';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo } from '../api/useApiData';
 import { Loading, ErrorBox } from './Common';
@@ -166,7 +167,7 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, onOpenColle
   );
 }
 
-const DRIVER_TABS = [['overview', 'Overview'], ['stats', 'Statistics'], ['wins', 'Wins'], ['history', 'History']];
+const DRIVER_TABS = [['overview', 'Overview'], ['stats', 'Statistics'], ['wins', 'Wins'], ['history', 'History'], ['trophies', 'Trophy Case']];
 
 function winLists(driver) {
   return Object.keys(driver).filter((k) => k.endsWith('_series_wins') && Array.isArray(driver[k]));
@@ -180,6 +181,7 @@ function winLists(driver) {
  */
 export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege, cupStats }) {
   const seriesInfo = useSeriesInfo();
+  const trophyCase = useTrophyCase();
   const [tab, setTab] = useState('overview');
   const [shownFor, setShownFor] = useState(driver.name);
   if (shownFor !== driver.name) { setShownFor(driver.name); setTab('overview'); }
@@ -218,7 +220,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
     <>
       {summary && <div className="driver-summary-line">{summary}</div>}
       <div className="driver-tabs" role="tablist">
-        {DRIVER_TABS.map(([key, label]) => {
+        {DRIVER_TABS.filter(([key]) => key !== 'trophies' || trophyCase.on).map(([key, label]) => {
           const count = key === 'wins' ? winCount : 0;
           return (
             <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>
@@ -254,6 +256,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
         </div>
       )}
 
+      {tab === 'trophies' && <OwnedCards driver={driver.name} />}
       {tab === 'stats' && (
         <>
           {cupStats}

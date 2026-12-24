@@ -11,6 +11,7 @@ const BASE_NAV = [
   { to: '/standings', label: 'Standings' },
   { to: '/schedule', label: 'Schedule' },
   { to: '/history', label: 'History' },
+  { to: '/trophy-case', label: 'Trophy Case' },
   { to: '/skip-ahead', label: 'Skip Ahead' },
   { to: '/saves', label: 'Save / Load' },
   { to: '/settings', label: 'Settings' },
@@ -31,6 +32,7 @@ export default function Layout({ children }) {
   // Show "Race Weekend" during the season, "Offseason" when the season is
   // complete. Before any league is loaded (menuState is null) default to
   // Race Weekend so the slot isn't blank on first paint.
+  const packs = menuState?.trophy_case?.on ? menuState.trophy_case.packs : 0;
   const seasonComplete = menuState?.season_complete ?? false;
 
   const navItems = BASE_NAV.map((item) =>
@@ -70,6 +72,7 @@ export default function Layout({ children }) {
             className={({ isActive }) => `nav-btn${isActive ? ' active' : ''}`}
           >
             {item.label}
+            {item.to === '/trophy-case' && packs > 0 && <span className="nav-count" title={`${packs} card pack${packs === 1 ? '' : 's'} to open`}>{packs}</span>}
           </NavLink>
         ))}
       </nav>

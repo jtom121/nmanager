@@ -1730,3 +1730,97 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .degrees-link.one_two{ --tie: var(--white); }
 .degrees-reach{ margin-top: 1.25rem; }
 .degrees-far{ background: none; border: none; padding: 0; font: inherit; color: var(--gold); cursor: pointer; text-decoration: underline; }
+
+/* ---------- Trophy Case: trading cards ----------
+   A card's insides are sized in cqw (its own width), so one drawing works
+   from a binder thumbnail to full size. */
+@font-face{ font-family: 'Inter Tight'; font-style: italic; font-weight: 800; font-display: swap; src: url('./fonts/InterTight-ExtraBoldItalic.woff2') format('woff2'); }
+.tcard{ container-type: inline-size; display: block; width: 100%; aspect-ratio: 5 / 7; position: relative; text-align: left; }
+.tcard-stock{ position: absolute; inset: 0; border-radius: 4cqw; padding: 3.6cqw; display: flex; flex-direction: column; background: #efeadd; color: #1d1c1a; --soft: #6b665b; box-shadow: 0 1cqw 3cqw rgba(0,0,0,0.4); }
+.tcard-top{ display: flex; justify-content: space-between; font: 600 5.4cqw/1 var(--font-pixel); letter-spacing: 0.04em; padding: 0.6cqw 1.2cqw 2.6cqw; }
+.tcard-top span + span{ color: var(--soft); }
+.tcard-art{ flex: 1; min-height: 0; position: relative; overflow: hidden; border-radius: 2cqw; isolation: isolate; display: grid; place-items: center; }
+.tcard-design{ position: absolute; inset: 0; width: 100%; height: 100%; }
+.tcard-number{ position: relative; font-family: 'Inter Tight', sans-serif; font-style: italic; font-weight: 800; line-height: 1; letter-spacing: -0.05em; padding-right: 0.06em; white-space: nowrap; -webkit-text-stroke-width: 0.075em; paint-order: stroke fill; font-variant-numeric: lining-nums; }
+.tcard-rookie{ position: absolute; right: 3cqw; bottom: 3cqw; background: #c2302b; color: #fff; font: 600 6.4cqw/1 var(--font-pixel); letter-spacing: 0.05em; padding: 1.8cqw 2.8cqw 1.6cqw; border-radius: 1cqw; }
+.tcard-half{ position: absolute; inset: 0; display: grid; }
+.tcard-half.h0{ clip-path: polygon(0 0, 100% 0, 100% 34%, 0 66%); place-items: start; padding: 7cqw 0 0 9cqw; }
+.tcard-half.h1{ clip-path: polygon(100% 34%, 100% 100%, 0 100%, 0 66%); place-items: end; padding: 0 9cqw 7cqw 0; }
+.tcard-lineup{ grid-template-columns: 1fr 1fr; place-items: stretch; gap: 1.4cqw; }
+.tcard-lineup.n2{ grid-template-columns: 1fr; }
+.tcard-lineup.n3 > :first-child{ grid-column: 1 / -1; }
+.tcard-lineup > div{ display: grid; place-items: center; overflow: hidden; border-radius: 1cqw; }
+.tcard-name{ font: 600 10cqw/1.05 var(--font-pixel); padding: 3cqw 1.2cqw 0; white-space: nowrap; overflow: hidden; }
+.tcard-sub{ display: flex; justify-content: space-between; gap: 3cqw; font-weight: 600; font-size: 4.5cqw; line-height: 1.25; color: var(--soft); padding: 1cqw 1.2cqw 0.4cqw; }
+.tcard-sub span{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tcard-sub span + span{ flex: none; }
+.tcard.team .tcard-stock{ background: #dfe6ea; color: #17232b; --soft: #50626d; }
+.tcard.win .tcard-stock{ color: #141619; --soft: #3f454e; background: linear-gradient(118deg, #8f98a5 0%, #eef1f5 20%, #b3bbc6 36%, #fbfcfe 50%, #a4adb9 66%, #e3e7ec 82%, #8b94a1 100%); }
+.tcard.champ .tcard-stock{ color: #2a1d04; --soft: #4d390c; background: linear-gradient(118deg, #a97a1f 0%, #f7e29a 17%, #d1a03a 31%, #fff3c2 44%, #c28d2a 58%, #f3d983 74%, #a87519 100%); }
+.tcard.moment .tcard-stock{ color: #f5efe6; --soft: #f0c6b7; background: #8e2117; }
+.tcard.hof .tcard-stock{ color: #e9d9b4; --soft: #b8a375; background: #1b1712; box-shadow: inset 0 0 0 0.8cqw #d3ac5c, 0 1cqw 3cqw rgba(0,0,0,0.4); }
+.tcard.champ .tcard-art::after, .tcard.hof .tcard-art::after{ content: ''; position: absolute; inset: 0; background: linear-gradient(112deg, transparent 28%, rgba(255,255,255,0.34) 41%, rgba(255,255,255,0.05) 50%, rgba(255,255,255,0.22) 57%, transparent 70%); mix-blend-mode: screen; pointer-events: none; }
+.tcard.cover .tcard-stock{ background: #c9a04e; }
+.tcard.cover .tcard-art{ background: #1d1a14; }
+.tcard.cover .tcard-art > span{ position: relative; font: 700 27cqw/1 var(--font-pixel); color: #c9a04e; }
+.tcard-lines{ margin: 2.5cqw 1.2cqw 0; flex: 1; min-height: 0; overflow: hidden; font-size: 4.8cqw; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tcard-lines > div{ display: flex; justify-content: space-between; gap: 3cqw; padding: 1.7cqw 0; border-bottom: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+.tcard-lines dt{ white-space: nowrap; }
+.tcard-lines dd{ margin: 0; text-align: right; }
+.tcard-text{ margin: 2cqw 1.2cqw 0.6cqw; font-size: 4.3cqw; line-height: 1.35; color: var(--soft); }
+
+.tcard-grid{ display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 1.1rem 0.9rem; margin-top: 0.75rem; }
+.tcard-pick, .tcard-flip{ background: none; border: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; min-width: 0; display: block; }
+.tcard-pick:focus-visible, .tcard-flip:focus-visible{ outline: 2px solid var(--gold); outline-offset: 4px; border-radius: 0.5rem; }
+@media (hover: hover){ .tcard-pick:hover .tcard-stock{ transform: translateY(-3px); } }
+.tcard-pick .tcard-stock{ transition: transform 0.15s; }
+.tcard-tag{ display: block; text-align: center; margin-top: 0.4rem; font-variant-numeric: tabular-nums; }
+.tcard-tag b{ color: var(--gold); font-weight: 600; }
+.tcard-missing{ aspect-ratio: 5 / 7; border: 1px dashed var(--panel-light); border-radius: 0.45rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.3rem; text-align: center; padding: 0.5rem; color: var(--blue-text); }
+.tcard-missing strong{ font-weight: 600; overflow-wrap: anywhere; }
+.tcard-missing span{ font-size: 0.75rem; }
+
+.tcard-flip{ position: relative; perspective: 60rem; }
+.tcard-side{ display: block; backface-visibility: hidden; -webkit-backface-visibility: hidden; transition: transform 0.45s cubic-bezier(0.3, 0.7, 0.3, 1); }
+.tcard-side.reverse{ position: absolute; inset: 0; transform: rotateY(180deg); }
+.tcard-flip.flipped .tcard-side{ transform: rotateY(-180deg); }
+.tcard-flip.flipped .tcard-side.reverse{ transform: rotateY(0); }
+.tcard-pack{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.9rem; margin: 1rem 0; }
+.tcard-flip.special::before{ content: ''; position: absolute; inset: 6%; border-radius: 1rem; box-shadow: 0 0 2.2rem 0.9rem rgba(244, 205, 110, 0.5); }
+.tcard-pulls{ list-style: none; margin: 0 0 0.5rem; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem 1.4rem; }
+.tcard-pulls .tag{ margin-left: 0.35rem; }
+@media (max-width: 640px){
+  .tcard-pack{ grid-template-columns: repeat(6, 1fr); }
+  .tcard-pack > *{ grid-column: span 2; }
+  .tcard-pack > :nth-child(4){ grid-column: 2 / span 2; }
+  .tcard-grid{ grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce){ .tcard-side, .tcard-pick .tcard-stock{ transition: none; } }
+
+.tcard-detail{ display: grid; grid-template-columns: minmax(0, 18rem) minmax(0, 1fr); gap: 1.75rem; align-items: start; padding-right: 2.5rem; }
+.tcard-price{ font: 700 3rem/1 var(--font-pixel); color: var(--gold); margin: 0.25rem 0; }
+.tcard-info p{ margin: 0.35rem 0 0.9rem; }
+.tcard-chart{ margin: 0; }
+.tcard-chart svg{ width: 100%; display: block; }
+.tcard-chart figcaption{ display: flex; justify-content: space-between; font-size: 0.85rem; }
+@media (max-width: 640px){ .tcard-detail{ grid-template-columns: 1fr; padding-right: 0; } .tcard-detail .tcard-flip{ width: min(17rem, 80%); margin: 1.5rem auto 0; } }
+
+.tcase-packs{ display: flex; align-items: center; gap: 1.5rem; margin-bottom: 0.75rem; }
+.tcase-pack{ width: 6.5rem; aspect-ratio: 5 / 7; flex: none; cursor: pointer; border: 2px solid #1d1a14; border-radius: 0.4rem; background: repeating-linear-gradient(115deg, #c9a04e 0 0.9rem, #b98f3c 0.9rem 1.8rem); color: #1d1a14; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.2rem; box-shadow: 5px 5px 0 -1px #8c6c2c, 9px 9px 0 -2px #5f4a20; font-family: var(--font-pixel); }
+.tcase-pack b{ font-size: 1.75rem; line-height: 1; }
+.tcase-pack span{ font-size: 0.95rem; font-weight: 600; }
+.tcase-pick{ margin: 1rem 0 0.5rem; }
+.tcase-pick p{ margin: 0 0 0.4rem; }
+.tcase-pick .cta-row{ margin-top: 0; }
+.tcase-pick select{ min-width: 13rem; }
+.tcase-filter{ display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-bottom: 0.5rem; }
+.tcase-filter input{ flex: 1 1 14rem; min-width: 0; }
+.tcase-filter progress{ flex: 1 1 8rem; accent-color: var(--gold); height: 0.6rem; }
+.tcase-link{ background: none; border: none; padding: 0; font: inherit; color: var(--gold); text-decoration: underline; cursor: pointer; }
+.nav-count{ background: var(--gold); color: #17171a; border-radius: 1rem; font-size: 0.75em; padding: 0 0.45em; margin-left: 0.35em; }
+.tcase-money b{ color: var(--gold); font: 700 1.5rem/1 var(--font-pixel); margin-left: 0.35rem; }
+.tcase-shop > div{ display: flex; flex-direction: column; gap: 0.5rem; }
+.tcase-shop .cta{ width: 100%; }
+.tcard-top span + span{ min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 2cqw; }
+.tcard.lower .tcard-stock{ background: #d9cdb2; --soft: #5f5641; }
+.tcard.lchamp .tcard-stock{ color: #2b1408; --soft: #54290f; background: linear-gradient(118deg, #9c5a2c 0%, #e8b48a 18%, #b87643 34%, #f3cba8 47%, #ad6a38 62%, #e0a777 80%, #96552a 100%); }

@@ -485,6 +485,16 @@ export const api = {
 
   // App-wide settings (autosave)
   appSettings: () => get('/api/app-settings'),
+  trophyCase: () => get('/api/trophy-case'),
+  tradingCardSet: (year) => get(`/api/trophy-case/set/${year}`),
+  myTradingCards: ({ driver, team } = {}) => get(`/api/trophy-case/cards${driver ? `?driver=${encodeURIComponent(driver)}` : team ? `?team=${encodeURIComponent(team)}` : ''}`),
+  tradingCard: (id) => get(`/api/trophy-case/card?id=${encodeURIComponent(id)}`),
+  openPacks: (count = 1, index = null) => post('/api/trophy-case/open', { count, index }),
+  pickTradingCard: (id) => post('/api/trophy-case/pick', { id }),
+  sellCard: (id, count = 1) => post('/api/trophy-case/sell', { id, count }),
+  sellDuplicateCards: () => post('/api/trophy-case/sell-duplicates', {}),
+  buyCardPack: (year) => post('/api/trophy-case/buy-pack', { year }),
+  buyCard: (id) => post('/api/trophy-case/buy-card', { id }),
   updateAppSettings: (payload) => post('/api/app-settings', payload),
 };
 

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { OwnedCards, useTrophyCase } from './TradingCards';
 import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from './Common';
@@ -55,7 +56,20 @@ const fmt = (n) => (typeof n === 'number' ? n.toLocaleString('en-US') : (n ?? 0)
  * About (rating, founded/closed, manufacturer, headquarters) with the
  * owners under it, beside Statistics -- the same layout as a driver's page.
  */
-export function TeamProfileTop({ team, renderOwner }) {
+/** Overview / Trophy Case, under a team's name. */
+export function TeamTabs({ tab, setTab }) {
+  const trophyCase = useTrophyCase();
+  if (!trophyCase.on) return null;
+  return (
+    <div className="driver-tabs" role="tablist">
+      {[['overview', 'Overview'], ['trophies', 'Trophy Case']].map(([key, label]) => (
+        <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>
+      ))}
+    </div>
+  );
+}
+
+export function TeamProfileTop({ team, renderOwner, belowHeader = null, hideDetails = false }) {
   const about = [
     ['Team Rating', team.is_active && team.car_rating != null ? <StarRating value={team.car_rating} /> : null],
     ['Founded', team.founded_year],
@@ -72,7 +86,8 @@ export function TeamProfileTop({ team, renderOwner }) {
       <div className="driver-profile-header">
         <h2 className={team.is_active ? 'driver-profile-name' : 'driver-profile-name inactive'}>{team.name}</h2>
       </div>
-      <div className="driver-profile-grid">
+      {belowHeader}
+      {!hideDetails && <div className="driver-profile-grid">
         <div className="driver-profile-col">
           <div className="driver-profile-heading">ABOUT</div>
           {about.map(([label, value]) => (
@@ -96,7 +111,7 @@ export function TeamProfileTop({ team, renderOwner }) {
             <div key={label} className="driver-profile-row"><strong>{label}</strong>: {fmt(value)}</div>
           ))}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -114,6 +129,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
     [teamName]
   );
   const [editing, setEditing] = useState(false);
+  const [tab, setTab] = useState('overview');
 
   const handleOverlayClick = (e) => {
     if (e.target === e.currentTarget) onClose();
@@ -139,11 +155,15 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
           <div>
             <TeamProfileTop
               team={team}
+              belowHeader={<TeamTabs tab={tab} setTab={setTab} />}
+              hideDetails={tab !== 'overview'}
               renderOwner={(o) => (o.is_driver && onOpenDriver
                 ? <button className="driver-name-link" onClick={() => onOpenDriver(o.name)}>{o.name}</button>
                 : o.name)}
             />
 
+            {tab === 'trophies' && <OwnedCards team={team.name} />}
+            {tab === 'overview' && <>
             {team.is_active && (
               <div>
                 <div className="section-heading">CURRENT LINEUP</div>
@@ -279,7 +299,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
                 </ul>
               </div>
             )}
-
+            </>}
           </div>
         )}
 

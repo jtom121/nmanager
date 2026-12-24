@@ -19,6 +19,7 @@ import StandingsPage from './pages/StandingsPage';
 import SchedulePage from './pages/SchedulePage';
 import OffseasonPage from './pages/OffseasonPage';
 import HistoryPage from './pages/HistoryPage';
+import TrophyCasePage from './pages/TrophyCasePage';
 import SavesPage from './pages/SavesPage';
 import SettingsPage from './pages/SettingsPage';
 import { getEngineStatus, onEngineStatus, onAppUpdate, applyAppUpdate } from './api/client';
@@ -81,6 +82,7 @@ function AppRoutes() {
         <Route path="/standings" element={<RequireLeague><StandingsPage /></RequireLeague>} />
         <Route path="/schedule" element={<RequireLeague><SchedulePage /></RequireLeague>} />
         <Route path="/offseason" element={<RequireLeague><OffseasonPage /></RequireLeague>} />
+        <Route path="/trophy-case" element={<RequireLeague><TrophyCasePage /></RequireLeague>} />
         <Route path="/history" element={<RequireLeague><HistoryPage /></RequireLeague>} />
         <Route path="/saves" element={<SavesPage />} />
         <Route path="/settings" element={<SettingsPage />} />

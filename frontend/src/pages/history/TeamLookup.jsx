@@ -6,13 +6,15 @@ import { DriverNameLink } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import NumberBadge from '../../components/NumberBadge';
 import StarRating from '../../components/StarRating';
-import { TeamProfileTop } from '../../components/TeamCardModal';
+import { TeamProfileTop, TeamTabs } from '../../components/TeamCardModal';
+import { OwnedCards } from '../../components/TradingCards';
 import { ManufacturerNameLink } from '../../components/ManufacturerCardModal';
 import SortTable from '../../components/SortTable';
 
 export default function TeamLookup() {
   const [query, setQuery] = useState('');
   const [team, setTeam] = useState(null);
+  const [tab, setTab] = useState('overview');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const { openDriver, Modals } = useNameCardModals();
@@ -58,13 +60,17 @@ export default function TeamLookup() {
       {team && (
         <div>
           <div className="cta-row" style={{ marginTop: '0.5rem' }}>
-            <button className="cta secondary" onClick={() => { setTeam(null); setQuery(''); }}>ALL TEAMS</button>
+            <button className="cta secondary" onClick={() => { setTeam(null); setTab('overview'); setQuery(''); }}>ALL TEAMS</button>
           </div>
           <TeamProfileTop
             team={team}
+            belowHeader={<TeamTabs tab={tab} setTab={setTab} />}
+            hideDetails={tab !== 'overview'}
             renderOwner={(o) => (o.is_driver ? <DriverNameLink name={o.name} onOpen={openDriver} /> : o.name)}
           />
 
+          {tab === 'trophies' && <OwnedCards team={team.name} />}
+          {tab === 'overview' && <>
           {team.is_active && (
             <div>
               <div className="section-heading">CURRENT LINEUP</div>
@@ -187,6 +193,7 @@ export default function TeamLookup() {
             </div>
           )}
 
+          </>}
           <Modals />
         </div>
       )}

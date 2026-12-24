@@ -20,6 +20,7 @@ import time
 import re
 import uuid
 from . import engine
+from . import trading_cards
 
 
 def _attach_saved_race_colors(saved, year, race_index):
@@ -1561,6 +1562,7 @@ def api_race_weekend_run_race(pending_session: dict, hold=False):
     engine.race_history[race_index] = engine.build_saved_race_result(session, race_index)
     _attach_saved_race_colors(engine.race_history[race_index], engine.current_year, race_index)
     engine.apply_daytona_2027_special_changes()
+    trading_cards.award_race_pack(race_index)
 
     if race_index == engine.REGULAR_SEASON_RACES - 1 and engine.chase_enabled:
         if engine.championship_format == "playoffs":
@@ -3520,6 +3522,7 @@ def _run_one_race_quietly():
     engine.race_history[race_index] = engine.build_saved_race_result(session, race_index)
     _attach_saved_race_colors(engine.race_history[race_index], engine.current_year, race_index)
     engine.apply_daytona_2027_special_changes()
+    trading_cards.award_race_pack(race_index, skipped=True)
     # Skip-ahead bypasses the Race Weekend page entirely, so nothing else
     # ever triggers these -- run them here so a skipped week's National/
     # Truck Series races (and their standings) aren't silently missed.
