@@ -5,7 +5,7 @@ import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, EmptyState } from './Common';
 
-const KIND_LABELS = { base: 'CUP SERIES', team: 'TEAM', win: 'RACE WINNER', moment: 'MOMENT', champ: 'CHAMPION', hof: 'HALL OF FAME' };
+const KIND_LABELS = { base: 'CUP SERIES', team: 'TEAM', win: 'RACE WINNER', pole: 'POLE WINNER', exh: 'EXHIBITION', mile: 'MILESTONE', mpd: 'MOST POPULAR', moment: 'MOMENT', champ: 'CHAMPION', hof: 'HALL OF FAME' };
 const kindLabel = (card) => (card.series ? card.series.toUpperCase() : KIND_LABELS[card.kind]);
 
 export const cardPrice = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : `$${Number(v || 0).toFixed(2)}`);
@@ -43,7 +43,7 @@ function CarNumber({ car, size }) {
 
 function CardArt({ card }) {
   const cars = card.cars?.length ? card.cars : [{ number: '', colors: { bg: '#403f47', border: '#c9a04e', text: '#c9a04e' } }];
-  if (card.kind === 'team' && cars.length > 1) {
+  if (cars.length > 2 || (card.kind === 'team' && cars.length > 1)) {
     return (
       <div className={`tcard-art tcard-lineup n${cars.length}`}>
         {cars.map((car, i) => (
@@ -201,13 +201,13 @@ export function CardModal({ id, onClose, onChanged }) {
 const PAGE = 60;
 
 /** A wall of cards; tapping one opens it. Missing ones are blank spots. */
-export function CardGrid({ cards, onChanged }) {
+export function CardGrid({ cards, onChanged, small }) {
   const [open, setOpen] = useState(null);
   const [changed, setChanged] = useState(false);
   const [shown, setShown] = useState(PAGE);
   return (
     <>
-      <div className="tcard-grid">
+      <div className={`tcard-grid${small ? ' small' : ''}`}>
         {cards.slice(0, shown).map((c) => (c.owned === 0 ? (
           <div key={c.id} className="tcard-missing"><strong>{c.name}</strong><span>{kindLabel(c)}{c.kind === 'lchamp' ? ' CHAMPION' : ''}{c.rookie ? ' ROOKIE' : ''}</span></div>
         ) : (
@@ -313,7 +313,7 @@ export function OwnedCards({ driver, team }) {
       <div className="section-heading">TRADING CARDS</div>
       {!data?.length
         ? <EmptyState>You don't have any {driver || team} cards yet.</EmptyState>
-        : <CardGrid cards={data} onChanged={refetch} />}
+        : <CardGrid small cards={data} onChanged={refetch} />}
     </div>
   );
 }
@@ -321,5 +321,5 @@ export function OwnedCards({ driver, team }) {
 /** Whether trading cards are on (Settings), and packs waiting. */
 export function useTrophyCase() {
   const { menuState } = useGame();
-  return menuState?.trophy_case || { on: true, packs: 0, fresh: null };
+  return menuState?.trophy_case || { on: true, packs: 0 };
 }

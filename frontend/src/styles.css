@@ -1757,6 +1757,10 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .tcard.team .tcard-stock{ background: #dfe6ea; color: #17232b; --soft: #50626d; }
 .tcard.win .tcard-stock{ color: #141619; --soft: #3f454e; background: linear-gradient(118deg, #8f98a5 0%, #eef1f5 20%, #b3bbc6 36%, #fbfcfe 50%, #a4adb9 66%, #e3e7ec 82%, #8b94a1 100%); }
 .tcard.champ .tcard-stock{ color: #2a1d04; --soft: #4d390c; background: linear-gradient(118deg, #a97a1f 0%, #f7e29a 17%, #d1a03a 31%, #fff3c2 44%, #c28d2a 58%, #f3d983 74%, #a87519 100%); }
+.tcard.pole .tcard-stock{ color: #21120a; --soft: #4d2d18; background: linear-gradient(118deg, #a5673f 0%, #e9b98f 20%, #c08254 36%, #f1cba8 50%, #b27449 66%, #dfab80 82%, #9c5f38 100%); }
+.tcard.exh .tcard-stock{ color: #f2f5fb; --soft: #b9c8e6; background: #1c3a75; }
+.tcard.mile .tcard-stock{ color: #f3f7f0; --soft: #bcd8c4; background: #155239; }
+.tcard.mpd .tcard-stock{ color: #f8f0fb; --soft: #d9c2e6; background: #57286f; }
 .tcard.moment .tcard-stock{ color: #f5efe6; --soft: #f0c6b7; background: #8e2117; }
 .tcard.hof .tcard-stock{ color: #e9d9b4; --soft: #b8a375; background: #1b1712; box-shadow: inset 0 0 0 0.8cqw #d3ac5c, 0 1cqw 3cqw rgba(0,0,0,0.4); }
 .tcard.champ .tcard-art::after, .tcard.hof .tcard-art::after{ content: ''; position: absolute; inset: 0; background: linear-gradient(112deg, transparent 28%, rgba(255,255,255,0.34) 41%, rgba(255,255,255,0.05) 50%, rgba(255,255,255,0.22) 57%, transparent 70%); mix-blend-mode: screen; pointer-events: none; }
@@ -1795,6 +1799,8 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
   .tcard-pack > :nth-child(4){ grid-column: 2 / span 2; }
   .tcard-grid{ grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); }
 }
+.tcard-grid.small{ grid-template-columns: repeat(auto-fill, minmax(6.25rem, 7rem)); gap: 0.9rem 0.75rem; }
+.tcard-grid.small .tcard-tag{ font-size: 0.9rem; margin-top: 0.25rem; }
 @media (prefers-reduced-motion: reduce){ .tcard-side, .tcard-pick .tcard-stock{ transition: none; } }
 
 .tcard-detail{ display: grid; grid-template-columns: minmax(0, 18rem) minmax(0, 1fr); gap: 1.75rem; align-items: start; padding-right: 2.5rem; }

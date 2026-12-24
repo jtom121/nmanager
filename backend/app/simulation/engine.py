@@ -1983,7 +1983,7 @@ HOF_HISTORICAL_CLASSES = [
     {"year": 2011, "driver": "Bobby Allison", "biography": {
         "teams": [("Various Teams", "1961–1988")],
         "starts": 718, "wins": 85, "top10": 447, "titles": 1,
-        "accomplishments": ["1983 NASCAR Cup Series Champion", "1964, 1965 NASCAR Modified Tour Champion", "1978, 1982, 1988 Daytona 500 Winner", "1971, 1981, 1984 World 600 Winner", "1971, 1972, 1974, 1975, 1982, 1986, 1988 Southern 500 Winner", "1979, 1981, 1986 Talladega 500 Winner"],
+        "accomplishments": ["1983 NASCAR Cup Series Champion", "1964, 1965 NASCAR Modified Tour Champion", "1978, 1982, 1988 Daytona 500 Winner", "1971, 1981, 1984 World 600 Winner", "1971, 1972, 1975, 1983 Southern 500 Winner", "1979, 1981, 1986 Talladega 500 Winner"],
     }},
     {"year": 2011, "driver": "Ned Jarrett", "biography": {
         "teams": [("Various Teams", "1953–1966")],
@@ -15675,6 +15675,36 @@ def _hof_retirement_years():
         elif record.get("birth_year") and record.get("age"):
             retired_year[name] = int(record["birth_year"]) + int(record["age"])
     return retired_year
+
+
+# Real Talladega 500 wins that were missing from plaques until 0.0.19.6.
+TALLADEGA_PLAQUES = {
+    "Donnie Allison": "1971", "Cale Yarborough": "1978, 1984", "Davey Allison": "1987, 1989, 1992",
+    "Dale Earnhardt": "1990", "Harry Gant": "1991",
+}
+
+
+def _correct_plaque(entry):
+    """Bobby Allison's plaque had Southern 500s he didn't win, and not his
+    1983 one (until 0.0.19.5); adds the missing Talladega 500 wins."""
+    bio = entry.get("biography") or {}
+    notes = list(bio.get("accomplishments") or [])
+    old, new = "1971, 1972, 1974, 1975, 1982, 1986, 1988 Southern 500 Winner", "1971, 1972, 1975, 1983 Southern 500 Winner"
+    fixed = [new if n == old else n for n in notes]
+    years = TALLADEGA_PLAQUES.get(entry.get("driver"))
+    if years and notes and not any(n.endswith("Talladega 500 Winner") for n in notes):
+        fixed.append(f"{years} Talladega 500 Winner")
+    if fixed != notes:
+        entry["biography"] = {**bio, "accomplishments": fixed}
+
+
+def correct_plaques():
+    for entry in hall_of_fame_inductees:
+        _correct_plaque(entry)
+
+
+for _entry in HOF_HISTORICAL_CLASSES + HOF_SEED_CANDIDATES:
+    _correct_plaque(_entry)
 
 
 def backfill_missed_hof_classes():

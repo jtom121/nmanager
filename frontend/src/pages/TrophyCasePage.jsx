@@ -167,7 +167,7 @@ function TradingCardsPage() {
               <button type="button" className="cta" onClick={() => setOpening({ index: null })}>OPEN A PACK</button>
             </div>
           </div>
-        ) : <p className="muted">No packs waiting. You get one after every race you run, and three a season when you skip ahead.</p>}
+        ) : <p className="muted">No packs waiting. You get one after every race, including the ones you skip ahead through. Every season ends with a Legends pack.</p>}
         {data.pick && <FreePick pick={data.pick} onPicked={refresh} />}
         {note && <p className="gold">{note}</p>}
       </div>

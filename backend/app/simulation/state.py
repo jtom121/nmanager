@@ -968,6 +968,7 @@ def load_state(state: dict):
     engine.repair_missed_hof_induction()
     # ...and every class year that was skipped entirely, once per save.
     engine.backfill_missed_hof_classes()
+    engine.correct_plaques()
     # National/Truck Series: a save whose regular season already ended
     # gets its Chase points reset now (idempotent; see
     # maybe_start_lower_series_chase()).

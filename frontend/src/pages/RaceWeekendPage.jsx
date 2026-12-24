@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { PackOpener, useTrophyCase } from '../components/TradingCards';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo } from '../api/useApiData';
@@ -814,8 +813,6 @@ function SeriesCard({ card, cupTrack, open, setOpen, panel, busy, onAction, open
 
 export default function RaceWeekendPage() {
   const { refreshMenuState, refreshTeamStatus, menuState } = useGame();
-  const trophyCase = useTrophyCase();
-  const [packOpen, setPackOpen] = useState(false);
   const [historySeries, setHistorySeries] = useState('cup');
   const [tick, setTick] = useState(0);
   const { data, error, loading, refetch } = useApiData(() => api.raceWeekendOverview(historySeries), [historySeries, tick]);
@@ -933,9 +930,6 @@ export default function RaceWeekendPage() {
       <div className="rw-board">
         <div className="rw-header">
           <h1 className="rw-title">WEEK {data.week}: {String(data.cup_track || data.track).toUpperCase()}</h1>
-          {trophyCase.on && trophyCase.fresh != null && (
-            <button className="cta secondary" onClick={() => setPackOpen(true)}>OPEN YOUR PACK</button>
-          )}
           <button className="cta" disabled={!!busy} onClick={nextWeekend}>
             {busy === 'next' ? 'RUNNING THE WEEKEND...' : data.season_last_week ? 'FINISH SEASON' : 'NEXT WEEKEND'}
           </button>
@@ -970,7 +964,6 @@ export default function RaceWeekendPage() {
           )))}
         </div>
       </div>
-      {packOpen && <PackOpener index={trophyCase.fresh} onClose={() => setPackOpen(false)} />}
       <NewsBox />
       <MiniStandingsBox openDriver={openDriver} />
       <Modals />
