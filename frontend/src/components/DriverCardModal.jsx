@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { OwnedCards, useTrophyCase } from './TradingCards';
+import { WonTrophies } from './Trophies';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo } from '../api/useApiData';
 import { Loading, ErrorBox } from './Common';
@@ -220,7 +221,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
     <>
       {summary && <div className="driver-summary-line">{summary}</div>}
       <div className="driver-tabs" role="tablist">
-        {DRIVER_TABS.filter(([key]) => key !== 'trophies' || trophyCase.on).map(([key, label]) => {
+        {DRIVER_TABS.map(([key, label]) => {
           const count = key === 'wins' ? winCount : 0;
           return (
             <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>
@@ -256,7 +257,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
         </div>
       )}
 
-      {tab === 'trophies' && <OwnedCards driver={driver.name} />}
+      {tab === 'trophies' && <><WonTrophies driver={driver.name} />{trophyCase.on && <OwnedCards driver={driver.name} />}</>}
       {tab === 'stats' && (
         <>
           {cupStats}

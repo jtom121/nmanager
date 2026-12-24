@@ -4,6 +4,7 @@ import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, EmptyState } from '../components/Common';
+import { TrophiesPage } from '../components/Trophies';
 import { CardFront, CardGrid, CardModal, PackOpener, cardPrice } from '../components/TradingCards';
 
 function FreePick({ pick, onPicked }) {
@@ -209,7 +210,7 @@ export default function TrophyCasePage() {
       <div className="nav-row">
         {PAGES.map((p) => <button key={p} type="button" className={`nav-btn${page === p ? ' active' : ''}`} onClick={() => setPage(p)}>{p}</button>)}
       </div>
-      {page === 'Trading Cards' ? <TradingCardsPage /> : (
+      {page === 'Trading Cards' ? <TradingCardsPage /> : page === 'Trophies' ? <TrophiesPage /> : (
         <div className="box"><div className="box-title">{page.toUpperCase()}</div><p>Under Construction</p></div>
       )}
     </div>

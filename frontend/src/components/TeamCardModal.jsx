@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { OwnedCards, useTrophyCase } from './TradingCards';
+import { WonTrophies } from './Trophies';
 import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from './Common';
@@ -56,10 +57,13 @@ const fmt = (n) => (typeof n === 'number' ? n.toLocaleString('en-US') : (n ?? 0)
  * About (rating, founded/closed, manufacturer, headquarters) with the
  * owners under it, beside Statistics -- the same layout as a driver's page.
  */
+/** The user's cards of a team, unless cards are turned off. */
+function TeamCards({ team }) {
+  return useTrophyCase().on ? <OwnedCards team={team} /> : null;
+}
+
 /** Overview / Trophy Case, under a team's name. */
 export function TeamTabs({ tab, setTab }) {
-  const trophyCase = useTrophyCase();
-  if (!trophyCase.on) return null;
   return (
     <div className="driver-tabs" role="tablist">
       {[['overview', 'Overview'], ['trophies', 'Trophy Case']].map(([key, label]) => (
@@ -162,7 +166,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
                 : o.name)}
             />
 
-            {tab === 'trophies' && <OwnedCards team={team.name} />}
+            {tab === 'trophies' && <><WonTrophies team={team.name} /><TeamCards team={team.name} /></>}
             {tab === 'overview' && <>
             {team.is_active && (
               <div>

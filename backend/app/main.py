@@ -35,7 +35,7 @@ from app import db
 from app.simulation import state
 from app.simulation import engine
 from app.simulation import api_adapters as api
-from app.simulation import trading_cards
+from app.simulation import trading_cards, trophies
 
 app = FastAPI(title="NManager API")
 
@@ -358,6 +358,21 @@ def trophy_case_card(id: str):
     if not found:
         raise HTTPException(status_code=404, detail="That card isn't in this league.")
     return found
+
+
+@app.get("/api/trophy-case/trophies")
+def trophy_case_trophies(driver: Optional[str] = None, team: Optional[str] = None):
+    return _trophy(trophies.case, driver, team)
+
+
+@app.get("/api/trophy-case/trophy")
+def trophy_case_trophy(race: str, driver: Optional[str] = None, team: Optional[str] = None):
+    return _trophy(trophies.trophy, race, driver, team)
+
+
+@app.get("/api/trophy-case/holders")
+def trophy_case_holders():
+    return _trophy(trophies.holders)
 
 
 @app.post("/api/trophy-case/open")

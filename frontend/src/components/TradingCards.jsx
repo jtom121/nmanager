@@ -129,7 +129,7 @@ function ValueChart({ history }) {
   );
 }
 
-function Overlay({ onClose, label, children, wide }) {
+export function Overlay({ onClose, label, children, wide }) {
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', onKey);

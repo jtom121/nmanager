@@ -200,6 +200,9 @@ async function runSkipAhead(params, onProgress) {
   }
 }
 
+// Whose trophies: {kind: 'driver' or 'team', name}, or nobody for the player's team.
+const holderQuery = (holder, start) => (holder ? `${start}${holder.kind}=${encodeURIComponent(holder.name)}` : '');
+
 export const api = {
   // League lifecycle
   newLeague: (settings) => post('/api/new-league', settings || {}),
@@ -486,6 +489,9 @@ export const api = {
   // App-wide settings (autosave)
   appSettings: () => get('/api/app-settings'),
   trophyCase: () => get('/api/trophy-case'),
+  trophies: (holder) => get(`/api/trophy-case/trophies${holderQuery(holder, '?')}`),
+  trophy: (race, holder) => get(`/api/trophy-case/trophy?race=${encodeURIComponent(race)}${holderQuery(holder, '&')}`),
+  trophyHolders: () => get('/api/trophy-case/holders'),
   tradingCardSet: (year) => get(`/api/trophy-case/set/${year}`),
   myTradingCards: ({ driver, team } = {}) => get(`/api/trophy-case/cards${driver ? `?driver=${encodeURIComponent(driver)}` : team ? `?team=${encodeURIComponent(team)}` : ''}`),
   tradingCard: (id) => get(`/api/trophy-case/card?id=${encodeURIComponent(id)}`),

@@ -264,7 +264,7 @@ def _exhibitions(year):
         name = winner or (rows[0].get("driver") if rows else None)
         if name and name != "N/A":
             row = next((r for r in rows if r.get("driver") == name), None) or {}
-            out.append({"m": key, "label": label, "week": week, "d": name, "row": row, "field": len(rows)})
+            out.append({"m": key, "label": label, "week": week, "d": name, "row": row, "field": len(rows), "rows": rows})
 
     def result(history, cache):
         return cache if (cache or {}).get("year") == year else (history or {}).get(year) or (history or {}).get(str(year)) or {}
@@ -485,13 +485,15 @@ def _legend_refs():
         for name, by_race in engine.get_crown_jewel_wins_by_driver().items():
             refs += [{"k": "win", "y": y, "d": name, "m": race} for race, years in by_race.items() for y in years if real(y)]
         refs += [{"k": "win", "y": y, "d": name, "m": race} for race, rows in legend_cars.MORE_WINNERS.items() for y, name, *_ in rows if real(y)]
+        refs += [{"k": "mpd", "y": y, "d": d} for y, d in engine.mpd_award_years().items()
+                 if y in engine.REAL_MPD_HISTORY and y < engine.league_start_year and real(y)]
         refs += [{"k": "hof", "y": h["year"], "d": h["driver"]} for h in engine.hall_of_fame_inductees if real(h.get("year") or 9999)]
         for name, notes in engine._seed_accomplishment_sources():
             for note in notes or []:
                 if note.endswith("NASCAR Cup Series Rookie of the Year") and note[:4].isdigit() and real(int(note[:4])):
                     refs.append({"k": "base", "y": int(note[:4]), "d": name, "m": "rookie"})
         by_key = {_key(r): r for r in refs}
-        order = {"champ": 0, "hof": 1, "base": 2, "win": 3}
+        order = {"champ": 0, "hof": 1, "mpd": 2, "base": 3, "win": 4}
         refs = sorted(by_key.values(), key=lambda r: (order[r["k"]], -r["y"], r["d"]))
         _legends_cache.update(key=key, refs=refs, ids=set(by_key))
     return _legends_cache["refs"]
@@ -529,16 +531,25 @@ def _legend_car(ref):
     or title season); a Hall of Famer's is the one he's best known for."""
     name, year = ref["d"], ref["y"]
     icons = engine.REAL_LIFE_CHAMPION_ICONS
-
     def paint(number, bg, border, text):
         return {"number": str(number), "colors": {"bg": bg, "border": border, "text": text}}
+
+    if ref["k"] == "mpd":
+        number, colors = engine.real_mpd_badge(year)
+        if year in legend_cars.PLAIN_POPULAR:
+            return paint(number, *legend_cars.PAINT["white_black"])
+        return {"number": number, "colors": colors}
 
     if ref["k"] == "champ" and (year, name) in icons:
         return paint(*icons[(year, name)])
     number, colors = engine.get_hof_number(name)
     real = legend_cars.CARS.get((ref.get("m"), year, name)) if ref["k"] in ("win", "base") else None
     if real:
-        if real[1]:
+        if isinstance(real[1], int):
+            old = next((t for t in engine.BASE_THROWBACKS if t.get("driver") == name and str(t["number"]) == str(real[0]) and t.get("year") == real[1]), None)
+            if old:
+                return {"number": str(real[0]), "colors": dict(old["colors"])}
+        elif real[1]:
             return paint(real[0], *legend_cars.PAINT[real[1]])
         same = [y for y, d in icons if d == name and str(icons[(y, d)][0]) == str(real[0])]
         if same:
@@ -697,6 +708,8 @@ def card(ref, owned=None):
         elif kind == "hof":
             total = _legend_totals(name)
             out["sub"] = (f"{_plural(total['titles'], 'title')}, " if total["titles"] else "") + _plural(total["wins"], "win")
+        elif kind == "mpd":
+            out["sub"] = "Voted for by the fans"
         else:
             out.update(sub="Rookie of the Year", rookie=True, rarity=RARITY["win"])
     elif kind == "base":
@@ -781,6 +794,8 @@ def card_detail(ref):
         total = _legend_totals(ref["d"])
         if kind == "champ":
             lines.append((f"Wins in {year}", engine.REAL_LIFE_CHAMPIONS[year]["cup"][2] or 0))
+        if kind == "mpd":
+            lines.append(("Times won", len([y for y in engine.mpd_years(ref["d"]) if y <= year])))
         lines += [("Career wins", total["wins"]), ("Championships", total["titles"])]
         lines += [(label, total[k]) for label, k in (("Starts", "starts"), ("Top 10s", "top10"))
                   if total[k] and ref["d"] not in legend_cars.CAREER_WINS]
@@ -859,8 +874,8 @@ def card_detail(ref):
 
 # --- Packs ----------------------------------------------------------------------
 
-LEGEND_SLOTS = {"win": 0.62, "hof": 0.16, "base": 0.08, "champ": 0.14}
-LEGEND_HIT = {"champ": 0.60, "base": 0.12, "hof": 0.28}
+LEGEND_SLOTS = {"win": 0.55, "hof": 0.15, "mpd": 0.09, "base": 0.08, "champ": 0.13}
+LEGEND_HIT = {"champ": 0.52, "base": 0.12, "hof": 0.26, "mpd": 0.10}
 
 
 def _legends_pack():
