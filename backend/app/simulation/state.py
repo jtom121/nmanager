@@ -116,6 +116,8 @@ STATE_VARS = [
     "car_generation_features",
     "car_generation_names",
     "driver_popularity",
+    "rumor_tracker_log",
+    "player_contract_news",
     "driver_personality",
     "personality_changed",
     "real_mpd_names",
@@ -265,6 +267,8 @@ STATE_VARS = [
 # in the module).
 SNAPSHOT_DEFAULT_VARS = {
     "driver_popularity",
+    "rumor_tracker_log",
+    "player_contract_news",
     "driver_personality",
     "personality_changed",
     "real_mpd_names",

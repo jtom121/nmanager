@@ -106,7 +106,7 @@ export function RumorTracker() {
               <span style={{ minWidth: '2.4rem', display: 'inline-flex', justifyContent: 'center' }}>
                 {d.number ? <NumberBadge number={d.number} colors={d.number_colors} size="sm" /> : null}
               </span>
-              <span>{d.text}</span>
+              <span>{d.text}{d.when && <span className="muted"> ({d.when})</span>}</span>
             </div>
           ))}
         </div>
@@ -133,7 +133,12 @@ export function RumorTracker() {
             <strong>{c.team}</strong>
             <span>{c.driver ? <DriverNameLink name={c.driver} onOpen={openDriver} /> : <span className="muted">(no driver)</span>}</span>
             <span style={{ color: STATUS_STYLE[c.status] || 'inherit', fontWeight: 600 }}>{c.status}</span>
+            {c.was && <span className="muted" style={{ fontSize: '0.9rem' }}>Was: {c.was}</span>}
+            {c.is_new && <span className="muted" style={{ fontSize: '0.9rem' }}>New</span>}
           </div>
+          {c.streak && (
+            <div style={{ marginLeft: '2.9rem', fontSize: '0.9rem', color: c.streak.hot ? 'var(--green)' : 'var(--red)' }}>{c.streak.text}</div>
+          )}
           {c.links?.length > 0 && (
             <div style={{ marginLeft: '2.9rem' }}>
               <span className="muted" style={{ fontSize: '0.9rem' }}>Linked: </span>

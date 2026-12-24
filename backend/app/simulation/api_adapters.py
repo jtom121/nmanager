@@ -3065,7 +3065,7 @@ def api_nascar_news(full=False):
                 "stories_full": recap_stories,
             }
         elif is_offseason_recap:
-            recap_stories = _quoted_recap(prev_year)
+            recap_stories = _quoted_recap(prev_year) + engine.contract_news_stories()
             engine.nascar_news_cache = {
                 "year": engine.current_year,
                 "race_index": race_index,
@@ -3484,10 +3484,15 @@ _QUIET_WEEK = {"lower": []}
 
 
 def ensure_week_news():
-    """Write this week's NASCAR News if nobody has opened it yet, so every
+    """Before each race: note where the Rumor Tracker stands, and write this
+    week's NASCAR News if nobody has opened it yet, so every
     week has an edition even when it's raced past."""
     try:
         api_nascar_news(full=True)
+    except Exception:
+        pass
+    try:
+        api_rumor_tracker()   # so it can tell what's changed since
     except Exception:
         pass
 
@@ -8246,6 +8251,7 @@ def api_poach_offer(driver_name, car_number, salary, years, stake=False):
         deals[driver_name] = {"car": str(car_number), "salary": salary, "years": years, "fee": fee,
                               "from_team": (from_team or {}).get("name"), "year": engine.current_year,
                               "stake": demand if stake else 0}
+        engine.note_player_contract(driver_name, car_number, years, "future")
         talks.pop(driver_name, None)
         fee_text = f", plus a ${fee:,} release fee to {deals[driver_name]['from_team']}" if fee else ""
         engine.add_team_news(f"{driver_name} agrees to join {engine.team['team_name']} next season in the #{car_number}: "
@@ -8272,6 +8278,7 @@ def api_cancel_poach(driver_name):
     deal = (engine.team.get("poach_deals") or {}).pop(driver_name, None)
     if not deal:
         return None, "There's no deal with that driver."
+    engine.forget_player_contract(driver_name)
     engine.add_team_news(f"You backed out of {driver_name}'s move to the #{deal.get('car')}.")
     return api_team_status(), None
 
@@ -8430,6 +8437,7 @@ def api_negotiate_driver(driver_name, car_number, salary, years, stake=False):
         if demand and stake:
             salary = min(salary, ask)  # the stake comes with his 10% discount
         engine.sign_player_driver(driver_name, seat, salary, years, stake=demand if stake else 0)
+        engine.note_player_contract(driver_name, car_number, years, "extension" if extending else "signing")
         verb = "extends with" if extending else "signs with"
         engine.add_team_news(f"{driver_name} {verb} {engine.team['team_name']}: {years} season{'s' if years != 1 else ''} at ${salary:,} a season.")
         talks.pop(driver_name, None)
@@ -13719,8 +13727,11 @@ def _offseason_pressure():
             key = (t.get("name"), str(seat.get("number")))
             if not d or key in out or protected(name, t) or eng.announced_deal_for(name):
                 continue
-            under_car = t.get("car_rating", 75) - d.get("skill", 75) >= 12
-            weak = d.get("skill", 75) < 78 and eng.standings.get(name, 0) <= bottom and eng.current_race > 0
+            # A cold streak puts a seat in play sooner; a hot one takes the heat off.
+            form = eng.driver_form(name)
+            cold, hot = form <= -eng.STREAK_FORM, form >= eng.STREAK_FORM
+            under_car = t.get("car_rating", 75) - d.get("skill", 75) >= (8 if cold else 16 if hot else 12)
+            weak = not hot and d.get("skill", 75) < 78 and eng.standings.get(name, 0) <= bottom and eng.current_race > 0
             if under_car or weak:
                 out[key] = ("Seat at risk", None, None)
     # Veterans who could retire.
@@ -13745,6 +13756,54 @@ def _offseason_pressure():
             if key not in out or out[key][0] == "Retirement watch":
                 out[key] = ("Charter could be sold", None, None)
     return out
+
+
+RUMOR_NEW_RACES = 3   # how long a change stays marked
+
+
+def note_rumor_changes(rows):
+    """Compare the tracker's seats with last time and mark what's changed
+    lately: row["was"] (its old status) or row["is_new"]. Runs before every
+    race too, so nothing's missed when the player skips ahead."""
+    races = sum(1 for r in engine.race_history if r)
+    log = engine.rumor_tracker_log
+    baseline = log.get("year") != engine.current_year
+    if baseline:
+        log.clear()
+        log.update(year=engine.current_year, seats={})
+    log["races"] = races
+    seats, listed = log["seats"], set()
+    for row in rows:
+        key = f"{row['team']}|{row['number']}"
+        listed.add(key)
+        old = seats.get(key)
+        if not old or old.get("driver") != row["driver"] or not old.get("status"):
+            seats[key] = old = {"driver": row["driver"], "status": row["status"], "was": None, "since": None if baseline else races}
+        elif old["status"] != row["status"]:
+            if old.get("since") == races and old.get("was") == row["status"]:
+                old.update(status=row["status"], was=None, since=None)   # back where it was
+            else:
+                old.update(was=old["status"], status=row["status"], since=races)
+        fresh = old.get("since") is not None and races - old["since"] < RUMOR_NEW_RACES
+        row["was"] = old.get("was") if fresh else None
+        row["is_new"] = bool(fresh and not old.get("was"))
+    for key, old in seats.items():
+        if key not in listed:
+            old.update(status=None, was=None, since=None)
+
+
+# The statuses recent results have a say in.
+STREAK_STATUSES = ("Seat at risk", "Uncertain", "Expected to re-sign", "Likely to re-sign")
+
+
+def _streak_note(name):
+    """'Hot streak: ...' for a driver whose last few races have moved his stock."""
+    form = engine.cup_driver_form().get(name) if name else None
+    if not form or abs(form["form"]) < engine.STREAK_FORM:
+        return None
+    hot = form["form"] > 0
+    wins = f", {form['wins']} win{'s' if form['wins'] != 1 else ''}" if form["wins"] else ""
+    return {"hot": hot, "text": f"{'Hot' if hot else 'Cold'} streak: {form['avg']:.1f} average finish{wins} in the last {form['races']} races"}
 
 
 def api_rumor_tracker():
@@ -13794,11 +13853,12 @@ def api_rumor_tracker():
             cup_rows.append({
                 "team": t.get("name"), "number": number,
                 "number_colors": seat.get("number_colors") or (engine.get_number_colors_for_driver(name) if name else None),
-                "driver": name, "status": reason, "links": links,
+                "driver": name, "status": reason, "links": links, "streak": _streak_note(name) if reason in STREAK_STATUSES else None,
             })
     order = {"Open seat": 0, "Final season": 1, "Leaving": 1, "Likely to move": 2, "Seat at risk": 2,
              "Charter could be sold": 2, "Uncertain": 2, "Wants a better ride": 3, "Retirement watch": 3, "Expected to re-sign": 3, "Likely to re-sign": 4, "Re-signed": 5}
     cup_rows.sort(key=lambda r: (order.get(r["status"], 9), r["team"], str(r["number"])))
+    note_rumor_changes(cup_rows)
     deals = []
     for ev in getattr(engine, "announced_deals", None) or []:
         if ev.get("year") == year and ev.get("kind") in ("extension", "replacement"):
@@ -13808,7 +13868,10 @@ def api_rumor_tracker():
             text = ev.get("text", "")
             if ev.get("status") == "fell_through":
                 text += " (The deal fell through.)"
-            deals.append(dict(ev, text=text, number_colors=colors))
+            race = ev.get("announced_race")
+            deals.append(dict(ev, text=text, number_colors=colors,
+                              when=f"Race {race + 1}" if isinstance(race, int) else None))
+    deals.sort(key=lambda d: -(d.get("announced_race") or 0))   # latest first
     series = []
     if not preseason:
         for key in silly_series_keys():

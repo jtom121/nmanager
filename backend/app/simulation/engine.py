@@ -14588,6 +14588,8 @@ def get_charter_sale_candidate(exclude_teams=None):
             continue
         chartered_seats = get_full_time_seats(team_data)
         sellable_chartered_seats = [seat for seat in chartered_seats if not is_pending_announced_retirement_seat(team_data, seat)]
+        # Not the car somebody was just signed to drive, if there's another.
+        sellable_chartered_seats = [seat for seat in sellable_chartered_seats if not announced_deal_holds(seat.get("driver"))] or sellable_chartered_seats
         if not sellable_chartered_seats:
             continue
         if any(get_driver_data(seat.get("driver", "")) and get_driver_data(seat.get("driver", "")).get("is_player") for seat in chartered_seats):
@@ -14730,7 +14732,7 @@ def get_active_driver_owner_candidate():
             # roster cleanup temporarily places him in another seat.
             if is_declared_driver_owner_anywhere(driver_name) or is_driver_owner_for_team(driver_name, team_data):
                 continue
-            if driver_name in REAL_WORLD_TEAM_OWNERS:
+            if driver_name in REAL_WORLD_TEAM_OWNERS or announced_deal_holds(driver_name):
                 continue
             # A driver who already founded or bought into a team (even one
             # that has since closed) cannot start another.
@@ -20775,8 +20777,32 @@ def build_silly_season_news_stories(year):
     for text in big_make_news[:2]:
         add(text, "MANUFACTURERS")
     signings = [t for t in by_category.get("signing", []) if t and not story_mentions_open_driver(t)]
+    signers = {ev.get("text"): ev.get("driver") for ev in events or [] if ev.get("driver")}
+    full_time = get_full_time_driver_names()
+
+    def add_signing(text):
+        """A signing, with a word from the driver when it's clear who that is."""
+        driver = signers.get(text) if signers.get(text) in full_time else \
+            next((n for n in full_time if re.search(r"\b(?:signs|promotes(?: prospect)?|loans) " + re.escape(n) + r"\b", text)), None)
+        if not driver:
+            return add(text, "SILLY SEASON")
+        team_data, seat = find_team_and_seat(driver)
+        lines = [f"{driver} will drive the #{seat.get('number')} car for {team_data['name']} in {year + 1}." if team_data and seat else None,
+                 (lambda c: f"{_ln(driver)} has {news_plural(c.get('wins', 0), 'career win')} in {news_plural(c['starts'], 'Cup Series start')}." if c.get("starts")
+                  else None)(_career(driver))]
+        story = add_news_quotes(_news_story(text, lines), "build_announced_deal_news" if " from the #" in text else "new_ride", _recent_news_text())
+        add(text, "SILLY SEASON", story["article"])
+
     if signings:
-        add(random.choice(signings[-10:]), "SILLY SEASON")
+        add_signing(random.choice(signings[-10:]))
+    # Everyone who re-signed, in one story.
+    resigned = list(dict.fromkeys(t for t in by_category.get("extension", []) if t))
+    if resigned:
+        if len(resigned) == 1:
+            add(resigned[0], "SILLY SEASON")
+        else:
+            add(f"{len(resigned)} Cup Series drivers re-sign with their teams for {year + 1}.", "SILLY SEASON",
+                f"Silly Season isn't only about who's moving. These drivers have new contracts and are staying where they are:\n\n" + "\n".join(f"- {t}" for t in resigned))
     retirements = [t for t in by_category.get("retirement", []) if t]
     if retirements:
         add(random.choice(retirements), "CAREER")
@@ -20797,7 +20823,7 @@ def build_silly_season_news_stories(year):
     for text in reversed(signings):
         if len(stories) >= 6:
             break
-        add(text, "SILLY SEASON")
+        add_signing(text)
     return stories
 
 
@@ -22356,8 +22382,12 @@ def _news_events_already_covered():
 def news_event_stories():
     """Last week's unusual events, ready to print: all of Cup's, then the
     biggest one from the other series."""
+    try:
+        contracts = contract_news_stories()
+    except Exception:
+        contracts = []
     if _news_events_already_covered():
-        return []
+        return contracts
     names = news_race_names_with_nascar_prefix()
     out = []
     for build in (build_cup_event_stories, lambda: [build_other_series_event_story()]):
@@ -22365,14 +22395,14 @@ def news_event_stories():
             out += [polish_news_story(st, None, names) for st in build() if st]
         except Exception:
             continue
-    return out
+    return out + contracts
 
 
 def generate_weekly_nascar_news(count=None, offseason_year=None):
     # After silly season runs, current_race is reset to 0 but the year has
     # already advanced -- check the *previous* year for offseason events.
     if offseason_year is not None:
-        silly_stories = build_silly_season_news_stories(offseason_year)
+        silly_stories = contract_news_stories() + build_silly_season_news_stories(offseason_year)
         if silly_stories:
             names = news_race_names_with_nascar_prefix()
             return [polish_news_story(s, nascar_race_names=names) for s in silly_stories[:max(count or 3, len(silly_stories))]]
@@ -22380,7 +22410,6 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
     # Stories about what just happened or what's special about this week
     # go first whenever they apply; the rest are shuffled.
     pinned_builders = [
-        ("SILLY SEASON", build_announced_deal_news),
         ("EXHIBITION", build_special_event_news),
         ("CROWN JEWELS", build_crown_jewel_news),
         ("RACE WEEK", build_special_scheme_week_news),
@@ -33130,7 +33159,8 @@ def enforce_best_drivers_in_chartered_seats():
         best_seat = max(active_seats, key=lambda seat: get_driver_rating_for_roster(seat.get("driver", "")))
         if not is_open_seat(best_seat):
             continue
-        movable_charters = [seat for seat in chartered if not seat_has_protected_driver_owner(seat, team_data)]
+        movable_charters = [seat for seat in chartered if not seat_has_protected_driver_owner(seat, team_data)
+                            and not (is_offseason_running and announced_deal_holds(seat.get("driver")))]
         if not movable_charters:
             continue
         target = min(movable_charters, key=lambda seat: get_driver_rating_for_roster(seat.get("driver", "")))
@@ -34073,6 +34103,8 @@ def can_replace_current_driver(current_driver, replacement_driver, team_data=Non
     if not current_driver or not replacement_driver:
         return True
     current_name = current_driver.get("name", "")
+    if is_offseason_running and announced_deal_holds(current_name):
+        return False
     if is_driver_announced_final_season(current_name):
         return False
     if current_driver.get("is_player"):
@@ -34110,6 +34142,9 @@ def can_replace_current_driver(current_driver, replacement_driver, team_data=Non
         required_legend_gap = 5
         return skill_gap >= required_legend_gap
 
+    # Nobody gets dropped for a small upgrade while he's on a hot streak.
+    if driver_form(current_name) >= STREAK_FORM:
+        return skill_gap >= 3
     return True
 
 
@@ -34922,6 +34957,8 @@ def enforce_prospect_affiliation_cup_destinations():
         affiliated_team = get_prospect_affiliated_team(driver_data)
         current_team, current_seat = find_team_and_seat(driver_name)
         if not affiliated_team or not current_team or current_team == affiliated_team:
+            continue
+        if announced_deal_holds(driver_name):
             continue
         if (
             driver_data.get("loaned_from_team", "").lower() == affiliated_team.get("name", "").lower()
@@ -37441,6 +37478,65 @@ def apply_pending_announced_retirement_moves():
 # successor, team, number, years, announced_race, status}.
 announced_deals = []
 
+# The Rumor Tracker's memory, so it can show what's new: {"year", "races"
+# (run so far), "seats": {"team|number": {"driver", "status", "was",
+# "since" (races run when it changed; None = there from the start)}}}.
+rumor_tracker_log = {}
+DRIVER_RENAME_STATE_VARS.append("rumor_tracker_log")
+
+
+FORM_RACES = 5            # a hot or cold streak is about the last this many races
+STREAK_FORM = 0.6         # how far from expected counts as one (form runs -1 to 1)
+FORM_RESIGN_SWING = 9     # most a streak moves a driver's re-sign odds
+_form_cache = {"key": None, "form": {}}
+
+
+def cup_driver_form():
+    """{driver: {"form": -1 (ice cold) to 1 (red hot), "avg", "races", "wins"}}
+    over the last FORM_RACES Cup races, against what each driver's skill and
+    car should be getting. Empty until there are enough races."""
+    races = _season_races()
+    key = (league_salt(), current_year, len(races), races[-1].get("winner") if races else None)
+    if _form_cache["key"] == key:
+        return _form_cache["form"]
+    out = {}
+    if len(races) >= FORM_RACES:
+        strength = []
+        for t in teams:
+            if t.get("closed"):
+                continue
+            for seat in get_full_time_seats(t):
+                d = get_driver_data(seat.get("driver")) if seat.get("driver") else None
+                if d:
+                    strength.append((d.get("skill", 75) + t.get("car_rating", 75), d["name"]))
+        strength.sort(reverse=True)
+        middle = (len(strength) + 1) / 2
+        finishes = {}
+        for race in races[-FORM_RACES:]:
+            for pos, row in enumerate(race.get("results") or [], start=1):
+                if row.get("driver"):
+                    finishes.setdefault(row["driver"], []).append(pos)
+        for rank, (_score, name) in enumerate(strength, start=1):
+            got = finishes.get(name) or []
+            if len(got) < FORM_RACES - 1:
+                continue
+            avg, wins = sum(got) / len(got), got.count(1)
+            expected = middle + (rank - middle) * 0.6
+            form = max(-1.0, min(1.0, (expected - avg) / 9 + 0.25 * wins))
+            # Whatever was expected of him, running 25th isn't hot and winning
+            # (or running up front) isn't cold.
+            if avg > 20:
+                form = min(form, 0.5)
+            if avg < 15 or wins:
+                form = max(form, -0.5)
+            out[name] = {"form": round(form, 2), "avg": round(avg, 1), "races": len(got), "wins": wins}
+    _form_cache.update(key=key, form=out)
+    return out
+
+
+def driver_form(name):
+    return (cup_driver_form().get(name) or {}).get("form", 0)
+
 
 def contract_re_sign_chance(driver, current_team=None, current_seat=None):
     """The offseason re-sign odds for a driver whose deal is up (also used to
@@ -37459,6 +37555,8 @@ def contract_re_sign_chance(driver, current_team=None, current_seat=None):
         re_sign_chance += 10
     if current_team and current_seat and get_seat_status(current_seat) == "chartered" and current_team.get("car_rating", 75) >= 88:
         re_sign_chance += 8
+    # How he's running lately: a hot streak earns a deal, a cold one costs it.
+    re_sign_chance += round(driver_form(driver["name"]) * FORM_RESIGN_SWING)
     if is_young_talented_driver(driver) and current_team and current_team.get("car_rating", 75) >= 84:
         re_sign_chance = max(re_sign_chance, 98)
     if standings.get(driver["name"], 0) < resign_points_floor() and driver["skill"] < 78:
@@ -37475,16 +37573,41 @@ def resign_points_floor():
     return max(1, round(leader * 0.05)) if leader else 70
 
 
-def announced_deal_race_index():
-    """The race (index) after which this season's deals are announced."""
+MIDSEASON_DEAL_CHANCE = 45   # % per race in the window
+MAX_MIDSEASON_EXTENSIONS = 5
+MAX_MIDSEASON_REPLACEMENTS = 3
+
+
+def announced_deal_window():
+    """(first, last) race index after which deals can be announced: the
+    middle of the season until the week before the finale."""
     n = len(schedule)
-    if n < 12:
-        return None
-    lo, hi = min(20, n - 8), min(30, n - 4)
-    lo = max(6, lo)
-    hi = max(lo, hi)
-    rng = random.Random(f"{league_salt()}deals:{current_year}")
-    return rng.randint(lo, hi)
+    return (n // 2 - 1, n - 2) if n >= 12 else None
+
+
+def announced_deal_holds(name):
+    """Is this driver in his seat for next season because of a deal announced
+    during the season? The offseason doesn't undo those."""
+    if not name:
+        return False
+    return any(d.get("year") == current_year and d.get("status") in ("announced", "done")
+               and name == (d.get("driver") if d.get("kind") == "extension" else d.get("successor"))
+               for d in announced_deals or [])
+
+
+def settle_announced_deals():
+    """End of the offseason: a deal whose driver lost the ride after all
+    (his team closed or sold the charter) fell through."""
+    for deal in announced_deals or []:
+        if deal.get("year") != current_year or deal.get("status") != "done":
+            continue
+        name = deal.get("driver") if deal.get("kind") == "extension" else deal.get("successor")
+        team_data, seat = find_team_and_seat(name)
+        old_team = get_team_by_name(deal.get("team"))
+        if team_data and old_team and team_data is not old_team:
+            deal["status"] = "fell_through"
+        elif not team_data or not seat:
+            deal["status"] = "fell_through"
 
 
 def announced_deal_for(name, year=None, kinds=("extension", "replacement")):
@@ -37502,15 +37625,27 @@ def _deal_number_text(seat):
 
 
 def maybe_announce_midseason_deals():
-    """Called after every Cup race; acts once a season."""
+    """Called after every Cup race: from midseason on, now and then a team
+    announces a deal (at most one a week)."""
     if not silly_season_enabled or is_scripted_moves_only_offseason():
         return []
-    target = announced_deal_race_index()
-    if target is None or current_race < target:
+    window = announced_deal_window()
+    if window is None or not window[0] <= current_race <= window[1]:
         return []
-    if any(d.get("year") == current_year for d in announced_deals or []):
+    this_year = [d for d in announced_deals or [] if d.get("year") == current_year]
+    if any(d.get("announced_race") == current_race for d in this_year):
         return []
-    rng = random.Random(f"{league_salt()}deals-pick:{current_year}")
+    rng = random.Random(f"{league_salt()}deals:{current_year}:{current_race}")
+    if rng.random() * 100 >= MIDSEASON_DEAL_CHANCE:
+        return []
+    count = lambda kind: sum(1 for d in this_year if d.get("kind") == kind)
+    # Paced, so they don't all come at once in the summer.
+    progress = (current_race - window[0]) / max(1, window[1] - window[0])
+    if count("extension") + count("replacement") >= 1 + (MAX_MIDSEASON_EXTENSIONS + MAX_MIDSEASON_REPLACEMENTS - 1) * progress:
+        return []
+    taken = {m.get("successor") for m in pending_announced_retirement_moves} | {d.get("successor") for d in this_year}
+    if current_year == 2027:
+        taken.add("Brent Crews")
     extensions, departures = [], []
     for team_data in teams:
         if team_data.get("closed") or is_user_team_data(team_data):
@@ -37524,65 +37659,69 @@ def maybe_announce_midseason_deals():
                 continue
             if is_driver_already_in_pending_retirement(name) or is_driver_owner_for_team(name, team_data):
                 continue
-            if any(m.get("successor") == name for m in pending_announced_retirement_moves):
+            if name in taken or driver.get("announced_departure_year") == current_year:
                 continue
+            if name in ((team or {}).get("poach_deals") or {}):
+                continue   # he's joining the player's team
+            if current_year == 2027 and name == "Denny Hamlin":
+                continue   # his retirement and replacement are already settled
             if get_seat_status(seat) == "open" and not seat.get("open_full_time"):
                 continue
             if get_retirement_chance(driver) >= 30:
                 continue
+            # The early roll IS the re-sign roll: the offseason honours it,
+            # so nobody is exposed to two rolls.
+            early = driver.get("early_resign_roll")
+            rolled = early[1] if early and early[0] == current_year else None
             chance = contract_re_sign_chance(driver, team_data, seat)
             if should_protect_young_driver_from_team_churn(driver, team_data, seat):
                 chance = max(chance, 98)
-            if chance >= 97:
+            if rolled or (rolled is None and chance >= 97):
                 extensions.append((team_data, seat, driver))
-            elif chance < 95 and get_seat_status(seat) == "chartered":
+            elif rolled is None and chance < 95 and get_seat_status(seat) == "chartered":
                 departures.append((team_data, seat, driver, chance))
-    new_deals = []
-    rng.shuffle(extensions)
-    for team_data, seat, driver in extensions:
-        if len([d for d in new_deals if d["kind"] == "extension"]) >= 3:
+    deal = None
+    rng.shuffle(departures)
+    if count("replacement") < MAX_MIDSEASON_REPLACEMENTS and (not extensions or rng.random() < 0.4):
+        for team_data, seat, driver, chance in departures:
+            passed = rng.randint(1, 100) <= chance
+            driver["early_resign_roll"] = [current_year, passed]
+            if passed:
+                extensions.append((team_data, seat, driver))
+                continue
+            successor = choose_successor_prospect_for_team(team_data, driver["name"])
+            if not successor or successor.get("name") in taken or successor.get("skill", 0) < 66:
+                continue
+            driver["announced_deal_year"] = current_year
+            driver["announced_departure_year"] = current_year
+            deal = {
+                "year": current_year, "kind": "replacement", "driver": driver["name"], "successor": successor["name"],
+                "team": team_data.get("name"), "number": str(seat.get("number")), "years": rng.randint(2, 3),
+                "announced_race": current_race, "status": "announced",
+                "text": f"{driver['name']} won't return to {team_data.get('name')} next season; {successor['name']} will drive the {_deal_number_text(seat)} car in {current_year + 1}.",
+            }
             break
-        if rng.random() > 0.6:
-            continue
+    if not deal and extensions and count("extension") < min(MAX_MIDSEASON_EXTENSIONS, 1 + MAX_MIDSEASON_EXTENSIONS * progress):
+        # Drivers on a roll get their deals done first.
+        weights = [1.5 + driver_form(d["name"]) for _t, _s, d in extensions]
+        team_data, seat, driver = rng.choices(extensions, weights=weights, k=1)[0]
         young = should_protect_young_driver_from_team_churn(driver, team_data, seat)
         years = rng.randint(2, 4) if young else contract_length(driver, rng)
         driver["contract_years"] = 1 + years
         driver["announced_deal_year"] = current_year
-        new_deals.append({
+        driver.pop("early_resign_roll", None)
+        deal = {
             "year": current_year, "kind": "extension", "driver": driver["name"], "successor": None,
             "team": team_data.get("name"), "number": str(seat.get("number")), "years": years,
             "announced_race": current_race, "status": "announced",
             "text": f"{team_data.get('name')} extends {driver['name']} in the {_deal_number_text(seat)} car through {current_year + years}.",
-        })
-    rng.shuffle(departures)
-    taken = {m.get("successor") for m in pending_announced_retirement_moves}
-    for team_data, seat, driver, chance in departures:
-        if len([d for d in new_deals if d["kind"] == "replacement"]) >= 2:
-            break
-        passed = rng.randint(1, 100) <= chance
-        # The early roll IS the re-sign roll: the offseason honours it, so
-        # these drivers aren't exposed to two rolls.
-        driver["early_resign_roll"] = [current_year, passed]
-        if passed or rng.random() > 0.6:
-            continue
-        successor = choose_successor_prospect_for_team(team_data, driver["name"])
-        if not successor or successor.get("name") in taken or successor.get("skill", 0) < 66:
-            continue
-        taken.add(successor["name"])
-        driver["announced_deal_year"] = current_year
-        driver["announced_departure_year"] = current_year
-        new_deals.append({
-            "year": current_year, "kind": "replacement", "driver": driver["name"], "successor": successor["name"],
-            "team": team_data.get("name"), "number": str(seat.get("number")), "years": rng.randint(2, 3),
-            "announced_race": current_race, "status": "announced",
-            "text": f"{driver['name']} won't return to {team_data.get('name')} next season; {successor['name']} will drive the {_deal_number_text(seat)} car in {current_year + 1}.",
-        })
-    if not new_deals:
-        new_deals.append({"year": current_year, "kind": "none", "announced_race": current_race})
-    announced_deals.extend(new_deals)
+        }
+    if not deal:
+        return []
+    announced_deals.append(deal)
     # Keep a few seasons for the tracker/history.
     announced_deals[:] = [d for d in announced_deals if d.get("year", 0) >= current_year - 3]
-    return [d for d in new_deals if d["kind"] != "none"]
+    return [deal]
 
 
 def lock_announced_deals():
@@ -37662,25 +37801,88 @@ def apply_announced_deals_in_offseason():
     return applied
 
 
-def build_announced_deal_news():
-    """Pinned: the deals announced at the last race."""
-    fresh = [d for d in announced_deals or [] if d.get("year") == current_year and d.get("kind") in ("extension", "replacement")
-             and d.get("announced_race", -9) >= current_race - 1]
-    if not fresh:
-        return None
-    lead = next((d for d in fresh if d["kind"] == "replacement"), fresh[0])
-    paragraphs = []
-    for d in fresh:
+# Contracts signed with the player's team, until the news has covered them:
+# [{"year", "driver", "team", "number", "years", "through", "kind"
+# ("extension", "signing" or "future")}].
+player_contract_news = []
+DRIVER_RENAME_STATE_VARS.append("player_contract_news")
+
+
+def note_player_contract(name, number, years, kind):
+    """A driver just signed with the player's team (kind "future": he joins
+    next season)."""
+    player_contract_news[:] = [c for c in player_contract_news if c.get("driver") != name]
+    starts_next = kind == "future" or current_race >= len(schedule)
+    player_contract_news.append({
+        "year": current_year, "driver": name, "team": (team or {}).get("team_name"), "number": str(number),
+        "years": int(years), "through": current_year + int(years) - (0 if starts_next else 1), "kind": kind})
+
+
+def forget_player_contract(name):
+    player_contract_news[:] = [c for c in player_contract_news if c.get("driver") != name]
+
+
+def _contract_story(headline, paragraphs, new_ride=False):
+    story = polish_news_story(_event_story(headline, paragraphs, "SILLY SEASON"), None, news_race_names_with_nascar_prefix())
+    story = add_news_quotes(story, "new_ride" if new_ride else "build_announced_deal_news", _recent_news_text())
+    story.update(category="SILLY SEASON", event=True)
+    return story
+
+
+def _contract_form_line(driver):
+    """How he's been running, for a story about his new deal."""
+    form = cup_driver_form().get(driver) if current_race else None
+    if form and abs(form["form"]) >= STREAK_FORM:
+        return f"The deal comes with {_ln(driver)} {'on a roll' if form['form'] > 0 else 'in a slump'}: {get_pronoun(driver, 'subject')} has averaged a {form['avg']:.1f} finish over the last {form['races']} races."
+    return None
+
+
+def contract_news_stories():
+    """A story for every contract signed since the last edition: deals the
+    other teams announce during the season, and the player's own."""
+    stories = []
+    for d in announced_deals or []:
+        if d.get("year") != current_year or d.get("kind") not in ("extension", "replacement") or d.get("in_news") \
+                or d.get("announced_race", -9) < current_race - 1:
+            continue
+        d["in_news"] = True
+        driver, team_name, number = d["driver"], d["team"], d["number"]
+        through, closing = d["year"] + d["years"], random.choice([
+            "It's done early: barring an injury, a retirement or the team losing its charter, the deal will stand.",
+            "Most teams wait for the offseason to settle their lineups. This one didn't.",
+            f"That's one less question for {team_name} to answer this offseason."])
         if d["kind"] == "extension":
-            paragraphs.append(f"{d['team']} has signed {d['driver']} to a {d['years']}-year extension, keeping {get_pronoun(d['driver'], 'object')} in the #{d['number']} car through {d['year'] + d['years']}.")
+            stories.append(_contract_story(
+                random.choice([f"{team_name} extends {driver} through {through}.",
+                               f"{driver} is staying put, signing with {team_name} through {through}.",
+                               f"{driver} and {team_name} agree to a new deal through {through}."]),
+                [f"{team_name} has signed {driver} to a {d['years']}-year extension, keeping {get_pronoun(driver, 'object')} in the #{number} car through {through}.",
+                 _contract_form_line(driver), closing, _news_cup_season_line(driver)]))
         else:
-            paragraphs.append(f"{d['team']} announced that {d['driver']} won't return to the #{d['number']} car next season. {d['successor']} will take over in {d['year'] + 1}.")
-    paragraphs.append("Teams usually wait for the offseason, but these deals are done: barring an injury, a retirement or a team losing its charter, they'll stand.")
-    if lead["kind"] == "replacement":
-        headline = f"{lead['successor']} will replace {lead['driver']} in the #{lead['number']} for {lead['team']} next season."
-    else:
-        headline = f"{lead['team']} extends {lead['driver']} through {lead['year'] + lead['years']}."
-    return _news_story(headline, paragraphs)
+            successor = d["successor"]
+            stories.append(_contract_story(
+                random.choice([f"{successor} will replace {driver} in the #{number} for {team_name} next season.",
+                               f"{successor} signs with {team_name} and will take over the #{number} from {driver} next season."]),
+                [f"{team_name} announced that {driver} won't return to the #{number} car next season. {successor} has signed a {d['years']}-year deal and will take over in {d['year'] + 1}.",
+                 closing, _news_cup_season_line(driver)], new_ride=True))
+    for c in player_contract_news:
+        driver, team_name, number, years, through = c["driver"], c["team"], c["number"], c["years"], c["through"]
+        length = f"{years}-year"
+        if c["kind"] == "extension":
+            head = random.choice([f"{driver} signs a new deal with {team_name} through {through}.",
+                                  f"{team_name} keeps {driver} through {through}."])
+            first = f"{driver} is staying with {team_name}. The {length} contract keeps {get_pronoun(driver, 'object')} in the #{number} car through {through}."
+        elif c["kind"] == "future":
+            head = random.choice([f"{driver} will join {team_name} next season.",
+                                  f"{team_name} lands {driver} for {c['year'] + 1}."])
+            first = f"{driver} has signed a {length} deal to drive the #{number} car for {team_name}, starting in {c['year'] + 1}. It runs through {through}."
+        else:
+            head = f"{team_name} signs {driver} to drive the #{number} car through {through}."
+            first = f"{driver} has a new ride. {team_name} signed {get_pronoun(driver, 'object')} to a {length} contract to drive the #{number} car."
+        stories.append(_contract_story(head, [first, _contract_form_line(driver), _news_cup_season_line(driver) if current_race else None],
+                                       new_ride=c["kind"] != "extension"))
+    player_contract_news.clear()
+    return stories
 
 
 def offseason():
@@ -38012,6 +38214,7 @@ def offseason():
     # Nobody under 18 drives in the Cup Series.
     enforce_cup_min_age()
 
+    settle_announced_deals()
     silly_season_history[current_year] = list(current_offseason_events)
     print_silly_season_events(current_offseason_events, f"\n=== {current_year} OFFSEASON MOVES ===")
     is_offseason_running = False
@@ -43711,10 +43914,34 @@ def _preferred_years(age):
     return 3
 
 
+def signed_elsewhere_next_season(name):
+    """Why the player can't sign this driver: he's already signed with
+    another team for next season (a deal announced this season, or he's the
+    named successor to a retiring driver). None when he's available."""
+    if not name:
+        return None
+    ours = (team or {}).get("team_name")
+    for d in announced_deals or []:
+        if d.get("year") != current_year or d.get("status") != "announced" or d.get("team") == ours:
+            continue
+        if d.get("kind") == "extension" and d.get("driver") == name:
+            return f"{name} has already re-signed with {d['team']} through {d['year'] + d['years']}."
+        if d.get("kind") == "replacement" and d.get("successor") == name:
+            return f"{name} has already signed with {d['team']} for next season."
+    for m in pending_announced_retirement_moves or []:
+        if m.get("successor") == name and m.get("team") != ours:
+            when = "next season" if m.get("replacement_year") in (None, current_year + 1) else m["replacement_year"]
+            return f"{name} has already signed with {m.get('team')} for {when}."
+    return None
+
+
 def driver_asking_terms(name):
     """(salary, years, note) the driver asks of the player's team, or
     (None, None, reason) when he won't sign at all."""
     d = get_driver_data(name) or next((p for p in prospects if p.get("name") == name), None) or {}
+    signed = signed_elsewhere_next_season(name)
+    if signed:
+        return None, None, signed
     value = driver_market_value(name)
     if dev_contract(name):
         # One of the player's own development drivers: no appeal test, and a
@@ -44540,6 +44767,9 @@ def dev_contract(name):
 
 def dev_asking_terms(name):
     """(salary, years, note) for a development deal, or (None, None, why)."""
+    signed = signed_elsewhere_next_season(name)
+    if signed:
+        return None, None, signed
     p = next((x for x in prospects if x.get("name") == name), None)
     if not p or p.get("series_only"):
         return None, None, "Not available."
@@ -44707,6 +44937,9 @@ def _poach_driver_ok(name):
         return team_data, seat, f"{name} has announced this is {get_pronoun(name, 'possessive')} final season."
     if is_pending_announced_retirement_seat(team_data, seat):
         return team_data, seat, "That seat's driver is already moving on."
+    signed = signed_elsewhere_next_season(name)
+    if signed:
+        return team_data, seat, signed
     d = get_driver_data(name) or {}
     if d.get("age", 30) >= 44:
         return team_data, seat, f"{name} is near retirement and staying put."

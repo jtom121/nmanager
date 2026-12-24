@@ -1861,10 +1861,13 @@ def paint_schemes(year: int, series: str):
 
 @app.get("/api/rumor-tracker")
 def rumor_tracker():
+    global CURRENT_STATE
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        return api.api_rumor_tracker()
+        result = api.api_rumor_tracker()
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+        return result
 
 
 @app.get("/api/history/season-recap/{year}")
