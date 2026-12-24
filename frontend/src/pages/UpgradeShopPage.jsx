@@ -409,7 +409,7 @@ function UpgradeDriverTab() {
           </div>
         )}
         <p className="muted">
-          Budget: ${data.budget.toLocaleString()}. Each point costs more than the last —
+          Budget: {data.budget < 0 ? '-' : ''}${Math.abs(data.budget).toLocaleString()}. Each point costs more than the last —
           early gains are cheap, but pushing toward an elite rating takes real investment.
         </p>
       </div>

@@ -45,6 +45,7 @@ const MISC_TABS = [
   // Roster movement
   'Transfers',
   'Families',
+  'Six Degrees',
   'Female Drivers',
   // League
   'Rookie of the Year',
@@ -1069,6 +1070,90 @@ function Families() {
   );
 }
 
+// Any two Cup drivers, linked by teammates, family, fights, handed-down rides
+// and 1-2 finishes.
+const DEGREE_LABELS = { family: 'FAMILY', fight: 'FIGHT', teammates: 'TEAMMATES', ride: 'SAME RIDE', one_two: '1-2 FINISH' };
+
+function SixDegrees() {
+  const [data, setData] = useState(null);
+  const [first, setFirst] = useState('');
+  const [second, setSecond] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const { openDriver, Modals } = useNameCardModals();
+  const find = async (a, b) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const d = await api.historySixDegrees(a, b);
+      setData(d);
+      if (d.first) { setFirst(d.first); setSecond(d.second); }
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  React.useEffect(() => { find(); }, []);
+  if (error && !data) return <ErrorBox error={error} onRetry={() => find()} />;
+  if (!data) return <Loading />;
+  if (!data.drivers.length) return <EmptyState>No Cup Series drivers yet.</EmptyState>;
+  const steps = data.chain ? data.chain.length - 1 : null;
+  const reach = data.reach;
+  return (
+    <div className="six-degrees">
+      <p className="muted" style={{ marginTop: 0 }}>
+        Pick any two drivers from the league's Cup history, and see how few steps it takes to get from one to the other.
+      </p>
+      <datalist id="six-degrees-drivers">{data.drivers.map((n) => <option key={n} value={n} />)}</datalist>
+      <form className="degrees-pick" onSubmit={(e) => { e.preventDefault(); find(first, second); }}>
+        <input type="text" list="six-degrees-drivers" aria-label="First driver" placeholder="First driver" value={first} onFocus={(e) => e.target.select()} onChange={(e) => setFirst(e.target.value)} />
+        <span className="muted">to</span>
+        <input type="text" list="six-degrees-drivers" aria-label="Second driver" placeholder="Second driver" value={second} onFocus={(e) => e.target.select()} onChange={(e) => setSecond(e.target.value)} />
+        <button type="submit" className="cta" disabled={busy}>CONNECT</button>
+        <button type="button" className="cta secondary" disabled={busy} onClick={() => find()}>SURPRISE ME</button>
+      </form>
+      <ErrorBox error={error} />
+      {data.message && <EmptyState>{data.message}</EmptyState>}
+      {data.chain && (
+        <div style={{ opacity: busy ? 0.5 : 1 }}>
+          <div className="degrees-count">{steps === 0 ? 'SAME DRIVER' : <><span>{steps}</span> DEGREE{steps === 1 ? '' : 'S'} OF SEPARATION</>}</div>
+          <ol className="degrees-chain">
+            {data.chain.map((d) => (
+              <li key={d.name}>
+                <div className="degrees-driver">
+                  <span className="degrees-badge"><NumberBadge number={d.number} colors={d.number_colors} driverName={d.name} /></span>
+                  <span>
+                    <span className="degrees-name"><DriverNameLink name={d.name} onOpen={openDriver} /></span>
+                    <span className="muted degrees-info">
+                      {d.years} · {d.wins} win{d.wins === 1 ? '' : 's'}{d.titles ? ` · ${d.titles} title${d.titles === 1 ? '' : 's'}` : ''}
+                    </span>
+                  </span>
+                </div>
+                {d.link && (
+                  <div className={`degrees-link ${d.link.kind}`}>
+                    <span className="degrees-kind">{DEGREE_LABELS[d.link.kind]}</span>
+                    <span>{d.link.text}</span>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {reach && reach.farthest && (
+        <p className="muted degrees-reach">
+          {data.first} is within six steps of {reach.within.toLocaleString()} of the league's other {reach.total.toLocaleString()} drivers, {reach.average} on average. The farthest away
+          is{' '}
+          <button type="button" className="degrees-far" disabled={busy} onClick={() => find(data.first, reach.farthest)}>{reach.farthest}</button>,{' '}
+          {reach.farthest_steps} step{reach.farthest_steps === 1 ? '' : 's'}.
+        </p>
+      )}
+      <Modals />
+    </div>
+  );
+}
+
 function FemaleDrivers() {
   const { data, error, loading, refetch } = useApiData(() => api.historyMiscFemaleDrivers(), []);
   const { openDriver, openTeam, Modals } = useNameCardModals();
@@ -1947,6 +2032,7 @@ const MISC_COMPONENTS = {
   'Disqualifications': Disqualifications,
   'Post-Race Fights': PostRaceFights,
   'Families': Families,
+  'Six Degrees': SixDegrees,
   'Olympic Medals': OlympicMedals,
   'Female Drivers': FemaleDrivers,
   'Regular Season Champs': RegularSeasonChamps,

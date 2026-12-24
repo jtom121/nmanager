@@ -48,7 +48,7 @@ export default function Layout({ children }) {
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {teamStatus && (
             <div className="badge badge-team">
-              #{teamStatus.number} {teamStatus.team_name} — ${teamStatus.budget.toLocaleString()}
+              #{teamStatus.number} {teamStatus.team_name} — {teamStatus.budget < 0 ? '-' : ''}${Math.abs(teamStatus.budget).toLocaleString()}
             </div>
           )}
           {menuState && (

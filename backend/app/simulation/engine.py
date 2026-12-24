@@ -3991,7 +3991,11 @@ def refresh_prospect_team_affiliations():
     for prospect in ai_prospects():
         prospect_name = prospect.get("name", "Unknown Prospect")
         if extra_series_of(prospect):
-            continue  # International drivers aren't in the Cup teams' pipelines
+            # A development series prospect whose team closes is on his own;
+            # International drivers aren't in the Cup teams' pipelines.
+            if is_true_prospect(prospect) and normalize_prospect_team_name(prospect) not in active_team_names:
+                prospect["team"] = "None"
+            continue
         if prospect_changed_affiliation_this_offseason(prospect_name):
             continue
         if prospect_name in announced_successors:
@@ -5435,6 +5439,26 @@ def returned_from_cup_since(name, last_lower_year, year):
     return False
 
 
+def _give_up_team_number(name, dev_team, series_key, year):
+    """A team's driver goes ahead of a driver with no team for the team's
+    numbers. If one of those holds one and hasn't raced this season, he
+    gives it up (and gets another when it's his turn)."""
+    pool = set(get_team_lower_series_number_pool(dev_team))
+    raced = (lower_series_standings_dict(series_key) or {}).get(year) or {}
+    fixed = {str(r.get("lower_series_number")) for r in list(prospects) + list(drivers) if r.get("lower_series_number")}
+    for record in list(prospects) + list(drivers):
+        other = record.get("name")
+        history = record.get("lower_series_number_history") or {}
+        entry = history.get(str(year)) or {}
+        if (other == name or entry.get("series") != series_key or str(entry.get("number")) not in pool - fixed
+                or record.get("lower_series_number") or (raced.get(other) or {}).get("starts")
+                or get_driver_development_team(other, record)):
+            continue
+        history.pop(str(year), None)
+        return True
+    return False
+
+
 def assign_lower_series_number(name, source, series_key, year):
     """The number this full-time driver races under in this series this
     year -- decided once, saved on their record, and used every race that
@@ -5496,6 +5520,8 @@ def assign_lower_series_number(name, source, series_key, year):
                 number = last_number
             elif free_pool:
                 number = random.choice(free_pool)
+            elif _give_up_team_number(name, dev_team, series_key, year):
+                return assign_lower_series_number(name, source, series_key, year)
             else:
                 number = pick_lower_series_number(name, source, previous_for_pick, unavailable)
         else:
@@ -5531,8 +5557,9 @@ def ensure_lower_series_numbers_assigned(series):
             name,
         )
 
-    for name, source in sorted(regulars.items(), key=priority):
-        assign_lower_series_number(name, source, series_key, current_year)
+    for _ in range(2):   # (twice: a driver may have given his number up)
+        for name, source in sorted(regulars.items(), key=priority):
+            assign_lower_series_number(name, source, series_key, current_year)
 
 
 def assign_lower_series_season_numbers():
@@ -5754,7 +5781,11 @@ REGIONAL_SERIES_KEYS = ("arcaeast", "arcawest", "arcamidwest")
 ARCA_TO_REGIONAL_CHANCE = 70
 REGIONAL_ROSTER_ROOM = 10          # pool size allowed past full-timers + part-timers
 REGIONAL_PROMOTION_CHANCE = 50
-REGIONAL_PROMOTION_MAX_AGE = 26
+REGIONAL_PROMOTION_MAX_AGE = 32
+REGIONAL_CHAMPION_CHANCE = 85
+REGIONAL_LEGEND_TITLES = 3         # that many titles in one of them: time to move on...
+REGIONAL_LEGEND_MOVE_CHANCE = 90   # ...up, if he's good enough (to 36)
+REGIONAL_LEGEND_QUIT_CHANCE = 45   # ...or out of racing, if he isn't
 
 
 def _regional_series_open():
@@ -5849,38 +5880,71 @@ def move_arca_surplus_to_regionals():
 
 
 def promote_regional_drivers():
-    """The best young driver of a regional series, if he's good enough for
-    an ARCA full-time ride, moves up (now and then)."""
+    """Regional series drivers good enough for an ARCA full-time ride move
+    up: usually the champion, and now and then the best of the others (to
+    32 years old). How good he is decides where to: ARCA, or straight to
+    Trucks. A driver with three or more titles in his series moves on."""
     entries = _lower_series_candidate_entries("arca")
     adults = sorted((s or {}).get("skill", 0) for s in entries.values() if (s or {}).get("age", 99) >= 18)
     slots = season_full_time_slots("arca")
     bar = adults[-slots] if len(adults) >= slots else ARCA_SERIES_SKILL_CUTOFF - 8
     out = []
+    in_pool = {id(p) for p in prospects}   # (one who's been in Cup is on the other list)
+    seated = set(get_cup_seat_holder_names())
     for key in _regional_series_open():
         if not is_series_enabled(key):
             continue
-        pool = get_extra_series_pool(key)
-        champ = get_lower_series_champion(key, year=current_year) if is_lower_series_season_complete(current_year) else None
-        csrc = pool.get(champ) if champ else None
-        if csrc and csrc.get("age", 99) <= REGIONAL_PROMOTION_MAX_AGE and not csrc.get("road_ringer") \
-                and not csrc.get("is_player") and csrc.get("skill", 0) >= bar - 2:
-            best, chance = (champ, csrc), REGIONAL_PROMOTION_CHANCE + 30
-        else:
-            best = max(((n, src) for n, src in pool.items()
-                        if (src or {}).get("age", 99) <= REGIONAL_PROMOTION_MAX_AGE and not (src or {}).get("road_ringer")
-                        and not (src or {}).get("is_player") and (src or {}).get("skill", 0) >= bar + 1),
-                       key=lambda x: ((x[1] or {}).get("skill", 0), x[0]), default=None)
-            chance = REGIONAL_PROMOTION_CHANCE
-        if not best or random.randint(1, 100) > chance:
-            continue
-        name, src = best
-        src.pop("series_only", None)
-        src.pop("series_full_time", None)
-        src["former_series"] = key
-        out.append(name)
-        text = (f"{get_series_name(key)} champion {name} moves up to the ARCA Series." if name == champ
-                else f"{name} moves up from the {get_series_name(key)} to the ARCA Series.")
-        record_offseason_event("regional_move", text, driver=name, series=key)
+        pool = {n: src for n, src in get_extra_series_pool(key).items()
+                if isinstance(src, dict) and src.get("series_only") == key and n not in seated
+                and not src.get("road_ringer") and not src.get("is_player")}
+        mine = set(player_dev_prospect_names())
+        complete = is_lower_series_season_complete(current_year)
+        champ = get_lower_series_champion(key, year=current_year) if complete else None
+        titles = {}
+        for y in lower_series_standings_dict(key) or {}:
+            if isinstance(y, int) and (y < current_year or complete):
+                c = get_lower_series_champion(key, year=y)
+                if c in pool:
+                    titles[c] = titles.get(c, 0) + 1
+        moving = []
+        for name in sorted(n for n, k in titles.items() if k >= REGIONAL_LEGEND_TITLES and n not in mine):
+            src = pool[name]
+            if src.get("skill", 0) >= bar - 2 and src.get("age", 99) <= 36:
+                if random.randint(1, 100) <= REGIONAL_LEGEND_MOVE_CHANCE:
+                    moving.append(name)
+            elif id(src) in in_pool and src.get("age", 0) >= 30 and random.randint(1, 100) <= REGIONAL_LEGEND_QUIT_CHANCE:
+                prospects.remove(src)
+                add_retired_driver_record(src, reason="Stepped away from racing")
+                record_offseason_event("prospect_retirement", f"{titles[name]}-time {get_series_name(key)} champion {name} has retired.",
+                                       driver=name)
+                pool.pop(name)
+        young = {n: src for n, src in pool.items() if src.get("age", 99) <= REGIONAL_PROMOTION_MAX_AGE and n not in moving and n not in mine}
+        if champ in young and young[champ].get("skill", 0) >= bar - 2 and random.randint(1, 100) <= REGIONAL_CHAMPION_CHANCE:
+            moving.append(champ)
+        others = [n for n in young if n != champ and n not in moving and young[n].get("skill", 0) >= bar + 1]
+        if others and random.randint(1, 100) <= REGIONAL_PROMOTION_CHANCE:
+            moving.append(max(others, key=lambda n: (young[n].get("skill", 0), n)))
+        for name in moving:
+            src = pool[name]
+            src.pop("series_only", None)
+            src.pop("series_full_time", None)
+            src["former_series"] = key
+            if src.get("age", 0) >= 25 or id(src) not in in_pool:   # a free agent, like anyone else that age
+                if id(src) in in_pool:
+                    prospects.remove(src)
+                src.update(contract_years=0, former_prospect=True, team=None)
+                if not get_driver_data(name):
+                    drivers.append(src)
+                    ensure_driver_records(name)
+                if name not in free_agents:
+                    free_agents.append(name)
+            out.append(name)
+            to = get_driver_lower_series(name) or "ARCA Series"
+            k = titles.get(name, 0)
+            who = (f"{k}-time {get_series_name(key)} champion {name}" if k > 1 else
+                   f"{get_series_name(key)} champion {name}" if name == champ else None)
+            text = f"{who} moves up to the {to}." if who else f"{name} moves up from the {get_series_name(key)} to the {to}."
+            record_offseason_event("regional_move", text, driver=name, series=key)
     return out
 
 
@@ -14720,6 +14784,8 @@ def get_active_driver_owner_candidate():
     """Pick a plausible active driver who might start an owner-driver team."""
     candidates = []
     for team_data in teams:
+        if is_user_team_data(team_data):
+            continue   # the player's drivers are under contract to him
         for seat in team_data.get("seats", []):
             if not is_full_time_seat(seat):
                 continue
@@ -15392,12 +15458,23 @@ def series_champions_by_driver():
     return out
 
 
-def development_title_count(driver_name):
+def _real_life_arca_titles_by_driver():
+    out = {}
+    for year, champs in REAL_LIFE_ARCA_CHAMPIONS.items():
+        if is_real_life_history_year(year):
+            for c in champs:
+                out.setdefault(c[1], set()).add(year)
+    return out
+
+
+def development_title_count(driver_name, champions=None, real_arca=None):
     """Championships a driver won in every series but the Cup Series
     (series_champions_by_driver(), plus ARCA's real-life titles), each
-    season once. Counts toward Hall of Fame eligibility."""
-    by = dict(series_champions_by_driver().get(driver_name) or {})
-    arca = set(by.get("arca") or []) | set(real_life_arca_title_years(driver_name))
+    season once. Counts toward Hall of Fame eligibility. champions,
+    real_arca: both lists already worked out, for going through many."""
+    by = dict((series_champions_by_driver() if champions is None else champions).get(driver_name) or {})
+    arca = set(by.get("arca") or []) | set(real_life_arca_title_years(driver_name) if real_arca is None
+                                           else real_arca.get(driver_name) or ())
     if arca:
         by["arca"] = sorted(arca)
     return sum(len(v) for v in by.values())
@@ -15445,6 +15522,7 @@ def get_hof_ballot_candidates():
     already_inducted = {e["driver"] for e in hall_of_fame_inductees}
     candidates = []
     win_totals = all_lower_series_career_wins()
+    champions, real_arca = series_champions_by_driver(), _real_life_arca_titles_by_driver()
 
     # Seed candidates (pre-defined real-world candidates)
     for item in HOF_SEED_CANDIDATES:
@@ -15456,7 +15534,7 @@ def get_hof_ballot_candidates():
         titles = bio.get("titles", 0)
         # Count dev championships from accomplishments
         # (any series' title but the Cup Series', one per year listed)
-        dev_champs = max(development_title_count(name), sum(
+        dev_champs = max(development_title_count(name, champions, real_arca), sum(
             len(re.findall(r"\b(?:19|20)\d\d\b", a)) for a in bio.get("accomplishments", [])
             if "Champion" in a and "Cup Series Champion" not in a and "Rookie" not in a))
         if meets_hof_criteria(name, wins, titles, dev_champs, lower_series_total_wins(name, win_totals)):
@@ -15475,7 +15553,7 @@ def get_hof_ballot_candidates():
         titles = stats.get("championships", 0)
         # (Nothing stores a development-titles count on the retired record,
         # so they're counted from each season's champions.)
-        dev_champs = max(stats.get("development_championships", 0), development_title_count(name))
+        dev_champs = max(stats.get("development_championships", 0), development_title_count(name, champions, real_arca))
         if meets_hof_criteria(name, wins, titles, dev_champs, lower_series_total_wins(name, win_totals)):
             bio = build_driver_hof_biography(name, retired_record=retired)
             candidates.append({"driver": name, "biography": bio,
@@ -15712,7 +15790,7 @@ def get_founding_siblings(founder):
             continue
         active = get_driver_data(sibling)
         prospect = next((p for p in prospects if p.get("name") == sibling), None)
-        retired = next((r for r in retired_drivers_history if r.get("name") == sibling), None)
+        retired = retired_record_of(sibling)
         if not (active or retired or (prospect and prospect.get("age", 0) >= 18)):
             continue
         if active and active.get("is_player"):
@@ -16023,7 +16101,7 @@ MAX_RETIRED_FOUNDER_AGE = 70   # retired drivers older than this don't start tea
 def get_retired_driver_current_age(name):
     """A retired driver's age this season (from their birth year), or None
     if it isn't known."""
-    record = next((r for r in retired_drivers_history if r.get("name") == name), None)
+    record = retired_record_of(name)
     if record:
         if isinstance(record.get("birth_year"), int):
             return current_year - record["birth_year"]
@@ -17522,6 +17600,29 @@ def get_real_driver_home(name):
     return REAL_DRIVER_HOME_COUNTRIES.get(name)
 
 
+_retired_index = {"key": None, "map": {}}
+
+
+def retired_record_of(name):
+    """A driver's retirement record (the first, if he has more than one), or
+    None. Hundreds of seasons in there are thousands of records, so they're
+    looked up by name instead of read through each time."""
+    if not name:
+        return None
+    records = retired_drivers_history
+    key = (id(records), len(records), id(records[0]) if records else 0, id(records[-1]) if records else 0)
+    if _retired_index["key"] != key:
+        by_name = {}
+        for r in records:
+            by_name.setdefault(r.get("name"), r)
+        _retired_index.update(key=key, map=by_name)
+    found = _retired_index["map"].get(name)
+    if found is not None and found.get("name") != name:   # renamed since
+        _retired_index["key"] = None
+        return retired_record_of(name)
+    return found
+
+
 def _driver_home_records(name):
     outsider = next((d for d in iroc_outsiders() if d.get("name") == name), None) if "iroc_outsiders" in globals() else None
     if outsider:
@@ -17529,7 +17630,7 @@ def _driver_home_records(name):
     return [r for r in (
         get_driver_data(name),
         next((p for p in prospects if p.get("name") == name), None),
-        next((r for r in retired_drivers_history if r.get("name") == name), None),
+        retired_record_of(name),
     ) if r]
 
 
@@ -17578,7 +17679,7 @@ def get_driver_gender(driver_name):
     for record in (
         get_driver_data(driver_name),
         next((p for p in prospects if p.get("name") == driver_name), None),
-        next((r for r in retired_drivers_history if r.get("name") == driver_name), None),
+        retired_record_of(driver_name),
     ):
         if record and record.get("gender"):
             return record["gender"]
@@ -19669,7 +19770,7 @@ def build_post_race_controversy_news():
     headline = f"The final laps of the {race_name} generated plenty of garage chatter, and {driver_name} isn't hiding {get_pronoun(driver_name, 'possessive')} frustration."
     article = [
         f"{_ln(driver_name)} came home {ordinal(finish)} in the {race_name}, close enough to see Victory Lane, and what happened in the final laps is still being dissected in the {team_name} hauler.",
-        f"“I've got some thoughts, but I'll keep most of them to myself,” {_ln(driver_name)} told reporters, not particularly convincingly, “we'll leave it at that.”",
+        f"“I've got some thoughts, but I'll keep most of them to myself,” {_ln(driver_name)} told reporters, “we'll leave it at that.”",
         "NASCAR has not indicated any further review is planned, but that hasn't stopped the garage from talking about it all week.",
     ]
     return _news_story(headline, article)
@@ -21478,11 +21579,13 @@ IRONMAN_MILESTONES = (100, 150, 200, 250, 300, 400, 500, 600, 700)
 
 def _consecutive_cup_starts(name):
     n = 0
-    for _y, race in reversed(_all_cup_races()):
-        if _news_finish(race, name):
+    past = (r for y in sorted((y for y in race_winner_history if y != current_year), reverse=True)
+            for r in reversed(race_winner_history.get(y) or []) if r)
+    for races in (reversed(list(_season_races())), past):
+        for race in races:
+            if not _news_finish(race, name):
+                return n
             n += 1
-        else:
-            break
     return n
 
 
@@ -23849,6 +23952,8 @@ def generate_prospects(target_series=None): #FUNCTION TO GENERATE NEW PROSPECTS 
     country = series_foreign_country(gen_series, nat_rng, foreign_prospect_percent(), FOREIGN_PROSPECT_COUNTRY_WEIGHTS)
     if country:
         apply_nationality(prospect, country, nat_rng)
+    else:
+        prospect["name"] = maybe_hyphenate_name(prospect["name"], last_names, get_all_known_driver_names())
     assign_generated_prospect_team(prospect)
     maybe_give_signature_celebration(prospect.get("name"), prospect.get("gender"))
     return prospect
@@ -23882,7 +23987,7 @@ def unretire_driver(driver_name):
     in retired_drivers_history.
     """
     global retired_drivers_history
-    record = next((r for r in retired_drivers_history if r.get("name") == driver_name), None)
+    record = retired_record_of(driver_name)
     if not record:
         return None
     retired_drivers_history = [r for r in retired_drivers_history if r.get("name") != driver_name]
@@ -24089,6 +24194,13 @@ def _rename_driver_in_list(lst, old_name, new_name):
 
 
 def rename_driver_everywhere(old_name, new_name):
+    try:
+        return _rename_driver_everywhere(old_name, new_name)
+    finally:
+        _retired_index["key"] = None   # (looked up by name)
+
+
+def _rename_driver_everywhere(old_name, new_name):
     """Propagate a driver name change across every stat, standings entry,
     team seat, past race result, injury/suspension record, news article,
     offseason transaction log, Hall of Fame entry, etc. that references
@@ -32811,7 +32923,7 @@ def get_driver_number(driver_name):
 				return assignment.get("number", "??")
 		# A driver retired mid-season (e.g. career-ending injury) still raced
 		# under a real car number this season -- show that instead of "??".
-		retired_record = next((r for r in retired_drivers_history if r.get("name") == driver_name), None)
+		retired_record = retired_record_of(driver_name)
 		if retired_record and has_car_number(retired_record.get("last_number")):
 				return retired_record["last_number"]
 		return "??"
@@ -32886,7 +32998,7 @@ def get_driver_career_number(driver_name):
             if key not in latest or year >= latest[key][0]:
                 latest[key] = (year, number, row.get("number_colors"))
     if not starts_by_number:
-        retired_record = next((r for r in retired_drivers_history if r.get("name") == driver_name), None)
+        retired_record = retired_record_of(driver_name)
         if retired_record and has_car_number(retired_record.get("last_number")):
             number = retired_record["last_number"]
             return number, get_historical_number_colors(number)
@@ -32900,7 +33012,7 @@ def get_driver_retirement_year(driver_name):
     """The season a retired driver retired in: saved on their record, else
     birth year + their age when they retired, else their last season raced
     in any series."""
-    record = next((r for r in retired_drivers_history if r.get("name") == driver_name), None)
+    record = retired_record_of(driver_name)
     if record and isinstance(record.get("retired_year"), int):
         return record["retired_year"]
     if record and isinstance(record.get("birth_year"), int) and isinstance(record.get("age"), int):
@@ -32970,7 +33082,7 @@ def is_retired_driver(driver_name):
     if any(p.get("name") == driver_name for p in prospects):
         return False
     return (
-        any(r.get("name") == driver_name for r in retired_drivers_history)
+        retired_record_of(driver_name) is not None
         or driver_name in driver_yearly_stats
     )
 
@@ -33029,7 +33141,7 @@ def get_driver_team_name(driver_name):
 		# A driver retired mid-season (e.g. career-ending injury) still raced
 		# for a real team this season -- show that instead of "Free Agent" so
 		# this season's standings reflect who they were actually racing for.
-		retired_record = next((r for r in retired_drivers_history if r.get("name") == driver_name), None)
+		retired_record = retired_record_of(driver_name)
 		if retired_record and retired_record.get("last_team"):
 				return retired_record["last_team"]
 		return "Free Agent"
@@ -33577,7 +33689,9 @@ def is_driver_eligible_for_cup_relief(driver_data):
 def can_prospect_switch_team_association(prospect):
     """Prospects younger than 18 cannot switch development affiliations yet
     (International Series drivers aren't in the Cup teams' pipelines)."""
-    return bool(prospect) and prospect.get("age", 99) >= MIN_CUP_DRIVER_AGE and not extra_series_of(prospect)
+    if not prospect or prospect.get("age", 99) < MIN_CUP_DRIVER_AGE:
+        return False
+    return not extra_series_of(prospect) or is_true_prospect(prospect)
 
 
 def mark_driver_as_cup_promoted(driver_data, team_data=None, seat=None):
@@ -36155,6 +36269,7 @@ def maybe_switch_team_manufacturer():
     # Give manufacturers that have joined in past years a path to add more teams.
     choices.extend([m for m in new_manufacturers_joined if m != old_manufacturer and m not in manufacturers_left_nascar])
     choices = list(dict.fromkeys(choices))
+    choices = [m for m in choices if make_has_room(m, len(get_full_time_seats(team_data)))] or choices
     if not choices:
         return None
     new_manufacturer = random.choice(choices)
@@ -36331,6 +36446,70 @@ def maybe_new_manufacturer_enters():
 
 
 
+# No make runs much more than MAX_MAKE_SHARE of the full-time cars.
+MAX_MAKE_SHARE = 0.40
+MAKE_SWITCHES_PER_OFFSEASON = 2
+
+
+def make_car_counts():
+    """{make: full-time cars} on active teams."""
+    counts = {}
+    for team_data in teams:
+        cars = 0 if team_data.get("closed") else len(get_full_time_seats(team_data))
+        if cars and team_data.get("manufacturer"):
+            counts[team_data["manufacturer"]] = counts.get(team_data["manufacturer"], 0) + cars
+    return counts
+
+
+def make_has_room(make, cars=1, leaving=None):
+    """Would `cars` more keep the make within MAX_MAKE_SHARE?"""
+    counts = make_car_counts()
+    total = sum(counts.values())
+    return not total or (counts.get(make, 0) + cars) / total <= MAX_MAKE_SHARE + 0.001
+
+
+def _switch_team_make(team_data, make):
+    old = team_data.get("manufacturer")
+    team_data["manufacturer"] = make
+    for seat in team_data.get("seats", []):
+        driver = get_driver_data(seat.get("driver", ""))
+        if driver:
+            driver["manufacturer"] = make
+    note = f"{team_data['name']} switches manufacturers from {old} to {make}."
+    record_offseason_event("manufacturer", note)
+    manufacturer_change_history.setdefault(current_year, []).append(note)
+    charter_transfer_history.setdefault(current_year, []).append(note)
+
+
+def _teams_that_can_switch(make):
+    return [t for t in teams if t.get("manufacturer") == make and not t.get("closed") and not is_user_team_data(t)
+            and not is_extra_manufacturer_factory_team(t) and get_full_time_seats(t)
+            and not any((get_driver_data(s.get("driver", "")) or {}).get("is_player") for s in t.get("seats", []))]
+
+
+def balance_manufacturers():
+    """After the offseason's manufacturer and charter moves: a make with too
+    much of the field loses a team or two to smaller ones."""
+    for _ in range(MAKE_SWITCHES_PER_OFFSEASON):
+        counts = make_car_counts()
+        total = sum(counts.values())
+        if len(counts) < 3 or not total:
+            return
+        top = max(sorted(counts), key=lambda k: counts[k])
+        over = counts[top] - MAX_MAKE_SHARE * total
+        if over < 1:
+            return
+        options = _teams_that_can_switch(top)
+        if not options:
+            return
+        # Big enough to matter, without emptying the make.
+        moving = min(options, key=lambda t: (abs(len(get_full_time_seats(t)) - min(over, 3)), t.get("car_rating", 75), t["name"]))
+        others = [m for m in counts if m != top and m not in manufacturers_left_nascar]
+        if not others:
+            return
+        _switch_team_make(moving, min(others, key=lambda m: (counts[m], m)))
+
+
 def get_active_manufacturer_counts():
     counts = {}
     for team_data in teams:
@@ -36347,6 +36526,7 @@ def choose_replacement_manufacturer_for_departing_team(team_data, departing_manu
         return None
     choices = [m for m in get_active_manufacturers() if m != departing_manufacturer]
     choices = [m for m in choices if m not in manufacturers_left_nascar]
+    choices = [m for m in choices if make_has_room(m, len(get_full_time_seats(team_data)))] or choices
     if not choices:
         return None
 
@@ -37440,6 +37620,40 @@ def maybe_announce_future_retirement_and_successor():
     return pending_announced_retirement_moves[-1]
 
 
+_promised_seats = []   # this offseason's announced successors: (team, number, driver)
+
+
+def keep_promised_seats():
+    """An announced successor starts the season in the seat he was promised,
+    whatever else the offseason did: if he ended up anywhere else, he and
+    the driver in his car trade places."""
+    for team_name, number, name in _promised_seats:
+        team_data = get_team_by_name(team_name)
+        seat = next((s for s in (team_data or {}).get("seats", []) if str(s.get("number")) == number), None)
+        if (not seat or team_data.get("closed") or is_inactive_seat(seat) or seat.get("driver") == name
+                or not get_driver_data(name) or name in get_retired_driver_names() or is_driver_injured(name)):
+            continue
+        other_team, other_seat = find_team_and_seat(name)
+        if other_team and is_user_team_data(other_team):
+            continue
+        current = seat.get("driver")
+        for t in teams:
+            for s in t.get("seats", []):
+                if s.get("driver") == name:
+                    s["driver"] = ""
+        if other_seat is not None:
+            other_seat["driver"] = current or ""
+            if current and get_driver_data(current):
+                get_driver_data(current)["manufacturer"] = other_team.get("manufacturer")
+        elif current:
+            move_driver_to_free_agent_or_prospect(current, team_name, reason="replaced")
+        seat["driver"] = name
+        if name in free_agents:
+            free_agents.remove(name)
+        remove_promoted_driver_from_prospects(name)
+        get_driver_data(name)["manufacturer"] = team_data.get("manufacturer")
+
+
 def apply_pending_announced_retirement_moves():
     """Execute previously announced final-season retirement/successor moves."""
     if not pending_announced_retirement_moves:
@@ -37460,6 +37674,7 @@ def apply_pending_announced_retirement_moves():
             event_type="announced_successor_move"
         ):
             completed.append(f"{successor_name} to {team_name} #{number}")
+            _promised_seats.append((team_name, str(number), successor_name))
         retired_driver_data = get_driver_data(driver_name)
         if retired_driver_data:
             retired_driver_data.pop("announced_final_season", None)
@@ -37907,6 +38122,7 @@ def offseason():
     heal_injuries_at_season_end()
     ensure_team_owners()
     reset_offseason_move_locks()
+    _promised_seats.clear()
     # Re-lock scripted announced-retirement moves (e.g. a driver retiring
     # next year with a named successor already committed) right away --
     # pending_announced_retirement_moves is already fully known at this
@@ -37986,6 +38202,7 @@ def offseason():
     retire_sidelined_lower_series_prospects()
     process_college_offseason()
     process_extra_series_drivers_offseason()
+    affiliate_series_prospects()
     if silly_season_enabled and not is_scripted_moves_only_offseason():
         # Prospect team-affiliation shuffling, a top prospect proactively
         # switching development affiliations, and a driver buying into
@@ -38169,6 +38386,7 @@ def offseason():
         maybe_manufacturer_poaches_team()
         # Charters a closing team couldn't sell go back to the field.
         restore_missing_charters()
+        balance_manufacturers()
         promote_driver_owner_to_declared_team_seat()
         lock_declared_driver_owner_seats()
 
@@ -38200,6 +38418,7 @@ def offseason():
         cleanup_invalid_contract_extension_events()
         cleanup_redundant_offseason_events(pre_silly_roster_snapshot)
         cleanup_invalid_contract_extension_events()
+        keep_promised_seats()
         # Absolute final guard: nothing after this should be able to leave an active
         # chartered seat blank. This catches charter vacancies created by late
         # scripted moves, duplicate-driver cleanup, or recap reconciliation.
@@ -38355,7 +38574,7 @@ def get_driver_family_links(driver_name):
     over unchanged. Sons still in the prospect pool under 17 are left out
     here too, matching the pool's own hide-until-17 rule."""
     driver = get_driver_data(driver_name)
-    retired_record = next((r for r in retired_drivers_history if r.get("name") == driver_name), None)
+    retired_record = retired_record_of(driver_name)
     prospect_record = next((p for p in prospects if p.get("name") == driver_name), None)
     own_father = None
     brothers = []
@@ -38390,6 +38609,44 @@ def get_driver_family_links(driver_name):
     return own_father, sons, brothers
 
 
+def family_links_lookup():
+    """get_driver_family_links() for going through everyone: the same
+    answers from one pass over the records."""
+    listed_by, by_father, sons_of = {}, {}, {}
+    for r in _all_family_records():
+        for b in r.get("brothers") or []:
+            listed_by.setdefault(b, []).append(r["name"])
+        if r.get("father"):
+            by_father.setdefault(r["father"], []).append(r["name"])
+    for group in (drivers, prospects, retired_drivers_history):
+        for r in group:
+            if r.get("father") and r.get("name") and (group is not prospects or r.get("age", 0) >= 17):
+                sons = sons_of.setdefault(r["father"], [])
+                if r["name"] not in sons:
+                    sons.append(r["name"])
+    prospect_by_name, driver_by_name = {}, {}
+    for r in prospects:
+        prospect_by_name.setdefault(r.get("name"), r)
+    for r in drivers:
+        driver_by_name.setdefault(r.get("name"), r)
+
+    def links(name):
+        father, brothers = None, []
+        for r in (driver_by_name.get(name), retired_record_of(name), prospect_by_name.get(name)):
+            if not r:
+                continue
+            father = father or r.get("father") or None
+            for b in r.get("brothers") or []:
+                if b not in brothers:
+                    brothers.append(b)
+        for other in listed_by.get(name, []) + (by_father.get(father, []) if father else []):
+            if other != name and other not in brothers:
+                brothers.append(other)
+        return father, list(sons_of.get(name, [])), brothers
+
+    return links
+
+
 def get_all_family_units():
     """Groups every driver/prospect/retired driver into family units by
     following father/brothers/son links (see get_driver_family_links()),
@@ -38418,8 +38675,9 @@ def get_all_family_units():
         if ra != rb:
             parent_map[ra] = rb
 
+    links = family_links_lookup()
     for name in list(all_names):
-        father, sons, brothers = get_driver_family_links(name)
+        father, sons, brothers = links(name)
         if father and father in all_names:
             union(name, father)
         for son_name in sons:
@@ -38514,7 +38772,8 @@ def get_driver_bio_info(driver_name):
         return {
             "birth_year": birth_year,
             "age": age,
-            "team": development_team if development_team.lower() != "none" else "Unsigned",
+            "team": (development_team if development_team.lower() != "none" else
+                     "Free Agent" if is_series_free_agent(prospect_record) else "Unsigned"),
             "manufacturer": prospect_record.get("manufacturer", "Unknown"),
             "number": None,
             # A W/International/Commissioner series driver (any age) or
@@ -39798,6 +40057,31 @@ def pick_country_home(country, rng):
     return region, f"{region}, {country}"
 
 
+# Now and then a new driver has two last names ("Smith-Jones"), where that's
+# done. It's worked out from the name itself, so no other random pick moves.
+HYPHENATED_NAME_CHANCE = 2   # %
+HYPHENATED_NAME_COUNTRIES = {
+    "USA", "England", "Scotland", "Wales", "Northern Ireland", "Ireland", "Canada", "Australia", "New Zealand",
+    "South Africa", "Jamaica", "Germany", "Switzerland", "Austria", "France", "Belgium", "Netherlands", "Denmark",
+    "Norway", "Sweden", "Finland", "Puerto Rico", "Philippines", "Mexico", "Spain", "Costa Rica", "Panama",
+}
+
+
+def maybe_hyphenate_name(name, last_names, taken=(), country="USA"):
+    """'Tyler Smith' -> 'Tyler Smith-Jones' for a few new drivers."""
+    first, _, last = (name or "").partition(" ") if (name or "").count(" ") == 1 else (name or "").rpartition(" ")
+    if country not in HYPHENATED_NAME_COUNTRIES or not first or not last or "-" in last:
+        return name
+    rng = random.Random(f"hyphen:{league_rng_key()}:{name}")
+    if rng.random() * 100 >= HYPHENATED_NAME_CHANCE:
+        return name
+    others = [n for n in last_names if n != last and "-" not in n and " " not in n and len(n) + len(last) <= 16]
+    if not others or " " in last or len(last) > 12:
+        return name
+    both = f"{first} {last}-{rng.choice(others)}"
+    return name if both in taken else both
+
+
 def apply_nationality(driver, country, rng, known=None):
     """Make a newly generated driver from `country`: a name common there
     (never one already used) and a home in one of its regions."""
@@ -39817,6 +40101,7 @@ def apply_nationality(driver, country, rng, known=None):
             break
     if name is None:
         name = make_unique_driver_name(f"{rng.choice(firsts)} {rng.choice(lasts)}", taken)
+    name = maybe_hyphenate_name(name, lasts, taken, country)
     old = driver.get("name")
     driver["name"] = name
     driver["home"] = home
@@ -41064,7 +41349,8 @@ def generate_extra_series_driver(key, rng):
             if candidate not in taken:
                 name = candidate
                 break
-        driver["name"] = name or make_unique_driver_name(f"{rng.choice(firsts)} {rng.choice(PROSPECT_LAST_NAMES)}")
+        driver["name"] = maybe_hyphenate_name(
+            name or make_unique_driver_name(f"{rng.choice(firsts)} {rng.choice(PROSPECT_LAST_NAMES)}"), PROSPECT_LAST_NAMES, taken)
         driver["home"] = series_generated_home(key, rng)
     else:
         apply_nationality(driver, country, rng, known=get_all_known_driver_names())
@@ -41154,6 +41440,10 @@ def ensure_extra_series_ready(key):
         for _ in range(0 if hand_made else max(0, wanted - len(pool), target - adults)):
             generate_extra_series_driver(key, rng)
         st["full_time"][current_year] = _pick_extra_full_timers(key, get_extra_series_pool(key))
+        try:
+            affiliate_series_prospects()
+        except Exception:
+            pass
     if roster == "iroc":
         return
     regulars = get_extra_series_regulars(key)
@@ -41408,6 +41698,7 @@ def build_extra_series_field(key):
     entries = sorted(regulars.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
     entries += sorted(part_timers.items(), key=lambda kv: (-kv[1].get("skill", 0), kv[0]))
     entries += list(guests.items())
+    guest_level = guest_dirt_ratings(key, regulars, guests)
     field = []
     max_field = int(get_series_setting(key, "max_field_size") or EXTRA_SERIES_MAX_FIELD_SIZE)
     iroc_numbers = iroc_field_numbers([n for n, _s in entries[:max_field]], key) if roster == "iroc" else {}
@@ -41421,8 +41712,8 @@ def build_extra_series_field(key):
             "driver": name,
             "number": number,
             "number_colors": colors or get_lower_series_fallback_colors(number, f"{key}:{name}"),
-            "skill": source.get("skill", 55),
-            "track_skill": get_lower_series_track_skill(source, track_type),
+            "skill": guest_level[name][0] if name in guest_level else source.get("skill", 55),
+            "track_skill": guest_level[name][1] if name in guest_level else get_lower_series_track_skill(source, track_type),
             "team_rating": None,
             "make": source.get("manufacturer") or get_lower_series_entry_make(name, source),
             "full_time": name in regulars,
@@ -43834,6 +44125,67 @@ def player_earn(amount, category, year=None):
         amount = amount * car_gen_factor("income")
     team["budget"] += int(amount)
     ledger_add(category, int(amount), year)
+    loan = team_loan()
+    if loan and category not in ("loan", "car_rnd"):
+        share = LOAN_BIG_REPAY_SHARE if loan > LOAN_BIG else LOAN_REPAY_SHARE
+        repay_team_loan(int(amount * share), year)
+
+
+# --- Debt ---------------------------------------------------------------------
+# A team that ends a season in debt (or asks for it sooner) gets a bank loan:
+# it covers the debt and leaves some money to run on, so the cars can keep
+# racing. Part of everything the team earns goes to paying it back, and until
+# it's paid the bank won't have the team buying cars, charters or facilities.
+LOAN_CASH = 500000
+LOAN_INTEREST = 0.08          # a season
+LOAN_REPAY_SHARE = 0.30       # of income
+LOAN_BIG = 3000000            # owing more than this...
+LOAN_BIG_REPAY_SHARE = 0.50   # ...the bank takes half
+
+
+def team_loan():
+    return int((team or {}).get("loan") or 0)
+
+
+def take_team_loan():
+    """Borrow enough to clear the debt and have LOAN_CASH in the bank.
+    Returns the amount, or 0 if the team isn't in debt."""
+    if not player_team_exists() or team.get("budget", 0) >= 0:
+        return 0
+    amount = _round_money(LOAN_CASH - team["budget"])
+    had = team_loan()
+    team["loan"] = had + amount
+    team["budget"] += amount
+    ledger_add("loan", amount)
+    add_team_news(f"The bank {'adds' if had else 'lends'} the team ${amount:,}{' to its loan' if had else ''}, "
+                  f"enough to clear its debt and keep racing. It now owes ${team['loan']:,}.")
+    return amount
+
+
+def repay_team_loan(amount, year=None):
+    """Pay some of the loan back from the budget."""
+    amount = max(0, min(int(amount), team_loan()))
+    if not amount:
+        return 0
+    team["budget"] -= amount
+    team["loan"] = team_loan() - amount
+    ledger_add("loan_repayment", -amount, year)
+    if not team["loan"]:
+        team.pop("loan", None)
+        add_team_news("The bank loan is paid off.")
+    return amount
+
+
+def team_income_last_season():
+    book = (team.get("ledger") or {}).get(str(current_year - 1)) or {}
+    return sum(v for k, v in book.items() if v > 0 and k not in ("loan", "manufacturer_deal", "car_rnd"))
+
+
+def auto_salary_cap():
+    """The most Skip Ahead pays one driver: about half of what each car
+    earns the team in a season, or an eighth of what's in the bank."""
+    cars = max(1, len(player_active_seats()))
+    return max(450000, int(team_income_last_season() / cars * 0.5), int(team.get("budget", 0) / cars * 0.12))
 
 
 # --- Valuations ---------------------------------------------------------------
@@ -44073,6 +44425,9 @@ def _ensure_driver_is_cup_driver(name):
     prospect["former_prospect"] = True
     prospect["cup_promoted"] = True
     prospect["cup_promotion_year"] = current_year
+    if prospect.get("series_only"):
+        prospect["former_series"] = prospect.pop("series_only")
+        prospect.pop("series_full_time", None)
     drivers.append(prospect)
     ensure_driver_records(name)
     if name in free_agents:
@@ -44526,6 +44881,8 @@ def player_people_new_season():
             elif cc["age"] > 58:
                 cc[key] = max(40, cc.get(key, 60) - rng.choice([0, 1, 2]))
     team["talks"] = {}
+    if team_loan():
+        team["loan"] = int(team["loan"] * (1 + LOAN_INTEREST))
     sponsors_new_season()
     dev_people_new_season()
     car_dev_new_season()
@@ -44771,7 +45128,7 @@ def dev_asking_terms(name):
     if signed:
         return None, None, signed
     p = next((x for x in prospects if x.get("name") == name), None)
-    if not p or p.get("series_only"):
+    if not p or (p.get("series_only") and not is_true_prospect(p)):
         return None, None, "Not available."
     lo_hi = scouted_potential_range(p) or (p.get("skill", 60), p.get("skill", 60))
     need = required_appeal((lo_hi[0] + lo_hi[1]) / 2) - 10
@@ -44911,6 +45268,8 @@ def auto_keep_player_people():
         salary = max(_round_money(driver_market_value(name)), c.get("salary", 0))
         if team.get("budget", 0) < salary // 4:
             continue
+        if team_loan() and salary > auto_salary_cap():
+            continue  # can't afford him while there's a loan to pay
         seat = player_seat_for_driver(name)
         if seat is not None:
             sign_player_driver(name, seat, salary, _preferred_years(d.get("age", 30)))
@@ -46519,6 +46878,25 @@ def extra_series_cup_star_guests(key, taken):
     return out
 
 
+def guest_dirt_ratings(key, regulars, guests):
+    """{guest: (skill, track skill)} for the Dirt Series: a star from the
+    pavement series is up against people who do this every night, so he
+    races like one of its good regulars: a little better or worse by how he
+    is on short tracks, never better than his own ratings."""
+    if not guests or not (extra_series_defs.get(key) or {}).get("cup_star_guest_chance") or len(regulars) < 5:
+        return {}
+    skills = sorted((s.get("skill", 55) for s in regulars.values()), reverse=True)
+    tracks = sorted((get_lower_series_track_skill(s, DIRT_TRACK_TYPE) for s in regulars.values()), reverse=True)
+    half = max(3, len(regulars) // 2)
+    skill, track = sum(skills[:half]) / half, sum(tracks[:half]) / half
+    out = {}
+    for name, source in guests.items():
+        feel = max(-7.0, min(4.0, (source.get("short_track", 75) - 88) * 0.4))
+        out[name] = (min(source.get("skill", 55), round(skill + feel / 2, 1)),
+                     min(get_lower_series_track_skill(source, DIRT_TRACK_TYPE), round(track + feel, 1)))
+    return out
+
+
 def repair_mansfield_dirt():
     """NMBeta 0.0.5.3: Mansfield is a dirt track (saves from before)."""
     for pool in (schedule, potential_races, street_courses):
@@ -46763,11 +47141,63 @@ def is_olympics(key):
 
 
 
+def series_feeds_cup(key):
+    """A U.S. development series with its own regulars (ARCA East, West and
+    Midwest, the CARS Tours, the Modified Tour, the Dirt Series, the
+    player's own): its young drivers are NASCAR prospects, and the ones 25
+    and up are free agents. (Not the W, Senior and College Series.)"""
+    d = (extra_series_defs or {}).get(key) or {}
+    return bool(d) and d.get("category") not in ("international", "tournament") and not extra_series_roster(key)
+
+
 def is_true_prospect(p):
-    """A NASCAR prospect: in the prospect pool, 25 or younger, and not a
-    driver of the W/International/standalone/Commissioner series (those
-    live in the same pool at any age)."""
-    return isinstance(p, dict) and not p.get("series_only") and (p.get("age") or 0) <= 25
+    """A NASCAR prospect: in the prospect pool and 25 or younger; a driver
+    of a development series is one until he's 25. (The W and International
+    Series' drivers live in the same pool at any age.)"""
+    if not isinstance(p, dict):
+        return False
+    if p.get("series_only"):
+        return series_feeds_cup(p["series_only"]) and (p.get("age") or 0) < 25
+    return (p.get("age") or 0) <= 25
+
+
+def is_series_free_agent(p):
+    """A development series driver of 25 or more: races there on his own,
+    and any Cup team can sign him."""
+    return (isinstance(p, dict) and bool(p.get("series_only")) and series_feeds_cup(p["series_only"])
+            and (p.get("age") or 0) >= 25)
+
+
+SERIES_PROSPECT_TEAM_CHANCE = 45   # %: as many as in the ARCA Series
+
+
+def affiliate_series_prospects():
+    """The development series' prospects sign with Cup organizations, about
+    as many as in the ARCA Series (each driver is looked at once; after that
+    it's the offseason's affiliation moves). His make decides the team, so
+    nobody changes cars. At 25 the affiliation ends."""
+    mine = set(player_dev_prospect_names())
+    by_make = {}
+    for t in get_active_prospect_pipeline_teams():
+        by_make.setdefault(t.get("manufacturer"), []).append(t)
+    for p in prospects:
+        if not p.get("series_only") or p.get("name") in mine or p.get("is_player") or not series_feeds_cup(p["series_only"]):
+            continue
+        if is_series_free_agent(p):
+            if normalize_prospect_team_name(p).lower() != "none":
+                p["team"] = "None"
+            continue
+        if p.get("affiliation_set"):
+            continue
+        p["affiliation_set"] = True
+        options = by_make.get(p.get("manufacturer")) or []
+        if normalize_prospect_team_name(p).lower() != "none" or not options:
+            continue
+        rng = random.Random(f"series-affiliation:{league_rng_key()}:{p.get('name')}")
+        # The better ones get noticed first.
+        chance = SERIES_PROSPECT_TEAM_CHANCE + max(-15, min(20, (p.get("skill", 57) - 57) * 2))
+        if rng.random() * 100 < chance:
+            p["team"] = rng.choices(options, weights=[max(1, t.get("car_rating", 75) - 60) for t in options])[0].get("name", "None")
 
 
 
@@ -50353,7 +50783,7 @@ def _retired_owner_entries(exclude):
         for name in get_team_driver_owner_names(t):
             if name in exclude or name in out or get_driver_data(name):
                 continue
-            rec = next((r for r in retired_drivers_history if r.get("name") == name), None)
+            rec = retired_record_of(name)
             if not rec:
                 continue
             by = rec.get("birth_year")
@@ -50364,7 +50794,7 @@ def _retired_owner_entries(exclude):
 
 
 def _retired_source(name):
-    rec = next((r for r in retired_drivers_history if r.get("name") == name), None) or {}
+    rec = retired_record_of(name) or {}
     src = dict(rec)
     src.setdefault("skill", 70)
     src["skill"] = max(55, int(src.get("skill") or 70) - 4)
@@ -51424,7 +51854,7 @@ def compact_past_seasons(before_year):
             y = int(year) if str(year).isdigit() else None
             if y is None or y >= before_year:
                 continue
-            tag = (id(store), y, id(season))
+            tag = (y, id(season))   # (some stores are built anew on every call)
             if tag in _COMPACTED_YEARS:
                 continue
             _compact(season)
@@ -52522,7 +52952,7 @@ def mpd_years(driver_name):
 def _driver_record_any(name):
     return (get_driver_data(name)
             or next((p for p in prospects if p.get("name") == name), None)
-            or next((r for r in retired_drivers_history if r.get("name") == name), None) or {})
+            or retired_record_of(name) or {})
 
 
 def _popularity_charisma(name):
@@ -52664,7 +53094,8 @@ def update_popularity_and_vote_mpd(year):
         target = _popularity_target(name, year)
         pop = driver_popularity.get(name)
         if pop is None:
-            pop = target * 0.75
+            # New to Cup: some of his fans come along.
+            pop = max(target * 0.75, min(target, series_fan_base(name) * 0.7))
         elif target > pop:
             pop += (target - pop) * 0.4
         else:
@@ -52720,7 +53151,7 @@ PERSONALITY_TRAITS = [
     ("technical", "Technical Knowledge"), ("adaptability", "Adaptability"),
 ]
 PERSONALITY_KEYS = [k for k, _l in PERSONALITY_TRAITS]
-PERSONALITY_WEIGHTS = [1, 12, 22, 35, 22, 8]
+PERSONALITY_WEIGHTS = [1, 7, 20, 38, 24, 10]
 PERSONALITY_MAX_SKILL_EFFECT = 1.0
 # Lowest fan base for each popularity level 1-5, and the fan base the Editor
 # gives a level.
@@ -52747,7 +53178,7 @@ def _new_personality(record):
         if family and rng.random() < 0.4:
             values[i] = max(1, min(5, driver_personality[family[0]][i] + rng.choice((-1, 0, 0, 1))))
         elif key in ("leadership", "technical"):
-            if age < 23 and values[i] >= 2 and rng.random() < 0.5:
+            if age < 23 and values[i] >= 2 and rng.random() < 0.3:
                 values[i] -= 1
             elif age >= 33 and 1 <= values[i] <= 4 and rng.random() < 0.4:
                 values[i] += 1
@@ -52755,8 +53186,26 @@ def _new_personality(record):
     return values + [round(max(-12.0, min(12.0, charisma)), 2)]
 
 
+PERSONALITY_VERSION = 2
+personality_version = 0   # 2: ratings drawn a little higher (0.0.18.7)
+
+
 def ensure_personalities():
     """Ratings for everyone who has none yet (new drivers, older saves)."""
+    global personality_version
+    if personality_version < PERSONALITY_VERSION:
+        if driver_personality:
+            # An older save: the drivers outside Cup get the lift the new
+            # ones start with.
+            cup = set(get_cup_seat_holder_names())
+            for name, row in driver_personality.items():
+                if name in cup:
+                    continue
+                rng = random.Random(f"personality-lift:{league_rng_key()}:{name}")
+                for i in range(len(PERSONALITY_KEYS)):
+                    if 1 <= row[i] <= 2 and rng.random() < 0.3:
+                        row[i] += 1
+        personality_version = PERSONALITY_VERSION
     for record in list(drivers) + list(prospects):
         name = record.get("name")
         if name and name not in driver_personality:
@@ -52778,13 +53227,30 @@ def _trait(name, key):
     return personality(name, key) - 3 if name else 0
 
 
+def series_fan_base(name):
+    """0-100 for a driver outside Cup, with the fans of the series he races:
+    Average for most, more or less with his personality, his family and how
+    much he's been winning."""
+    wins = 0
+    for key in ALL_LOWER_SERIES_KEYS:
+        by_year = lower_series_standings_dict(key) or {}
+        for year in (current_year, current_year - 1):
+            wins += ((by_year.get(year) or {}).get(name) or {}).get("wins", 0) or 0
+    own = random.Random(f"series-fans:{league_rng_key()}:{name}").gauss(0, 9)
+    pop = (47 + own + _popularity_charisma(name) * 1.4 + _family_appeal(name) * 0.8 + min(12, wins * 2.5)
+           - _off_track_grudge(name, current_year))
+    return max(2.0, min(95.0, pop))
+
+
 def popularity_level(name):
-    """0-5 from his fan base; a driver outside Cup has only what his family
-    and personality bring."""
+    """0-5 from his fan base: the Cup fans' for a Cup regular, his own
+    series' for everyone else (or what he had in Cup, if that's more)."""
     ensure_mpd_history()
     seed_driver_popularity()
     pop = driver_popularity.get(name)
-    if pop is None:
+    if name not in get_full_time_cup_seat_holder_names():
+        pop = max(pop or 0, series_fan_base(name))
+    elif pop is None:
         pop = _popularity_target(name, current_year) * 0.75
     return sum(pop >= floor for floor in POPULARITY_LEVEL_FLOORS)
 
@@ -52794,7 +53260,16 @@ def set_personality(name, key, value):
     value = max(0, min(5, int(value)))
     if key == "popularity":
         if popularity_level(name) != value:
-            driver_popularity[name] = float(POPULARITY_LEVEL_VALUES[value])
+            if name in get_full_time_cup_seat_holder_names():
+                driver_popularity[name] = float(POPULARITY_LEVEL_VALUES[value])
+                return
+            # Outside Cup it comes from his personality: set that to match.
+            driver_popularity.pop(name, None)
+            personality(name, "loyalty")   # (makes sure he has a row)
+            if name in driver_personality:
+                row = driver_personality[name]
+                row[-1] = 0
+                row[-1] = round((POPULARITY_LEVEL_VALUES[value] - series_fan_base(name)) / 1.4, 2)
         return
     personality(name, key)
     if name in driver_personality:

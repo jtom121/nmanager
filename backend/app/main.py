@@ -17,6 +17,7 @@ upgrade shop -- see PLAN.md. The user starts a league, watches race weekends
 play out, runs full offseason/silly season, and can dig through league
 history. Save/load lets them keep multiple league "saves" going.
 """
+import copy
 import pickle
 from contextlib import contextmanager
 
@@ -276,8 +277,8 @@ def league_export():
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        dumped = state.snapshot_state()
-    return state.export_league_bundle(dumped)
+        # Only the bundle is copied (a long league's whole history isn't).
+        return copy.deepcopy(state.export_league_bundle(state.dump_state()))
 
 
 @app.get("/api/menu-state")
@@ -730,6 +731,16 @@ def team_resign_crew_chief(req: ResignCrewChiefRequest):
 class SponsorRequest(BaseModel):
     car_number: str
     name: Optional[str] = None
+
+
+@app.post("/api/team/take-loan")
+def team_take_loan():
+    return _team_action(api.api_take_loan)
+
+
+@app.post("/api/team/repay-loan")
+def team_repay_loan():
+    return _team_action(api.api_repay_loan)
 
 
 @app.post("/api/team/sign-sponsor")
@@ -2117,6 +2128,14 @@ def history_misc_grand_slams():
     with game_lock:
         state.load_state(CURRENT_STATE)
         return api.api_misc_grand_slams()
+
+
+@app.get("/api/history/misc/six-degrees")
+def history_misc_six_degrees(first: Optional[str] = None, second: Optional[str] = None):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_misc_six_degrees(first, second)
 
 
 @app.get("/api/history/misc/families")

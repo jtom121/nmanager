@@ -595,7 +595,7 @@ def api_view_prospects():
     # Prospects are 17-25. The W Series', International Series' and the
     # Commissioner's series' drivers live in the same pool at any age (they
     # aren't graduated at 25), so the older ones aren't listed here.
-    visible_prospects = [p for p in engine.prospects if 17 <= p.get("age", 99) <= 25]
+    visible_prospects = [p for p in engine.prospects if 17 <= p.get("age", 99) <= 25 and not engine.is_series_free_agent(p)]
     visible_prospects.sort(
         key=lambda p: (p.get("skill", 0), p.get("age", 99), p.get("name", "")),
         reverse=True,
@@ -629,7 +629,8 @@ def _prospect_series_label(p):
 def api_view_free_agents():
     seen = set()
     rows = []
-    for driver_name in engine.free_agents:
+    # With the 25-and-ups of the development series (ARCA East and so on).
+    for driver_name in list(engine.free_agents) + [p.get("name") for p in engine.prospects if engine.is_series_free_agent(p)]:
         if not driver_name or driver_name in seen:
             continue
         seen.add(driver_name)
@@ -643,7 +644,7 @@ def api_view_free_agents():
             "rating": driver_data.get("skill"),
             "age": driver_data.get("age"),
             "manufacturer": driver_data.get("manufacturer", "N/A"),
-            "series": engine.get_lower_series_name(driver_data.get("skill", 0)),
+            "series": _prospect_series_label(driver_data),
             "wins": engine.career_stats.get(driver_name, {}).get("wins", 0),
             "starts": engine.career_stats.get(driver_name, {}).get("starts", 0),
         })
@@ -3406,6 +3407,7 @@ def api_run_silly_season():
     # The player's team: crew chiefs credited, rival offers matched or
     # lost, and expiring contracts end -- before the AI's Silly Season,
     # so drivers who leave are on the market for it.
+    engine.take_team_loan()   # (only if it's in debt)
     engine.crew_chief_season_results(completed_year)
     engine.player_people_season_end(completed_year)
     engine.resolve_poach_deals()
@@ -3651,6 +3653,36 @@ def _skip_new_session(mode, **target):
     }
 
 
+def auto_staff_player_team():
+    """Skip Ahead, once a new season starts: an empty car gets the best
+    driver the team can afford, and a car without a crew chief gets one."""
+    if engine.team is None or not engine.player_team_exists():
+        return
+    cap = engine.auto_salary_cap()
+    for seat in list(engine.player_active_seats()):
+        budget = engine.team.get("budget", 0)
+        if not seat.get("driver") and budget > 0:
+            market = [d for d in (api_driver_market() or {}).get("drivers") or []
+                      if d["type"] == "free_agent" and d["interested"] and d["cup_eligible"] and not d["injured"]
+                      and not d["stake_demand"] and d["age"] < 43
+                      and d["asking_salary"] <= cap and d["asking_salary"] // 4 <= budget]
+            if market:
+                best = max(market, key=lambda d: (d["skill"] or 0, -d["asking_salary"], d["name"]))
+                years = min(2, best["asking_years"])
+                salary = engine._round_money(best["asking_salary"] * engine._years_premium(years, best["asking_years"]))
+                result, _err = api_negotiate_driver(best["name"], seat.get("number"), salary, years)
+                if (result or {}).get("result") == "accepted":
+                    engine.add_team_news(f"Skip Ahead signed {best['name']} for the empty #{seat.get('number')}.")
+        if seat.get("driver") and not (engine.team.get("crew_chiefs") or {}).get(engine._car_key(seat)):
+            options = []
+            for cc in engine.ensure_crew_chief_market():
+                salary, _years, _note = engine.crew_chief_asking_terms(cc)
+                if salary and salary <= max(200000, cap // 2):
+                    options.append((engine.crew_chief_overall(cc), cc["id"]))
+            if options:
+                api_hire_crew_chief(max(options, key=lambda o: (o[0], str(o[1])))[1], seat.get("number"))
+
+
 def _skip_run_offseason(session):
     year_completed = engine.current_year
     # Nobody's at the desk during Skip Ahead: keep the player's team
@@ -3658,6 +3690,7 @@ def _skip_run_offseason(session):
     engine.auto_keep_player_people()
     engine.auto_handle_sponsors()
     result = api_run_silly_season()
+    auto_staff_player_team()
     engine.auto_handle_sponsors(new_season=True)
     session["season_recaps"].append({"year": year_completed, "recap": result["season_recap"]})
 
@@ -6039,7 +6072,9 @@ def _team_prospect_rows(team_data):
             continue
         name = p.get("name")
         series_key, number, colors = engine.get_driver_current_lower_series_number(name)
-        if series_key in engine.LOWER_SERIES_KEYS:
+        if p.get("series_only"):
+            series = engine.get_series_name(p["series_only"])
+        elif series_key in engine.LOWER_SERIES_KEYS:
             series = engine.LOWER_SERIES_LABELS[series_key]
         else:
             series = engine.get_lower_series_name(p.get("skill", 0))
@@ -7075,6 +7110,172 @@ def api_misc_disqualifications(all_series=False):
     return _misc_series_rows(rows, all_series)
 
 
+# --- Six Degrees: the shortest chain between any two Cup drivers --------------
+
+def _degree_links():
+    """{driver: {other: link}} for every way two Cup drivers are tied: family,
+    a fight, teammates, one taking over the other's ride, or finishing 1-2 in
+    a race (a weaker tie: it's only used when it shortens the chain by more
+    than a little). And {driver: [seasons]}."""
+    links, seasons, mates, rides = {}, {}, {}, {}
+
+    def tie(a, b, kind, cost, **info):
+        if not a or not b or a == b or a not in seasons or b not in seasons:
+            return
+        old = links.setdefault(a, {}).get(b)
+        if old and (old["cost"], old["rank"]) <= (cost, DEGREE_KINDS.index(kind)):
+            return
+        link = {"kind": kind, "cost": cost, "rank": DEGREE_KINDS.index(kind), **info}
+        links[a][b] = link
+        links.setdefault(b, {})[a] = link
+
+    by_team, by_car = {}, {}
+
+    def ran(name, year, team, number):
+        seasons.setdefault(name, []).append(year)
+        if team and team not in ("Free Agent", "None", "N/A", "??"):
+            by_team.setdefault((year, team), set()).add(name)
+            if number not in (None, ""):
+                by_car.setdefault((team, str(number)), {}).setdefault(year, []).append(name)
+
+    for name, years in engine.driver_yearly_stats.items():
+        for year, row in (years or {}).items():
+            if isinstance(row, dict) and row.get("starts", 0) >= 3 and int(year) < engine.current_year:
+                ran(name, int(year), row.get("team"), row.get("number"))
+    for team_data in engine.teams:
+        for seat in [] if team_data.get("closed") else team_data.get("seats", []):
+            if seat.get("driver") and engine.is_full_time_seat(seat):
+                ran(seat["driver"], engine.current_year, team_data.get("name"), seat.get("number"))
+    for (year, team), names in by_team.items():
+        for a in names:
+            for b in names:
+                if a < b:
+                    mates.setdefault((a, b), {}).setdefault(team, []).append(year)
+    for (team, number), years in by_car.items():
+        for year, after in years.items():
+            for a in years.get(year - 1) or []:
+                for b in after:
+                    if a not in after and b not in years[year - 1]:
+                        rides.setdefault((a, b), (team, number, year))
+    lookup = engine.family_links_lookup()
+    for name in list(seasons):
+        father, _sons, brothers = lookup(name)
+        if father:
+            tie(name, father, "family", 10, child=name, parent=father)
+        for other in brothers:
+            tie(name, other, "family", 10)
+    for fight in api_misc_post_race_fights():
+        names = [c["driver"] for c in fight["drivers"]]
+        if len(names) == 2:
+            tie(*names, "fight", 10, year=fight["year"], race=fight["race"])
+    for (a, b), teams_shared in mates.items():
+        team, years = max(teams_shared.items(), key=lambda kv: (len(kv[1]), max(kv[1])))
+        tie(a, b, "teammates", 10, team=team, years=sorted(years))
+    for (a, b), (team, number, year) in rides.items():
+        tie(a, b, "ride", 10, team=team, number=number, year=year, before=a, after=b)
+    for item in engine.get_completed_race_stream():
+        race = item.get("race") or {}
+        top = [r.get("driver") for r in (race.get("results") or [])[:2]]
+        if len(top) == 2:
+            tie(*top, "one_two", 14, year=item["year"], race=race.get("race_name") or race.get("track"), winner=top[0])
+    return links, seasons
+
+
+DEGREE_KINDS = ["family", "fight", "teammates", "ride", "one_two"]
+
+
+def _year_spans(years):
+    spans = []
+    for y in sorted(set(years)):
+        if spans and spans[-1][1] == y - 1:
+            spans[-1][1] = y
+        else:
+            spans.append([y, y])
+    return ", ".join(str(a) if a == b else f"{a}\u2013{b}" for a, b in spans)
+
+
+def _degree_text(link, a, b):
+    """How a (above) is tied to b (below) in the chain."""
+    kind = link["kind"]
+    if kind == "family":
+        if link.get("child"):
+            child = link["child"]
+            word = "daughter" if engine.get_driver_gender(child) == "female" else "son"
+            return f"{child} is {link['parent']}'s {word}"
+        both = {engine.get_driver_gender(a), engine.get_driver_gender(b)}
+        return "Sisters" if both == {"female"} else "Brothers" if both == {"male"} else "Brother and sister"
+    if kind == "fight":
+        return f"After the {link['year']} {link['race']}"
+    if kind == "teammates":
+        return f"At {link['team']}, {_year_spans(link['years'])}"
+    if kind == "ride":
+        return f"{link['after']} took over {link['before']}'s #{link['number']} at {link['team']} in {link['year']}"
+    loser = b if link["winner"] == a else a
+    return f"{link['winner']} beat {loser} for the win in the {link['year']} {link['race']}"
+
+
+def api_misc_six_degrees(first=None, second=None):
+    """The shortest chain between two Cup drivers. Without names: the drivers
+    to pick from, and a chain between two from far apart to start with."""
+    import heapq
+    links, seasons = _degree_links()
+    names = sorted(seasons)
+    if len(names) < 2:
+        return {"drivers": [], "chain": None}
+    find = {n.lower(): n for n in names}
+    asked = first or second
+    if asked:
+        missing = [x for x in (first, second) if (x or "").strip().lower() not in find]
+        if missing:
+            return {"drivers": names, "chain": None,
+                    "message": f"{missing[0]} hasn't raced in the Cup Series in this league." if (missing[0] or "").strip() else "Pick two drivers."}
+        first, second = find[first.strip().lower()], find[second.strip().lower()]
+    else:
+        rng = random.Random()
+        order = sorted(names, key=lambda n: (min(seasons[n]), n))
+        edge = max(1, len(order) // 5)
+        first, second = rng.choice(order[:edge]), rng.choice(order[-edge:])
+        while second == first:
+            second = rng.choice(order)
+    dist, back, steps = {first: 0}, {}, {first: 0}
+    queue = [(0, first)]
+    while queue:
+        d, at = heapq.heappop(queue)
+        if d > dist[at]:
+            continue
+        for other, link in links.get(at, {}).items():
+            nd = d + link["cost"]
+            if nd < dist.get(other, 1 << 30):
+                dist[other], back[other], steps[other] = nd, at, steps[at] + 1
+                heapq.heappush(queue, (nd, other))
+    others = [n for n in steps if n != first]
+    if not asked and second not in dist and others:
+        second = random.choice(others)   # (surprises can always be linked)
+    far = max(others, key=lambda n: (steps[n], n)) if others else None
+    out = {"drivers": names, "first": first, "second": second, "chain": None,
+           "reach": {"within": sum(steps[n] <= 6 for n in others), "total": len(names) - 1,
+                     "average": round(sum(steps[n] for n in others) / len(others), 1) if others else None,
+                     "farthest": far, "farthest_steps": steps.get(far)}}
+    if second not in dist:
+        out["message"] = f"There's nothing linking {first} and {second} yet. Give the league a little time."
+        return out
+    path = [second]
+    while path[-1] != first:
+        path.append(back[path[-1]])
+    path.reverse()
+    chain = []
+    for i, name in enumerate(path):
+        number, colors = engine.get_display_number_and_colors(name)
+        stats = engine.career_stats.get(name) or (engine.retired_record_of(name) or {}).get("stats") or {}
+        link = links[name][path[i + 1]] if i + 1 < len(path) else None
+        chain.append({"name": name, "number": number, "number_colors": colors, "years": _year_spans(seasons[name]) if len(_year_spans(seasons[name])) < 14
+                      else f"{min(seasons[name])}\u2013{max(seasons[name])}",
+                      "wins": stats.get("wins", 0), "titles": stats.get("championships", 0),
+                      "link": {"kind": link["kind"], "text": _degree_text(link, name, path[i + 1])} if link else None})
+    out["chain"] = chain
+    return out
+
+
 def api_misc_post_race_fights(all_series=False):
     """Every post-race fight on pit road (the FIGHT line in a Cup race's
     Race Events), oldest first. Only races run since fights were added
@@ -7227,10 +7428,7 @@ def api_misc_families():
             # Same pattern api_driver_lookup() already uses.
             stats = engine.career_stats.get(name)
             if not stats:
-                for retired in engine.retired_drivers_history:
-                    if retired.get("name") == name:
-                        stats = retired.get("stats", {})
-                        break
+                stats = (engine.retired_record_of(name) or {}).get("stats", {})
             stats = stats or {}
             number, number_colors = engine.get_display_number_and_colors(name)
             row = {
@@ -7377,6 +7575,24 @@ def api_all_time_records():
         {"driver": "Kyle Busch",       "age": 20, "year": 2005, "race": "Auto Club 400"},
         {"driver": "Donald Thomas",    "age": 20, "year": 1952, "race": "Lakewood"},
         {"driver": "Fireball Roberts", "age": 21, "year": 1950, "race": "Occoneechee"},
+        # Real first wins, so a driver still racing isn't listed by his
+        # first win of this league.
+        {"driver": "Justin Haley",     "age": 20, "year": 2019, "race": "Daytona 400"},
+        {"driver": "Richard Petty",    "age": 22, "year": 1960, "race": "Charlotte Fairgrounds"},
+        {"driver": "Bobby Hillin Jr.", "age": 22, "year": 1986, "race": "Talladega 500"},
+        {"driver": "Jeff Gordon",      "age": 22, "year": 1994, "race": "World 600"},
+        {"driver": "Brian Vickers",    "age": 22, "year": 2006, "race": "Talladega 500"},
+        {"driver": "Chase Elliott",    "age": 22, "year": 2018, "race": "Watkins Glen"},
+        {"driver": "Erik Jones",       "age": 22, "year": 2018, "race": "Daytona 400"},
+        {"driver": "William Byron",    "age": 22, "year": 2020, "race": "Daytona 400"},
+        {"driver": "Cole Custer",      "age": 22, "year": 2020, "race": "Kentucky 400"},
+        {"driver": "Kurt Busch",       "age": 23, "year": 2002, "race": "Bristol 500"},
+        {"driver": "Ryan Blaney",      "age": 23, "year": 2017, "race": "Pocono 400"},
+        {"driver": "Austin Cindric",   "age": 23, "year": 2022, "race": "Daytona 500"},
+        {"driver": "Harrison Burton",  "age": 23, "year": 2024, "race": "Daytona 400"},
+        {"driver": "Kyle Larson",      "age": 24, "year": 2016, "race": "Michigan 400"},
+        {"driver": "Denny Hamlin",     "age": 25, "year": 2006, "race": "Pocono 500"},
+        {"driver": "Brad Keselowski",  "age": 25, "year": 2009, "race": "Talladega 500"},
     ]
 
     SEED_OLDEST = [
@@ -7385,6 +7601,16 @@ def api_all_time_records():
         {"driver": "Mark Martin",   "age": 50, "year": 2009, "race": "New Hampshire 301"},
         {"driver": "Bobby Allison", "age": 50, "year": 1988, "race": "Daytona 500"},
         {"driver": "Dale Earnhardt","age": 49, "year": 2000, "race": "Talladega 500"},
+        {"driver": "Bill Elliott",  "age": 48, "year": 2003, "race": "Rockingham 400"},
+        {"driver": "Dale Jarrett",  "age": 48, "year": 2005, "race": "Talladega 500"},
+        {"driver": "Richard Petty", "age": 47, "year": 1984, "race": "Firecracker 400"},
+        {"driver": "Geoff Bodine",  "age": 47, "year": 1996, "race": "Watkins Glen"},
+        {"driver": "Rusty Wallace", "age": 47, "year": 2004, "race": "Martinsville 500"},
+        {"driver": "Terry Labonte", "age": 46, "year": 2003, "race": "Southern 500"},
+        {"driver": "Kevin Harvick", "age": 46, "year": 2022, "race": "Richmond 400"},
+        {"driver": "Cale Yarborough", "age": 46, "year": 1985, "race": "Charlotte 500"},
+        {"driver": "Ricky Rudd",    "age": 45, "year": 2002, "race": "Sonoma"},
+        {"driver": "Jeff Gordon",   "age": 44, "year": 2015, "race": "Martinsville 500"},
     ]
 
     # ── Sim-generated data ───────────────────────────────────────────────────
@@ -7511,9 +7737,9 @@ def api_all_time_records():
     for r in engine.retired_drivers_history:
         all_driver_data.setdefault(r["name"], r)
 
-    sim_youngest, sim_oldest = [], []
+    sim_youngest = []
     races = engine.get_completed_race_stream()
-    seen_youngest, seen_oldest = set(), set()
+    seen_youngest, latest_win = set(), {}
     for item in races:
         winner = item["race"].get("winner")
         year = item["year"]
@@ -7522,19 +7748,18 @@ def api_all_time_records():
         d = all_driver_data.get(winner)
         if not d:
             continue
-        birth_year = d.get("birth_year") or (engine.current_year - d.get("age", 0))
-        if not birth_year:
+        win_age = _age_in_year(winner, year) or _age_from_record(d, year)
+        if not win_age or not 14 <= win_age <= 75:
             continue
-        win_age = year - birth_year
         race_name = item["race"].get("race_name") or item["race"].get("track", "Unknown")
         entry = {"driver": winner, "age": win_age, "year": year, "race": race_name}
         if winner not in seen_youngest:
             sim_youngest.append(entry)
             seen_youngest.add(winner)
-        if winner not in seen_oldest:
-            sim_oldest.append(entry)
-            seen_oldest.add(winner)
+        # His oldest is his latest.
+        latest_win[winner] = entry
 
+    sim_oldest = list(latest_win.values())
     sim_youngest.sort(key=lambda x: x["age"])
     sim_oldest.sort(key=lambda x: x["age"], reverse=True)
 
@@ -7543,14 +7768,14 @@ def api_all_time_records():
     for row in sim_youngest:
         if row["driver"] not in merged_y or row["age"] < merged_y[row["driver"]]["age"]:
             merged_y[row["driver"]] = row
-    youngest_winners = sorted(merged_y.values(), key=lambda x: x["age"])[:10]
+    youngest_winners = sorted(merged_y.values(), key=lambda x: (x["age"], x["year"]))[:15]
 
     # Merge oldest: seed + sim, keep oldest age per driver
     merged_o = {row["driver"]: row.copy() for row in SEED_OLDEST}
     for row in sim_oldest:
         if row["driver"] not in merged_o or row["age"] > merged_o[row["driver"]]["age"]:
             merged_o[row["driver"]] = row
-    oldest_winners = sorted(merged_o.values(), key=lambda x: x["age"], reverse=True)[:10]
+    oldest_winners = sorted(merged_o.values(), key=lambda x: (-x["age"], x["year"]))[:15]
 
     # Most championships in every other series (National, Truck, ARCA, EV,
     # International, W, Senior, IROC, Commissioner-made...).
@@ -7895,7 +8120,7 @@ def api_resign_crew_chief(car_number, salary, years):
     if not (1 <= years <= 4):
         return None, "Crew chief deals run 1 to 4 seasons."
     if engine.team.get("budget", 0) < 0:
-        return None, "Your team is in debt. Clear it before signing anyone."
+        return None, "Your team is in debt. Take a bank loan on the My Team page, or clear it before signing anyone."
     talks = engine.team.setdefault("talks", {})
     key = f"cc:{cc.get('id')}"
     week = [engine.current_year, engine.current_race]
@@ -7999,6 +8224,7 @@ LEDGER_LABELS = {
     "development_salaries": "Development program", "transfer_fees": "Release fees",
     "manufacturer_support": "Manufacturer support", "manufacturer_deal": "Manufacturer deal",
     "sponsor_appearance": "Sponsor appearances", "sponsorship": "Sponsors", "sponsor_bonuses": "Sponsor win bonuses",
+    "loan": "Bank loan", "loan_repayment": "Loan repayment",
     "logistics": "Travel & logistics", "car_parts": "Car parts", "car_rnd": "R&D projects", "facilities": "Facilities", "facility_upkeep": "Facility upkeep",
 }
 
@@ -8066,6 +8292,9 @@ def api_team_status():
         "expiring": expiring,
         "year": engine.current_year,
         "in_debt": engine.team.get("budget", 0) < 0,
+        "loan": engine.team_loan(),
+        "loan_repay_share": round(100 * (engine.LOAN_BIG_REPAY_SHARE if engine.team_loan() > engine.LOAN_BIG else engine.LOAN_REPAY_SHARE)),
+        "loan_offer": max(0, engine._round_money(engine.LOAN_CASH - engine.team.get("budget", 0))) if engine.team.get("budget", 0) < 0 else 0,
         "development": _dev_rows(),
         "dev_max": engine.DEV_PROGRAM_MAX,
         "preview": engine.player_offseason_preview(),
@@ -8076,9 +8305,35 @@ def api_team_status():
     }
 
 
+def _loan_blocks():
+    if engine.team_loan():
+        return f"The bank won't allow it until your loan (${engine.team_loan():,}) is paid off."
+    return None
+
+
+def api_take_loan():
+    """In debt: borrow enough to clear it and keep running."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    if not engine.take_team_loan():
+        return None, "The bank only lends to a team that's in debt."
+    return api_team_status(), None
+
+
+def api_repay_loan():
+    """Pay back as much of the loan as the budget covers."""
+    if engine.team is None:
+        return None, "No player team exists yet."
+    if not engine.team_loan():
+        return None, "There's no loan to pay back."
+    if not engine.repay_team_loan(engine.team.get("budget", 0)):
+        return None, "There's no money to pay it back with."
+    return api_team_status(), None
+
+
 def _require_money(cost):
     if engine.team.get("budget", 0) < 0:
-        return "Your team is in debt. Clear it before spending more."
+        return "Your team is in debt. Take a bank loan on the My Team page, or clear it before spending more."
     if engine.team.get("budget", 0) < cost:
         return f"Not enough money. This costs ${cost:,}."
     return None
@@ -8095,7 +8350,7 @@ def api_expand_team():
     cost = _expansion_cost(current_count + 1)
     if cost is None:
         return None, "Cannot expand further."
-    err = _require_money(cost)
+    err = _loan_blocks() or _require_money(cost)
     if err:
         return None, err
     engine.player_spend(cost, "expansion")
@@ -8125,7 +8380,8 @@ def api_driver_market():
     seen = set()
     owned = set(engine.player_team_driver_names())
     pool = [(n, "free_agent") for n in engine.free_agents] + \
-           [(p.get("name"), "prospect") for p in engine.prospects if not p.get("series_only")]
+           [(p.get("name"), "free_agent" if engine.is_series_free_agent(p) else "prospect") for p in engine.prospects
+            if not p.get("series_only") or engine.is_true_prospect(p) or engine.is_series_free_agent(p)]
     for name, kind in pool:
         if not name or name in seen or name in owned:
             continue
@@ -8223,7 +8479,7 @@ def api_poach_offer(driver_name, car_number, salary, years, stake=False):
     if not (1 <= years <= 5):
         return None, "Contracts run 1 to 5 seasons."
     if engine.team.get("budget", 0) < 0:
-        return None, "Your team is in debt. Clear it before signing anyone."
+        return None, "Your team is in debt. Take a bank loan on the My Team page, or clear it before signing anyone."
     talks = engine.team.setdefault("talks", {})
     week = [engine.current_year, engine.current_race]
     talk = talks.get(driver_name) or {}
@@ -8411,7 +8667,7 @@ def api_negotiate_driver(driver_name, car_number, salary, years, stake=False):
         if (rec or {}).get("age", 0) < 18:
             return None, f"{driver_name} is too young for a Cup deal (18+)."
     if engine.team.get("budget", 0) < 0:
-        return None, "Your team is in debt. Clear it before signing anyone."
+        return None, "Your team is in debt. Take a bank loan on the My Team page, or clear it before signing anyone."
     talks = engine.team.setdefault("talks", {})
     week = [engine.current_year, engine.current_race]
     talk = talks.get(driver_name) or {}
@@ -8756,7 +9012,7 @@ def api_build_facility(key):
     cost = engine.facility_upgrade_cost(key)
     if cost is None:
         return None, "That facility is already at its top level."
-    err = _require_money(cost)
+    err = _loan_blocks() or _require_money(cost)
     if err:
         return None, err
     engine.build_facility(key)
@@ -8790,7 +9046,7 @@ def api_buy_charter(car_number=None):
     charter_limit = engine.get_team_charter_limit(team_data)
     if engine.get_charter_count(team_data) >= charter_limit:
         return None, f"Your team already has the maximum of {charter_limit} charter{'s' if charter_limit != 1 else ''}."
-    err = _require_money(engine.USER_CHARTER_PURCHASE_COST)
+    err = _loan_blocks() or _require_money(engine.USER_CHARTER_PURCHASE_COST)
     if err:
         return None, err
 
@@ -10244,11 +10500,12 @@ def api_editor_get_drivers():
     up-and-coming driver's ratings/name before they're ever promoted to
     Cup -- previously only active drivers/free agents were editable here."""
     rows = []
+    family_links = engine.family_links_lookup()
     for d in engine.drivers:
         name = d.get("name", "")
         team_name = engine.get_driver_team_name(name)
         number = engine.get_driver_number(name)
-        _, sons, _ = engine.get_driver_family_links(name)
+        _, sons, _ = family_links(name)
         rows.append({
             "name": name,
             "team": team_name,
@@ -10277,7 +10534,7 @@ def api_editor_get_drivers():
             "lower_series_number_colors": d.get("lower_series_number_colors"),
         })
     for p in engine.prospects:
-        _, sons, _ = engine.get_driver_family_links(p.get("name", ""))
+        _, sons, _ = family_links(p.get("name", ""))
         rows.append({
             "name": p.get("name", ""),
             "team": engine.normalize_prospect_team_name(p),
@@ -10308,7 +10565,7 @@ def api_editor_get_drivers():
             "lower_series_number_colors": p.get("lower_series_number_colors"),
         })
     for r in engine.retired_drivers_history:
-        _, sons, _ = engine.get_driver_family_links(r.get("name", ""))
+        _, sons, _ = family_links(r.get("name", ""))
         rows.append({
             "name": r.get("name", ""),
             "team": "Retired",
@@ -14455,6 +14712,12 @@ def driver_history_events(name):
     return events
 
 
+def _age_from_record(record, year):
+    if isinstance(record.get("birth_year"), int):
+        return year - record["birth_year"]
+    return record["age"] - (engine.current_year - year) if isinstance(record.get("age"), int) else None
+
+
 def _age_in_year(name, year):
     """How old a driver was that season."""
     if not isinstance(year, int):
@@ -14471,7 +14734,11 @@ def _age_in_year(name, year):
                 offseason = year >= getattr(engine, "league_start_year", 2027) and record.get("reason") != "Career-ending injury"
                 return record["age"] - (1 if offseason else 0)
         if isinstance(record.get("birth_year"), int):
-            return year - record["birth_year"]
+            # Saved before 0.0.18.4: born a year too early (see above).
+            late = (record.get("season_age") is None and isinstance(record.get("retired_year"), int)
+                    and record["retired_year"] >= getattr(engine, "league_start_year", 2027)
+                    and record.get("reason") != "Career-ending injury")
+            return year - record["birth_year"] - (1 if late else 0)
         return None
     record, _prospect = engine.get_driver_or_prospect_record(name)
     if record and isinstance(record.get("age"), int):

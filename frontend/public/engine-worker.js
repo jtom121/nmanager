@@ -138,9 +138,47 @@ async function savesTx(mode, fn) {
     tx.onabort = () => reject(tx.error);
   });
 }
-const putSaveFile = (name, bytes) => savesTx('readwrite', (store) => store.put(bytes, name));
-const getSaveFile = (name) => savesTx('readonly', (store) => store.get(name));
-const deleteSaveFile = (name) => savesTx('readwrite', (store) => store.delete(name));
+// Browsers won't store one item over about 127 MB (a default league gets
+// there after some 230 seasons), so a big save is stored in pieces, all or
+// nothing: "name" holds { parts: n }, "name#0", "name#1"... the bytes.
+const PIECE_BYTES = 32 * 1024 * 1024;
+const piecesOf = (name) => IDBKeyRange.bound(`${name}#`, `${name}#\uffff`);
+const putSaveFile = (name, bytes) => savesTx('readwrite', (store) => {
+  store.delete(piecesOf(name));
+  if (bytes.length <= PIECE_BYTES) {
+    store.put(bytes, name);
+    return;
+  }
+  let parts = 0;
+  for (let at = 0; at < bytes.length; at += PIECE_BYTES) {
+    store.put(bytes.slice(at, at + PIECE_BYTES), `${name}#${parts}`);
+    parts += 1;
+  }
+  store.put({ parts, size: bytes.length }, name);
+});
+const deleteSaveFile = (name) => savesTx('readwrite', (store) => {
+  store.delete(piecesOf(name));
+  store.delete(name);
+});
+// Hands each piece of a stored save to write(bytes, at); false if there's
+// no such save.
+async function readSaveFile(name, write) {
+  const get = (key) => savesTx('readonly', (store) => store.get(key));
+  const found = await get(name);
+  if (!found) return false;
+  if (!found.parts) {
+    write(found, 0);
+    return true;
+  }
+  let at = 0;
+  for (let i = 0; i < found.parts; i += 1) {
+    const piece = await get(`${name}#${i}`);
+    if (!piece) throw new Error(`A piece of ${name} is missing.`);
+    write(piece, at);
+    at += piece.length;
+  }
+  return true;
+}
 
 const isSaveFile = (name) => name.endsWith('.nms') || name.endsWith('.json.z');
 const slotHex = (slot) => Array.from(new TextEncoder().encode(String(slot || '').trim()))
@@ -173,13 +211,19 @@ async function moveOldSaveFiles() {
 async function fetchSaveFiles(slot) {
   const hex = slotHex(slot);
   for (const name of [`${hex}.nms`, `${hex}.json.z`]) {
-    const bytes = await getSaveFile(name);
-    if (!bytes) continue;
     const path = `${SAVES_DIR}/${name}`;
+    let file = null;
     try {
-      py.FS.writeFile(path, bytes);
+      const there = await readSaveFile(name, (bytes, at) => {
+        if (!file) file = py.FS.open(path, 'w');
+        py.FS.write(file, bytes, 0, bytes.length, at);
+      });
+      if (!there) continue;
+      py.FS.close(file);
+      file = null;
       fetched[name] = py.FS.stat(path).ino;
     } catch (err) {
+      try { if (file) py.FS.close(file); } catch (e) { /* closed */ }
       try { py.FS.unlink(path); } catch (e) { /* not there */ }
       throw err;
     }
@@ -234,7 +278,7 @@ async function dispatch(msg) {
       await fetchSaveFiles(msg.slot);
       handleExport(msg);
     } else if (msg.type === 'import') {
-      handleImport(msg);
+      await replyOnceStored(msg.id, handleImport(msg), msg.slot);
     } else {
       const path = String(msg.path || '').split('?')[0];
       if (msg.method === 'POST' && path === '/api/load') {
@@ -249,6 +293,13 @@ async function dispatch(msg) {
           }
         }
       }
+      // Say "saved" only once the browser has really stored it.
+      if (msg.method === 'POST' && path === '/api/save') {
+        let slot = '';
+        try { slot = JSON.parse(msg.body || '{}').slot_name || ''; } catch (err) { slot = ''; }
+        await replyOnceStored(msg.id, handleRequest(msg, true), slot);
+        return;
+      }
       handleRequest(msg);
       if (msg.method === 'DELETE' && path.startsWith('/api/saves/')) {
         const hex = slotHex(decodeURIComponent(path.slice('/api/saves/'.length)));
@@ -261,10 +312,28 @@ async function dispatch(msg) {
   }
 }
 
-function handleRequest({ id, method, path, body }) {
+async function replyOnceStored(id, text, slot) {
+  if (text === null) return; // (already answered)
+  try {
+    await storeSaveFiles();
+  } catch (err) {
+    console.warn('Storing the save failed:', err);
+    // A new save that didn't make it isn't listed (one it would have
+    // replaced is still there, unharmed).
+    try {
+      const stored = await savesTx('readonly', (store) => store.getKey(`${slotHex(slot)}.nms`));
+      if (!stored) runtime.handle('DELETE', `/api/saves/${encodeURIComponent(String(slot).trim())}`, null);
+    } catch (e) { console.warn(e); }
+    post({ type: 'response', id, text: JSON.stringify({ status: 507, body: { detail: "The browser couldn't store this save (it may be out of storage space). Delete a save you don't need, or free up space on this device, then try again." } }) });
+    return;
+  }
+  post({ type: 'response', id, text });
+}
+
+function handleRequest({ id, method, path, body }, holdReply = false) {
   if (broken) {
     post({ type: 'response', id, text: JSON.stringify({ status: 503, body: { detail: OUT_OF_MEMORY_NOTE } }) });
-    return;
+    return null;
   }
   let text;
   try {
@@ -274,10 +343,11 @@ function handleRequest({ id, method, path, body }) {
     // Python itself crashed.
     crashed(err);
     post({ type: 'response', id, text: JSON.stringify({ status: 503, body: { detail: OUT_OF_MEMORY_NOTE } }) });
-    return;
+    return null;
   }
-  post({ type: 'response', id, text });
+  if (!holdReply) post({ type: 'response', id, text });
   if (method !== 'GET') markChanged();
+  return text;
 }
 
 // Save files move as raw bytes, straight from/to storage -- a long league's
@@ -297,7 +367,7 @@ function handleExport({ id, slot }) {
   }
 }
 
-function handleImport({ id, slot, bytes }) {
+function handleImport({ slot, bytes }) {
   let text;
   try {
     const path = '/tmp/nm-import.bin';
@@ -306,8 +376,8 @@ function handleImport({ id, slot, bytes }) {
   } catch (err) {
     text = JSON.stringify({ status: 500, body: { detail: String((err && err.message) || err) } });
   }
-  post({ type: 'response', id, text });
   markChanged();
+  return text;
 }
 
 function markChanged() {

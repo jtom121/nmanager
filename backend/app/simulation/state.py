@@ -120,6 +120,7 @@ STATE_VARS = [
     "player_contract_news",
     "driver_personality",
     "personality_changed",
+    "personality_version",
     "real_mpd_names",
     "most_popular_driver_history",
     "track_location_overrides",
@@ -271,6 +272,7 @@ SNAPSHOT_DEFAULT_VARS = {
     "player_contract_news",
     "driver_personality",
     "personality_changed",
+    "personality_version",
     "real_mpd_names",
     "most_popular_driver_history",
     "car_generation_features",
@@ -878,6 +880,7 @@ def load_state(state: dict):
     engine.sync_player_people()
     engine.ensure_prospect_potentials()
     engine.ensure_personalities()
+    engine.affiliate_series_prospects()
     engine.repair_owner_bonus_points()
     engine.repair_owner_chase_seed_points()
     engine.align_extra_series_plans_on_load()

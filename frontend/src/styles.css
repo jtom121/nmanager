@@ -1711,3 +1711,22 @@ th[data-sortable]{ cursor: pointer; user-select: none; }
 th[data-sortable]:hover, th[data-sort]{ color: var(--white); }
 th[data-sort="asc"]::after{ content: ' \25B2'; font-size: 0.7em; }
 th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
+
+/* ---------- Six Degrees (Misc. Stats) ---------- */
+.degrees-pick{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.degrees-pick input{ flex: 1 1 11rem; min-width: 0; }
+.degrees-count{ font-family: inherit; font-weight: 700; letter-spacing: 0.04em; font-size: 1.15rem; margin: 1.25rem 0 0.9rem; display: flex; align-items: baseline; gap: 0.5rem; }
+.degrees-count span{ color: var(--heading); font-size: 2.75rem; line-height: 1; }
+.degrees-chain{ list-style: none; margin: 0; padding: 0; max-width: 52rem; }
+.degrees-driver{ display: flex; align-items: center; gap: 0.75rem; }
+.degrees-badge{ width: 3.25rem; flex: none; display: flex; justify-content: center; }
+.degrees-name{ display: block; font-weight: 700; font-size: 1.1rem; }
+.degrees-info{ display: block; font-size: 0.85rem; }
+.degrees-link{ --tie: var(--blue-text); position: relative; margin-left: 1.625rem; padding: 0.85rem 0 0.85rem 2.25rem; border-left: 3px solid var(--tie); display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.6rem; font-size: 0.95rem; }
+.degrees-kind{ color: var(--tie); font-weight: 700; font-size: 0.75rem; letter-spacing: 0.06em; }
+.degrees-link.teammates{ --tie: var(--gold); }
+.degrees-link.family{ --tie: var(--green); }
+.degrees-link.fight{ --tie: var(--red); }
+.degrees-link.one_two{ --tie: var(--white); }
+.degrees-reach{ margin-top: 1.25rem; }
+.degrees-far{ background: none; border: none; padding: 0; font: inherit; color: var(--gold); cursor: pointer; text-decoration: underline; }

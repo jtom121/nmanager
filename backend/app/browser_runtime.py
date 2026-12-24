@@ -309,10 +309,12 @@ def persist_current():
     Streamed straight to the file (db.write_state_file), so it needs little
     memory however long the league has run.
 
-    Past seasons (most of a long league) go in a file of their own that's
-    only rewritten when they change: a quick check of its contents decides,
-    so a small change (an Editor edit) writes and stores just the rest."""
-    global _keep_current_file, _last_archive_digest
+    Past seasons (most of a long league) go in files of their own, 25
+    seasons in each, rewritten only when they change: a quick check of the
+    contents decides, so a small change (an Editor edit) writes and stores
+    just the rest. (Browsers won't store one item over about 127 MB, which
+    a single file of every past season got to.)"""
+    global _keep_current_file
     from app import db
     path = _current_path()
     if _main.CURRENT_STATE is None:
@@ -321,17 +323,20 @@ def persist_current():
         for p in [path, _legacy_current_path()] + _archive_files():
             if os.path.exists(p):
                 os.remove(p)
-        _last_archive_digest = None
         return False
     current, archive = _split_archive(_main.CURRENT_STATE)
-    digest = _archive_digest(archive) if archive else None
-    if digest and (digest != _last_archive_digest or not os.path.exists(_archive_path(digest))):
-        db.write_state_file(_archive_path(digest), {"format": "nmanager-archive", "version": 1, "state": archive})
+    digests = []
+    for part in _archive_parts(archive):
+        digest = _archive_digest(part)
+        if not os.path.exists(_archive_path(digest)):   # (written whole or not at all)
+            db.write_state_file(_archive_path(digest), {"format": "nmanager-archive", "version": 1, "state": part})
+        digests.append(digest)
     db.write_state_file(path, {"format": "nmanager-current", "version": 3, "state": current,
-                               "slot_name": _main.CURRENT_SLOT_NAME, "archive": digest})
-    _last_archive_digest = digest
+                               "slot_name": _main.CURRENT_SLOT_NAME, "archive": digests,
+                               "archive_order": {name: list(past) for name, past in archive.items()}})
+    keep = {os.path.basename(_archive_path(d)) for d in digests}
     for p in _archive_files():
-        if not digest or os.path.basename(p) != os.path.basename(_archive_path(digest)):
+        if os.path.basename(p) not in keep:
             os.remove(p)
     _keep_current_file = False
     if os.path.exists(_legacy_current_path()):
@@ -339,8 +344,17 @@ def persist_current():
     return True
 
 
-_last_archive_digest = None
 ARCHIVE_PREFIX = "current-archive-"
+ARCHIVE_PART_SEASONS = 25
+
+
+def _archive_parts(archive):
+    """The past seasons in files of 25 seasons, oldest first."""
+    parts = {}
+    for name, past in archive.items():
+        for key, item in past.items():
+            parts.setdefault(int(key) // ARCHIVE_PART_SEASONS, {}).setdefault(name, {})[key] = item
+    return [parts[k] for k in sorted(parts)]
 
 
 def _archive_path(digest):
@@ -389,19 +403,24 @@ def _archive_digest(archive):
 
 
 def _merge_archive(payload):
-    """Put a current file's past seasons (its archive file) back in."""
-    global _last_archive_digest
+    """Put a current file's past seasons (its archive files) back in."""
     from app import db
-    digest = payload.get("archive")
-    if not digest:
+    digests = payload.get("archive")
+    if not digests:
         return payload
-    archive = db.read_state_file(_archive_path(digest))["state"]
+    if isinstance(digests, str):   # one file for all of them, before 0.0.18.8
+        digests = [digests]
+    archive = {}
+    for digest in digests:
+        for name, past in db.read_state_file(_archive_path(digest))["state"].items():
+            archive.setdefault(name, {}).update(past)
     live = payload["state"]
+    order = payload.get("archive_order") or {}
     for name, past in archive.items():
-        merged = dict(past)
+        merged = {k: past[k] for k in order.get(name) or () if k in past}
+        merged.update(past)
         merged.update(live.get(name) or {})
         live[name] = merged
-    _last_archive_digest = digest
     return payload
 
 

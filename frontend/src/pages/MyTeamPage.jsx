@@ -1174,6 +1174,20 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
     }
   };
 
+  const [loanBusy, setLoanBusy] = useState(false);
+  const handleLoan = async (what) => {
+    setLoanBusy(true);
+    setError(null);
+    try {
+      await (what === 'take' ? api.takeLoan() : api.repayLoan());
+      await onRefresh();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoanBusy(false);
+    }
+  };
+
   const onAction = async (kind, car, person) => {
     if (kind === 'pit' || kind === 'renew_sponsor') {
       setError(null);
@@ -1202,9 +1216,28 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
           <div><span className="label">CARS</span><span className="value">{status.cars.length}</span></div>
         </div>
         {status.in_debt && (
-          <p style={{ color: 'var(--red)', marginBottom: 0 }}>
-            Your team is in debt. You can't sign anyone or buy anything until prize money brings you back above zero.
-          </p>
+          <>
+            <p style={{ color: 'var(--red)', marginBottom: 0 }}>
+              Your team is in debt, so you can't sign anyone or buy anything. The bank will lend you {moneyShort(status.loan_offer)} to
+              clear it and keep racing. If you're still in debt when the season ends, it does so anyway.
+            </p>
+            <div className="cta-row">
+              <button className="cta" onClick={() => handleLoan('take')} disabled={loanBusy}>TAKE THE LOAN</button>
+            </div>
+          </>
+        )}
+        {status.loan > 0 && (
+          <>
+            <p className="gold" style={{ marginBottom: 0 }}>
+              Bank loan: {money(status.loan)}. {status.loan_repay_share}% of what you earn pays it back, and it grows 8% a season. You can't
+              add a car, buy a charter or build facilities until it's paid off.
+            </p>
+            <div className="cta-row">
+              <button className="cta secondary" onClick={() => handleLoan('repay')} disabled={loanBusy || status.budget <= 0}>
+                {status.budget >= status.loan ? 'PAY IT OFF' : `PAY BACK ${moneyShort(Math.max(0, status.budget))}`}
+              </button>
+            </div>
+          </>
         )}
         {emptyCars > 0 && (
           <p className="gold" style={{ marginBottom: 0 }}>
@@ -1237,7 +1270,7 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
             <p className="muted" style={{ marginTop: 0 }}>
               A new car comes with a pit crew; it needs a driver and a crew chief.
             </p>
-            <button className="cta" onClick={handleExpand} disabled={expanding || status.in_debt || status.budget < status.next_expansion_cost}>
+            <button className="cta" onClick={handleExpand} disabled={expanding || status.in_debt || status.loan > 0 || status.budget < status.next_expansion_cost}>
               {expanding ? 'ADDING...' : `ADD A CAR — ${moneyShort(status.next_expansion_cost)}`}
             </button>
           </>
