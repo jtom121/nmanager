@@ -2708,6 +2708,26 @@ NUMBER_BADGE_PALETTE = list(CURATED_NUMBER_BADGE_PALETTE) + [
     if (c["bg"], c["border"], c["text"]) not in {(x["bg"], x["border"], x["text"]) for x in CURATED_NUMBER_BADGE_PALETTE}
 ]
 
+
+
+def _color_gap(a, b):
+    """How different two colors look (0 the same, black and white 100; the
+    app's carColors.js measures the same way)."""
+    def lab(h):
+        r, g, bl = (((v / 255 + 0.055) / 1.055) ** 2.4 if v / 255 > 0.04045 else v / 255 / 12.92
+                    for v in (int(h[i:i + 2], 16) for i in (1, 3, 5)))
+        def f(t):
+            return t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116
+        x, y, z = f((0.4124 * r + 0.3576 * g + 0.1805 * bl) / 0.95047), f(0.2126 * r + 0.7152 * g + 0.0722 * bl), f((0.0193 * r + 0.1192 * g + 0.9505 * bl) / 1.08883)
+        return 116 * y - 16, 500 * (x - y), 200 * (y - z)
+    return sum((p - q) ** 2 for p, q in zip(lab(a), lab(b))) ** 0.5
+
+
+# The outline is the number's own color or clearly another one, never nearly
+# the same.
+NUMBER_BADGE_PALETTE = [c for c in NUMBER_BADGE_PALETTE
+                        if c["border"].lower() == c["text"].lower() or _color_gap(c["border"], c["text"]) >= 50]
+
 # Exact "what the default game should look like starting out" colors,
 # keyed by car number rather than driver name -- car-number branding is
 # what actually persists across driver changes in real NASCAR (sponsors
@@ -11954,7 +11974,7 @@ PRE_2026_CUP_CAREER_STATS = {
     
     "Brad Keselowski": {"starts": 593, "wins": 36, "top5": 161, "top10": 276, "laps_led": 9788, "dnqs": 3, "championships": 1},
     
-    "Chris Buescher": {"starts": 365, "wins": 5, "top5": 30, "top10": 86, "laps_led": 861, "dnqs": 0, "championships": 0},
+    "Chris Buescher": {"starts": 365, "wins": 6, "top5": 30, "top10": 86, "laps_led": 861, "dnqs": 0, "championships": 0},
     
     "Bubba Wallace": {"starts": 291, "wins": 3, "top5": 28, "top10": 60, "laps_led": 1048, "dnqs": 0, "championships": 0},
     
@@ -12043,6 +12063,24 @@ PRE_2026_CUP_CAREER_STATS = {
 # record for the driver predates the seed gets it added once on load (see
 # apply_late_cup_career_seeds()).
 LATE_CUP_CAREER_SEEDS = ("Kasey Kahne",)
+
+
+# Real drivers whose Cup wins from before the league were wrong in older
+# versions: {name: (was, is)}.
+CAREER_WIN_FIXES = {"Chris Buescher": (5, 6)}
+
+
+def fix_real_career_wins():
+    """Existing leagues: correct those wins, keeping everything he's won
+    since. Only a record that still has exactly the old number from before
+    the league is touched (so it happens once, and never to an edited one)."""
+    for name, (was, now) in CAREER_WIN_FIXES.items():
+        here = sum((row or {}).get("wins", 0) or 0 for row in (driver_yearly_stats.get(name) or {}).values())
+        if current_year not in {int(y) for y in driver_yearly_stats.get(name) or {}}:
+            here += (season_stats.get(name) or {}).get("wins", 0) or 0
+        for record in (career_stats.get(name), (retired_record_of(name) or {}).get("stats")):
+            if record and (record.get("starts") or 0) >= 300 and (record.get("wins") or 0) - here == was:
+                record["wins"] += now - was
 
 
 def apply_late_cup_career_seeds():

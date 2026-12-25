@@ -985,6 +985,7 @@ def _load_state(state: dict):
     engine.ensure_lower_series_entries(engine.schedule, (engine.potential_races, engine.street_courses))
     engine.migrate_placeholder_arca_schedule()
     engine.apply_late_cup_career_seeds()
+    engine.fix_real_career_wins()
     # Every driver's home state/country (added later; same value each load).
     engine.ensure_driver_homes()
     engine.normalize_family_links()

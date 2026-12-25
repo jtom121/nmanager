@@ -1,4 +1,5 @@
 import React from 'react';
+import { cleanColors } from '../carColors';
 
 // Mirrors engine.py's NUMBER_BADGE_PALETTE -- used only as a client-side
 // fallback so a number is never shown with no color at all (e.g. if a
@@ -29,24 +30,6 @@ function fallbackColors(seedText) {
   return FALLBACK_PALETTE[hashString(seedText) % FALLBACK_PALETTE.length];
 }
 
-const light = (hex) => {
-  const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
-  if (!m) return null;
-  const [r, g, b] = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255)
-    .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-};
-
-/** A number too close to its background's shade to read gets a thin
- * outline, like the real cars' numbers. */
-function outline(scheme) {
-  const text = light(scheme.text);
-  const bg = light(scheme.bg);
-  if (text === null || bg === null) return null;
-  if ((Math.max(text, bg) + 0.05) / (Math.min(text, bg) + 0.05) >= 3) return null;
-  return { WebkitTextStroke: `0.12em ${text > 0.22 ? '#111111' : '#ffffff'}`, paintOrder: 'stroke fill' };
-}
-
 /**
  * Colored car number badge, replacing plain "#45" text.
  * Usage: <NumberBadge number={45} colors={row.number_colors} driverName={row.driver} />
@@ -56,7 +39,7 @@ function outline(scheme) {
  */
 export default function NumberBadge({ number, colors, driverName, alt, size = 'md' }) {
   if (number === null || number === undefined || number === '' || number === '?') return null;
-  const scheme = colors || fallbackColors(driverName || number);
+  const scheme = cleanColors(colors || fallbackColors(driverName || number));
 
   // In rem (font-size) + em (width/height/border/radius, relative to that
   // same font-size) rather than fixed px, so the whole badge scales
@@ -93,7 +76,6 @@ export default function NumberBadge({ number, colors, driverName, alt, size = 'm
         lineHeight: 1,
         boxSizing: 'border-box',
         textAlign: 'center',
-        ...outline(scheme),
         ...dims,
         fontSize: `${fontSizeRem}rem`,
       }}

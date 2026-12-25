@@ -7,7 +7,6 @@ outline, number), a simple version of a car's look."""
 PAINT = {
     "raybestos": ("#012f7b", "#ffffff", "#ffffff"),
     "kodak": ("#ffab01", "#000000", "#e22400"),
-    "aarons": ("#ffffff", "#c8202f", "#1f5fbf"),
     "levi_garrett": ("#f5c518", "#1a1a1a", "#ffffff"),
     "farmers": ("#ffffff", "#c8202f", "#1f3f8f"), "quaker_state": ("#00713a", "#ffffff", "#ffffff"),
     "black_yellow": ("#000000", "#f5e642", "#f5e642"), "lime": ("#c8e030", "#000000", "#000000"),
@@ -39,6 +38,16 @@ PAINT = {
     "miller_lite": ("#0042a9", "#a67b01", "#ffffff"),
     "target": ("#cc0000", "#ffffff", "#ffffff"),
 }
+# The built-in throwbacks (base_throwbacks.json) as Legends cards, "paint
+# scheme" ones. Left out: movie characters, and a team rather than a driver.
+NO_SCHEME_CARD = {("46", "Cole Trickle"), ("51", "Rowdy Burns"), ("26", "Ricky Bobby"), ("95", "Lightning McQueen"),
+                  ("83", "Red Bull Racing")}
+# An easter egg: the name Jimmie Johnson ran his one Truck Series race of 2008
+# under (Bristol, for Randy Moss Motorsports). The card doesn't say so
+# outright, but it's worth what a Jimmie Johnson card is and sits with his.
+ALSO_KNOWN_AS = {"Jim Johnson": "Jimmie Johnson"}
+JIM_JOHNSON = {"sub": "The #81 truck", "right": "Bristol", "lines": [("Truck", "#81"), ("Race", "Bristol, 2008"), ("Laps led", 28), ("Finished", "34th")],
+               "text": "A Truck Series newcomer. Something about him looks familiar."}
 CROWN_JEWELS = {
     "Daytona 500": [
         (1959, "Lee Petty", 42, None), (1960, "Junior Johnson", 27, 1960),
@@ -165,6 +174,8 @@ ROOKIES = [
 # race results and articles (0.0.19.6). The white and black ones are cars whose
 # colors couldn't be confirmed (the user's call, 0.0.20.0).
 MORE_WINNERS = {
+    # Not a crown jewel: the user's favorite underdog gets both his wins.
+    "Chicagoland 400": [(2010, "David Reutimann", "00", 2010)],
     "Daytona 500": [
         (1961, "Marvin Panch", 20, "white_black"),
         (1967, "Mario Andretti", 11, "white_black"),
@@ -183,7 +194,7 @@ MORE_WINNERS = {
         (1967, "Jim Paschal", 14, "white_black"),
         (1969, "LeeRoy Yarbrough", 98, "white_black"),
         (1987, "Kyle Petty", 21, "red_white"), (2006, "Kasey Kahne", 9, 2006), (2007, "Casey Mears", 25, 2007),
-        (2008, "Kasey Kahne", 9, "red_white"), (2009, "David Reutimann", "00", "aarons"), (2012, "Kasey Kahne", 5, "quaker_state"),
+        (2008, "Kasey Kahne", 9, "red_white"), (2009, "David Reutimann", "00", 2009), (2012, "Kasey Kahne", 5, "quaker_state"),
     ],
     "Southern 500": [
         (1952, "Fonty Flock", 14, "white_black"),

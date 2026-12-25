@@ -291,7 +291,7 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
       {active === 'starting_lineup' && panelData.starting_lineup && (
         <div className="box">
           <div className="box-title">DAYTONA 500 — STARTING LINEUP</div>
-          <p className="muted" style={{ marginTop: 0 }}>{panelData.starting_lineup.starting_lineup.length} starters</p>
+          <p className="muted" style={{ marginTop: 0 }}>{panelData.starting_lineup.starting_lineup.length} starters &middot; <span className="open-car-dot" style={{ marginLeft: 0, marginRight: '0.35rem' }} />open car</p>
           <div className="table-scroll">
             <SortTable>
               <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th></tr></thead>

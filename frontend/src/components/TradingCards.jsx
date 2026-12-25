@@ -5,13 +5,14 @@ import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, EmptyState } from './Common';
 import { useNameCardModals } from './useNameCardModals';
+import { alike, cleanColors } from '../carColors';
 import { SetDesign } from './cardDesigns';
 import HOME_SHAPES from './homeShapes.json';
 import flags from '../flags/flags.webp';
 
 const KIND_LABELS = { base: 'CUP SERIES', team: 'TEAM', win: 'RACE WINNER', pole: 'POLE WINNER', exh: 'EXHIBITION', mile: 'MILESTONE', mpd: 'MOST POPULAR', moment: 'MOMENT', champ: 'CHAMPION', hof: 'HALL OF FAME',
   jewels: 'CROWN JEWELS', maker: 'MANUFACTURER', throw: 'THROWBACK', prospect: 'TOP PROSPECT', home: 'HOMETOWN', fam: 'FAMILY TIES', final: 'FINAL SEASON',
-  king: 'TRACK KING', record: 'RECORD BREAKER', rivals: 'RIVALS', upset: 'UPSET', dynasty: 'DYNASTY', journey: 'CAREER JOURNEY' };
+  king: 'TRACK KING', record: 'RECORD BREAKER', rivals: 'RIVALS', upset: 'UPSET', dynasty: 'DYNASTY', journey: 'CAREER JOURNEY', paint: 'PAINT SCHEME' };
 const kindLabel = (card) => (card.series ? card.series.toUpperCase() : KIND_LABELS[card.kind]);
 
 export const cardPrice = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : `$${Number(v || 0).toFixed(2)}`);
@@ -19,7 +20,7 @@ export const cardPrice = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}`
 const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
 
 function CarNumber({ car, size }) {
-  const c = car.colors || {};
+  const c = cleanColors(car.colors) || {};
   // A number the color of its own outline gets the background's instead.
   const outline = same(c.border, c.text) ? c.bg : c.border;
   return <span className="tcard-number" style={{ color: c.text, WebkitTextStrokeColor: outline, fontSize: size }}>{car.number ?? '?'}</span>;
@@ -90,7 +91,7 @@ function MakerArt({ card }) {
   const { color, wins, races } = card.maker;
   return (
     <div className="tcard-art tcard-maker" style={{ background: color, color: lightColor(color) ? '#17161c' : '#fff' }}>
-      <SetDesign year={card.year} color={lightColor(color) ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.13)'} />
+      <SetDesign year={card.year} kind="maker" color={lightColor(color) ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.13)'} />
       <strong style={{ fontSize: `${Math.min(19, 122 / card.name.length)}cqw` }}>{card.name.toUpperCase()}</strong>
       <em>{wins}</em>
       <small>WIN{wins === 1 ? '' : 'S'} IN {races} RACE{races === 1 ? '' : 'S'}</small>
@@ -114,7 +115,7 @@ function HomeArt({ card }) {
     <div className="tcard-art tcard-home">
       <svg viewBox="0 0 200 160" aria-hidden="true">{HOME_SHAPES[card.place] ? <path d={HOME_SHAPES[card.place]} /> : <text x="100" y="95" textAnchor="middle">{card.name}</text>}</svg>
       <ol>
-        {card.rows.map((r) => (
+        {card.rows.map((r) => ({ ...r, colors: cleanColors(r.colors) })).map((r) => (
           <li key={r.driver}>
             <u style={{ background: r.colors?.bg, borderColor: r.colors?.border, color: r.colors?.text }}>{r.number}</u>
             <span>{r.driver}</span><b>{r.wins}</b>
@@ -171,11 +172,11 @@ function CardArt({ card }) {
       </div>
     );
   }
-  const c = cars[0].colors || {};
+  const c = cleanColors(cars[0].colors) || {};
   const digits = String(cars[0].number ?? '').length;
   return (
     <div className="tcard-art" style={{ background: c.bg }}>
-      <SetDesign year={card.year} color={same(c.border, c.bg) ? c.text : c.border} />
+      <SetDesign year={card.year} kind={card.kind} color={alike(c.border, c.bg, 20) ? c.text : c.border} />
       <CarNumber car={cars[0]} size={card.signature ? (digits > 2 ? '40cqw' : '56cqw') : digits > 2 ? '46cqw' : digits > 1 ? '64cqw' : '80cqw'} />
       {card.rookie && <span className="tcard-rookie">ROOKIE</span>}
       {card.badge && <span className="tcard-badge">{card.badge}</span>}

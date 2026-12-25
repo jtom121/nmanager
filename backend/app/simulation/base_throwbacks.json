@@ -41,6 +41,26 @@
  },
  {
   "number": "00",
+  "year": 2009,
+  "driver": "David Reutimann",
+  "colors": {
+   "bg": "#1f1570",
+   "border": "#ffffff",
+   "text": "#f5dc1e"
+  }
+ },
+ {
+  "number": "00",
+  "year": 2010,
+  "driver": "David Reutimann",
+  "colors": {
+   "bg": "#121214",
+   "border": "#f5cf1a",
+   "text": "#ffffff"
+  }
+ },
+ {
+  "number": "00",
   "year": 2008,
   "driver": "Michael McDowell",
   "colors": {
@@ -1011,7 +1031,7 @@
  },
  {
   "number": "14",
-  "year": 1972,
+  "year": 1983,
   "driver": "A.J. Foyt",
   "colors": {
    "bg": "#b51a00",
@@ -1631,7 +1651,7 @@
  },
  {
   "number": "26",
-  "year": 1963,
+  "year": 1965,
   "driver": "Junior Johnson",
   "colors": {
    "bg": "#ffd977",
@@ -1841,7 +1861,7 @@
  },
  {
   "number": "29",
-  "year": 1964,
+  "year": 1965,
   "driver": "Dick Hutcherson",
   "colors": {
    "bg": "#a67b01",
@@ -1971,7 +1991,7 @@
  },
  {
   "number": "32",
-  "year": 2016,
+  "year": 2017,
   "driver": "Matt DiBenedetto",
   "colors": {
    "bg": "#ffffff",
@@ -2741,7 +2761,7 @@
  },
  {
   "number": "67",
-  "year": 1963,
+  "year": 1965,
   "driver": "Buddy Arrington",
   "colors": {
    "bg": "#b51a00",

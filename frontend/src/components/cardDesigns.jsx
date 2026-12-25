@@ -74,12 +74,18 @@ const plaid = (v) => list(v ? 3 : 4, (i) => {
 });
 const flames = (v) => P(v ? 'M0 0h200v60c-14-6-20 10-14 44-22-14-20-44-36-50-12 14-4 50 4 92-26-30-22-74-40-86-12 18-6 40-10 72-20-26-10-58-30-70-10 14-6 30-14 50-16-20-8-46-26-56C24 70 18 90 0 100z'
   : 'M0 270V120c22 20 14 50 34 60 8-34-14-62 6-104 6 40 30 54 30 92 14-14 8-36 18-54 10 30 26 40 22 76 16-20 6-60 28-96 0 44 20 50 18 92 14-10 10-34 20-46 12 24 10 60 24 72v58z');
-const arrows = (v) => (v ? list(3, (i) => P(`M${i * 66 - 10} 0l66 135-66 135h30l66-135L${i * 66 + 20} 0z`, i)) : P('M100 20 190 130h-46v140H56V130H10z'));
 const sweep = (v) => (v ? [P('M0 0c20 120 80 220 200 250v20H0z'), P('M30 0c20 110 80 190 170 220v10C100 206 36 120 18 0z', 1)] : [P('M200 0C190 130 130 230 0 262v8h200z'), P('M176 0C164 116 110 204 0 236v10C118 212 176 122 188 0z', 1)]);
-const tread = (v) => list(v ? 9 : 14, (i) => {
-  const s = v ? 32 : 20;
-  return v ? P(`M0 ${i * s}l60 26v14L0 ${i * s + 16}zM200 ${i * s}l-60 26v14l60-24z`, i) : P(`M70 ${i * s}l30 12 30-12v9l-30 12-30-12zM0 ${i * s + 4}h52v9H0zM148 ${i * s + 4}h52v9h-52z`, i);
-});
+const tread = (v) => (v ? list(9, (i) => P(`M0 ${i * 32}l60 26v14L0 ${i * 32 + 16}zM200 ${i * 32}l-60 26v14l60-24z`, i)) : scales());
+const scales = () => <g fill="none" strokeWidth="5">{list(48, (i) => {
+  const row = Math.floor(i / 6);
+  const x = (i % 6) * 40 - (row % 2 ? 20 : 0);
+  return <path key={i} d={`M${x} ${row * 36 - 4}a20 24 0 0 0 40 0`} />;
+})}</g>;
+const sunset = (v) => (v
+  // Quarter circles in opposite corners.
+  ? [<circle key="a" cx="0" cy="0" r="92" />, <circle key="b" cx={W} cy={H} r="118" />, <g key="c" fill="none" strokeWidth="6"><circle cx="0" cy="0" r="106" /><circle cx={W} cy={H} r="132" /></g>]
+  // A sun going down behind the horizon.
+  : [P('M14 176a86 86 0 0 1 172 0z', 0), ...list(5, (i) => <rect key={i + 1} y={186 + i * 17} width={W} height={12 - i * 2.2} />)]);
 const blocks = (v) => list(v ? 24 : 60, (i) => {
   const [w, h, cols] = v ? [50, 45, 4] : [40, 22.5, 5];
   return noise(i + (v ? 21 : 88)) > 0.55 ? <rect key={i} x={(i % cols) * w + 1.5} y={Math.floor(i / cols) * h + 1.5} width={w - 3} height={h - 3} /> : null;
@@ -93,13 +99,20 @@ const mesh = (v) => list(v ? 9 : 16, (i) => {
 const bubbles = (v) => list(v ? 16 : 30, (i) => <circle key={i} cx={noise(i + 11) * W} cy={noise(i * 3 + (v ? 50 : 7)) * H} r={(v ? 12 : 4) + noise(i + 60) * (v ? 30 : 15)} />);
 const road = (v) => (v ? [P('M84 0h32l84 230v40h-40z'), P('M84 0h6l-60 270H0v-20z', 1), P('M99 0h3l10 60h-14zM96 80h18l8 60H92zM89 165h36l14 105H78z', 2)] : [P('M0 270 70 0h12L30 270zM200 270 130 0h-12l52 270z'), P('M97 0h6v40h-6zM95 60h10v50H95zM93 130h14v55H93zM91 206h18v64H91z', 1)]);
 const halves = (v) => P(v ? 'M0 0h100v270H0zM108 0h8v270h-8z' : 'M0 0h200L0 270zM200 16v18L14 270H0z');
-const wings = (v) => (v ? list(5, (i) => P(`M100 ${70 + i * 34}L${190 - i * 14} ${20 + i * 34}v18L100 ${90 + i * 34}L${10 + i * 14} ${38 + i * 34}v-18z`, i)) : list(5, (i) => P(`M0 ${100 + i * 30}h${74 - i * 13}l-12 20H0zM200 ${100 + i * 30}h${-74 + i * 13}l12 20h${62 - i * 13}z`, i)));
-const confetti = (v) => list(v ? 46 : 70, (i) => {
-  const s = (v ? 9 : 5) + noise(i + 31) * (v ? 13 : 7);
-  const x = noise(i * 2 + 4) * W;
-  const y = noise(i * 5 + (v ? 90 : 2)) * H;
-  return v ? P(`M${x} ${y}l${s} ${s * 0.4}l${-s * 0.7} ${s * 0.8}z`, i) : <rect key={i} x={x} y={y} width={s * 1.6} height={s * 0.7} transform={`rotate(${noise(i + 8) * 180} ${x} ${y})`} />;
-});
+const wings = (v) => (v ? P('M0 0 82 135 0 270v-34l62-101L0 34zM0 58l47 77L0 212zM200 0l-82 135 82 135v-34l-62-101 62-101zM200 58l-47 77 47 77z') : list(5, (i) => P(`M0 ${100 + i * 30}h${74 - i * 13}l-12 20H0zM200 ${100 + i * 30}h${-74 + i * 13}l12 20h${62 - i * 13}z`, i)));
+// Race winners' confetti: a scatter of its own for every season, in strips
+// one year and triangles the next.
+const confetti = (year) => {
+  const v = year % 2;
+  const roll = (n) => noise(n + (year % 997) * 17.3);
+  return list(v ? 46 : 70, (i) => {
+    const s = (v ? 9 : 5) + roll(i + 31) * (v ? 13 : 7);
+    const x = roll(i * 2 + 204) * W;
+    const y = roll(i * 5 + 602) * H;
+    const turn = `rotate(${(roll(i + 1008) * 360).toFixed(0)} ${x.toFixed(1)} ${y.toFixed(1)})`;
+    return v ? P(`M${x} ${y}l${s} ${s * 0.4}l${-s * 0.7} ${s * 0.8}z`, i, { transform: turn }) : <rect key={i} x={x} y={y} width={s * 1.6} height={s * 0.7} transform={turn} />;
+  });
+};
 const steps = (v) => list(v ? 5 : 8, (i) => { const s = v ? 40 : 25; return <rect key={i} x={i * s} y={H - (i + 1) * (v ? 48 : 28)} width={v ? s : s - 4} height={H} />; });
 const triangles = (v) => list(v ? 24 : 54, (i) => {
   const [s, cols] = v ? [50, 4] : [33.4, 6];
@@ -110,19 +123,34 @@ const triangles = (v) => list(v ? 24 : 54, (i) => {
 const cross = (v) => P(v ? 'M0 0h34l166 226v44h-34L0 44zM166 0h34v44L34 270H0v-44z' : 'M72 0h56v98h72v56h-72v116H72V154H0V98h72z');
 const swoosh = (v) => (v ? P('M0 60C80 0 140 30 200 90v44C140 74 80 50 0 112zM0 130c80-62 140-34 200 26v14C140 110 80 88 0 146z') : P('M0 230C90 250 160 180 200 60v70C166 230 90 280 0 270zM0 206c80 14 140-40 176-140l12-6C156 170 86 236 0 220z'));
 
+const peaks = (v) => (v
+  // Four quarter turns around the middle.
+  ? P('M100 135V0h100zM100 135h100v135zM100 135v135H0zM100 135H0V0z')
+  : [P('M0 270v-70l52-62 34 40 44-66 70 84v74z', 0), P('M0 186v-14l52-62 34 40 44-66 70 84v14l-70-84-44 66-34-40z', 1)]);
+const bricks = (v) => (v
+  // One big disc with a ring around it.
+  ? [<ellipse key="a" cx="100" cy="135" rx="78" ry="88" />, <ellipse key="b" cx="100" cy="135" rx="94" ry="106" fill="none" strokeWidth="6" />]
+  : list(60, (i) => {
+    const row = Math.floor(i / 5);
+    return (i + row) % 2 ? null : <rect key={i} x={(i % 5) * 50 - (row % 2 ? 25 : 0)} y={row * 22.5 + 1.5} width="47" height="19.5" />;
+  }));
+
 // The order puts patterns that look alike far apart.
 const PATTERNS = [slashes, checks, rings, beltline, shards, dots, chevrons, uprights, waves, rays, hexes, sweep, plaid, bolt, stars,
-  speed, diamonds, road, flames, frame, triangles, arrows, bubbles, halves, tread, swoosh, blocks, wings, confetti, mesh, cross, steps];
+  speed, diamonds, bricks, flames, frame, triangles, sunset, bubbles, halves, tread, swoosh, blocks, wings, peaks, mesh, cross, steps];
+// Every race winner's card has confetti and every manufacturer's the road
+// (its two versions take turns); no season uses either.
+const OWN = { win: confetti, maker: (year) => road(year % 2) };
 const COUNT = PATTERNS.length * 2;
 const FLIPS = [undefined, `matrix(-1 0 0 1 ${W} 0)`, `matrix(1 0 0 -1 0 ${H})`, `matrix(-1 0 0 -1 ${W} ${H})`];
 
 /** The background for a season's cards, in the car's second color. */
-export function SetDesign({ year, color }) {
+export function SetDesign({ year, color, kind }) {
   const n = ((year % (COUNT * 4)) + COUNT * 4) % (COUNT * 4);
   const i = n % COUNT;
   return (
     <svg className="tcard-design" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" fill={color} stroke={color} strokeWidth="0" aria-hidden="true">
-      <g transform={FLIPS[Math.floor(n / COUNT)]}>{PATTERNS[i % PATTERNS.length](Math.floor(i / PATTERNS.length))}</g>
+      {OWN[kind] ? OWN[kind](year) : <g transform={FLIPS[Math.floor(n / COUNT)]}>{PATTERNS[i % PATTERNS.length](Math.floor(i / PATTERNS.length))}</g>}
     </svg>
   );
 }

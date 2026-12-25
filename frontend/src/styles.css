@@ -342,14 +342,7 @@ td{
 
 .table-scroll{
   overflow-x: auto;
-  /* A glow on the right edge while there's more of the table that way; the
-     first layer rides along with the table and covers it at the end. */
-  --under: var(--bg-base);
-  background:
-    linear-gradient(to left, var(--under) 45%, transparent) right / 4rem 100% no-repeat local,
-    linear-gradient(to left, color-mix(in srgb, var(--gold) 45%, transparent), transparent) right / 1.1rem 100% no-repeat scroll;
 }
-.modal-card .table-scroll{ --under: var(--panel); }
 
 /* The player's own cars in lineups, results and standings. */
 .own-row > td{ background: color-mix(in srgb, var(--gold) 14%, transparent); }
@@ -2071,3 +2064,4 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .trophy.tinted .art{ filter: sepia(1) saturate(3.2) hue-rotate(var(--tint)); }
 .trophy.tinted.locked .art{ filter: none; }
 @media (max-width: 600px){ .stat-strip > div{ min-width: 4rem; padding: 0.8rem 0.4rem; } }
+.tcard.paint .tcard-stock{ color: #ece9f6; --soft: #b3add0; background: #2f2a4a; }

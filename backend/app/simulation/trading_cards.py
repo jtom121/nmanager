@@ -32,8 +32,8 @@ from . import card_sets, engine, legend_cars, signatures
 PACK_SIZE = 6
 VINTAGE_PACKS = 10
 MIN_STARTS = 10             # for a driver's own card in a finished season
-KINDS = ("base", "lower", "team", "pole", "win", "exh", "moment", "mile", "mpd", "champ", "lchamp", "hof") + card_sets.KINDS
-RARITY = {"base": 0, "lower": 0, "team": 1, "pole": 2, "moment": 2, "exh": 3, "win": 3, "lchamp": 3, "mile": 4, "mpd": 4, "hof": 4, "champ": 5,
+KINDS = ("base", "lower", "team", "pole", "win", "exh", "moment", "mile", "mpd", "champ", "lchamp", "hof", "paint") + card_sets.KINDS
+RARITY = {"paint": 1, "base": 0, "lower": 0, "team": 1, "pole": 2, "moment": 2, "exh": 3, "win": 3, "lchamp": 3, "mile": 4, "mpd": 4, "hof": 4, "champ": 5,
           "maker": 1, "throw": 2, "prospect": 2, "home": 2, "fam": 3, "final": 3, "journey": 3, "rivals": 3, "upset": 3, "king": 4, "dynasty": 4, "record": 5, "jewels": 5}
 LOWER_SERIES = ("national", "truck", "arca")   # every full-time driver gets a card; other series, their champion
 
@@ -525,10 +525,48 @@ def _legend_refs():
                 if note.endswith("NASCAR Cup Series Rookie of the Year") and note[:4].isdigit() and real(int(note[:4])):
                     refs.append({"k": "base", "y": int(note[:4]), "d": name, "m": "rookie"})
         by_key = {_key(r): r for r in refs}
-        order = {"champ": 0, "hof": 1, "mpd": 2, "base": 3, "win": 4}
+        by_key.update((_key(r), r) for r in _paint_refs(refs))
+        order = {"champ": 0, "hof": 1, "mpd": 2, "base": 3, "win": 4, "paint": 5}
         refs = sorted(by_key.values(), key=lambda r: (order[r["k"]], -r["y"], r["d"]))
         _legends_cache.update(key=key, refs=refs, ids=set(by_key))
     return _legends_cache["refs"]
+
+
+def _look(car):
+    return str(car["number"]), tuple(str((car.get("colors") or {}).get(k)).lower() for k in ("bg", "border", "text"))
+
+
+def _cup_totals(name):
+    """_legend_totals, or nothing for someone whose numbers there are from
+    another series (Jack Sprague's are his Truck Series ones)."""
+    notes = [a for a in _legend_bio(name).get("accomplishments") or [] if a.endswith("Series Champion")]
+    if (_legend_bio(name).get("titles") or 0) and notes and not any("Cup Series" in a for a in notes):
+        return {"wins": 0, "titles": 0, "starts": 0, "top10": 0}
+    return _legend_totals(name)
+
+
+def _paint_schemes():
+    """{(year, driver, number, n): colors} of the game's own throwbacks (n
+    tells apart two looks of one car in a season)."""
+    out = {}
+    for t in engine.BASE_THROWBACKS:
+        number, name = str(t["number"]), t.get("driver")
+        if not t.get("year") or (number, name) in legend_cars.NO_SCHEME_CARD:
+            continue
+        year = t["year"]
+        n = 0
+        while (year, name, number, n) in out:
+            n += 1
+        out[(year, name, number, n)] = t["colors"]
+    return out
+
+
+def _paint_refs(refs):
+    """A card for every throwback scheme built into the game, except a car
+    that's already on one of the same driver's other legends cards."""
+    shown = {(r["d"], _look(_legend_car(r))) for r in refs if r["k"] != "hof"}
+    return [{"k": "paint", "y": year, "d": name, "m": number, "r": n} for (year, name, number, n), colors in _paint_schemes().items()
+            if engine.is_real_life_history_year(year) and (name, _look({"number": number, "colors": colors})) not in shown]
 
 
 def _legend_names():
@@ -565,6 +603,10 @@ def _legend_car(ref):
     icons = engine.REAL_LIFE_CHAMPION_ICONS
     def paint(number, bg, border, text):
         return {"number": str(number), "colors": {"bg": bg, "border": border, "text": text}}
+
+    if ref["k"] == "paint":
+        colors = _paint_schemes().get((year, name, str(ref["m"]), ref.get("r") or 0))
+        return {"number": str(ref["m"]), "colors": dict(colors) if colors else engine.get_historical_number_colors(ref["m"])}
 
     if ref["k"] == "mpd":
         number, colors = engine.real_mpd_badge(year)
@@ -656,7 +698,7 @@ def value(ref, year=None):
         if ref.get("m") == "sweep" and moment:
             price += 4 * (len(moment[4]["series"]) - 2)
     else:
-        worth = _worth(_stars(ref["d"], year))
+        worth = _worth(_stars(legend_cars.ALSO_KNOWN_AS.get(ref["d"], ref["d"]), year))
         if kind == "champ":
             # A dominant season (over five wins) makes it worth more.
             won = engine.REAL_LIFE_CHAMPIONS[ref["y"]]["cup"][2] if is_legend(ref) else _season_row(ref["d"], ref["y"]).get("wins") or 0
@@ -675,7 +717,7 @@ def value(ref, year=None):
         elif kind == "base":
             price = 0.75 + worth * 4 if _season_row(ref["d"], ref["y"]).get("rookie") else 0.25 + worth * 0.35
         else:
-            price = {"win": 3 + worth * 0.8, "pole": 2 + worth * 0.55, "hof": 20 + worth * 2.5, "mpd": 9 + worth * 1.4,
+            price = {"win": 3 + worth * 0.8, "paint": 4 + worth * 0.7, "pole": 2 + worth * 0.55, "hof": 20 + worth * 2.5, "mpd": 9 + worth * 1.4,
                      "exh": 3 + worth * 0.8 if ref.get("m") == "allstar" else 2.25 + worth * 0.6,
                      "mile": 5 + (_milestone_bonus(ref) if kind == "mile" else 0) + worth * 1.1}[kind]
     if is_legend(ref):
@@ -769,6 +811,12 @@ def card(ref, owned=None):
             out["sub"] = (f"{_plural(total['titles'], 'title')}, " if total["titles"] else "") + _plural(total["wins"], "win")
         elif kind == "mpd":
             out["sub"] = "Voted for by the fans"
+        elif kind == "paint":
+            total = _cup_totals(name)
+            out.update(sub=f"The #{ref['m']} car", right=_plural(total["wins"], "career win") if total["wins"] else "")
+            if name in legend_cars.ALSO_KNOWN_AS:
+                egg = legend_cars.JIM_JOHNSON
+                out.update(sub=egg["sub"], right=egg["right"], driver=legend_cars.ALSO_KNOWN_AS[name])
         else:
             out.update(sub="Rookie of the Year", rookie=True, rarity=RARITY["win"])
     elif kind == "base":
@@ -829,6 +877,8 @@ def card(ref, owned=None):
         _extra_card(ref, out)
     people = out.get("drivers") or ([out["driver"]] if out["driver"] else [])
     out["links"] = [{"kind": "driver", "name": d, "page": _has_page(d)} for d in people]
+    if kind == "paint" and name in legend_cars.ALSO_KNOWN_AS:   # (no giving it away)
+        out["links"] = [{"kind": "driver", "name": name, "page": False}]
     if kind == "team" or (kind == "moment" and more.get("team")):
         out["links"].insert(0, {"kind": "team", "name": out["team"], "page": True})
     elif kind == "dynasty" and ref.get("t"):
@@ -994,15 +1044,22 @@ def card_detail(ref):
     kind, year = ref["k"], ref["y"]
     lines, text = [], ""
     if is_legend(ref):
-        total = _legend_totals(ref["d"])
+        total = (_cup_totals if kind == "paint" else _legend_totals)(ref["d"])
         if kind == "champ":
             lines.append((f"Wins in {year}", engine.REAL_LIFE_CHAMPIONS[year]["cup"][2] or 0))
         if kind == "mpd":
             lines.append(("Times won", len([y for y in engine.mpd_years(ref["d"]) if y <= year])))
-        lines += [("Career wins", total["wins"]), ("Championships", total["titles"])]
+        if kind == "paint":
+            # (Only what the game knows: not every one of these drivers has a record in it.)
+            lines += [("Car", f"#{ref['m']}"), ("Season", year)]
+            lines += [(label, total[k]) for label, k in (("Career wins", "wins"), ("Championships", "titles")) if total[k]]
+        else:
+            lines += [("Career wins", total["wins"]), ("Championships", total["titles"])]
         lines += [(label, total[k]) for label, k in (("Starts", "starts"), ("Top 10s", "top10"))
                   if total[k] and ref["d"] not in legend_cars.CAREER_WINS]
         text = engine.get_driver_home(ref["d"]) if engine.get_real_driver_home(ref["d"]) else ""
+        if kind == "paint" and ref["d"] in legend_cars.ALSO_KNOWN_AS:
+            lines, text = list(legend_cars.JIM_JOHNSON["lines"]), legend_cars.JIM_JOHNSON["text"]
     elif kind in card_sets.KINDS:
         lines, text = _extra_back(ref)
     elif kind in ("base", "champ"):
@@ -1079,7 +1136,7 @@ def card_detail(ref):
 
 # --- Packs ----------------------------------------------------------------------
 
-LEGEND_SLOTS = {"win": 0.55, "hof": 0.15, "mpd": 0.09, "base": 0.08, "champ": 0.13}
+LEGEND_SLOTS = {"win": 0.40, "hof": 0.11, "mpd": 0.07, "base": 0.06, "champ": 0.10, "paint": 0.26}
 LEGEND_HIT = {"champ": 0.52, "base": 0.12, "hof": 0.26, "mpd": 0.10}
 
 
@@ -1205,7 +1262,7 @@ SELL_SHARE = 0.75           # the user's only copy; extras sell for all of it
 SHOP_MARKUP = 1.20
 SHOP_CARDS = 6
 SHOP_ODDS = {"base": 22, "lower": 10, "team": 6, "win": 11, "moment": 9, "champ": 5, "lchamp": 4, "hof": 5, "pole": 5, "exh": 4, "mile": 3, "mpd": 2,
-             "jewels": 1, "record": 1, "dynasty": 1, "king": 2, "final": 3, "journey": 3, "rivals": 2, "upset": 2, "home": 4, "fam": 3, "throw": 4, "prospect": 4, "maker": 2}
+             "jewels": 1, "record": 1, "dynasty": 1, "king": 2, "final": 3, "journey": 3, "rivals": 2, "upset": 2, "home": 4, "fam": 3, "throw": 4, "prospect": 4, "maker": 2, "paint": 4}
 SHOP_FINISH = 0.12          # how many are a special version
 SHOP_RACES = 4              # new stock every this many races
 PACK_MARKUP = 1.05
