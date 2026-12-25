@@ -5,7 +5,8 @@ import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, EmptyState } from '../components/Common';
 import { TrophiesPage } from '../components/Trophies';
-import { CardFront, CardGrid, CardModal, PackOpener, cardPrice } from '../components/TradingCards';
+import { useNameCardModals } from '../components/useNameCardModals';
+import { CardFront, CardGrid, CardLinks, CardModal, PackOpener, cardPrice } from '../components/TradingCards';
 
 function FreePick({ pick, onPicked }) {
   const [id, setId] = useState('');
@@ -48,6 +49,7 @@ function Shop({ data, onChanged, onOpenPack }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [look, setLook] = useState(null);
+  const { openDriver, openTeam, openManufacturer, Modals } = useNameCardModals();
   const packs = data.shop.packs;
   const pack = packs.find((p) => p.year === year) || packs[0];
   const run = async (fn, done) => {
@@ -90,11 +92,13 @@ function Shop({ data, onChanged, onOpenPack }) {
         {data.shop.cards.map((c) => (
           <div key={c.id}>
             <button type="button" className="tcard-pick" onClick={() => setLook(c.id)} aria-label={`${c.year} ${c.name}`}><CardFront card={c} /></button>
+            <CardLinks card={c} onDriver={openDriver} onTeam={openTeam} onManufacturer={openManufacturer} />
             <button type="button" className="cta secondary small" disabled={busy || data.money < c.price}
               onClick={() => run(() => api.buyCard(c.id), () => onChanged(`${c.year} ${c.name} is in your binder.`))}>{c.owned ? 'BUY ANOTHER' : 'BUY'} {cardPrice(c.price)}</button>
           </div>
         ))}
       </div>
+      <Modals />
       {look && <CardModal id={look} onClose={() => { setLook(null); onChanged(null); }} />}
     </div>
   );
@@ -122,12 +126,12 @@ function MyCards({ onChanged }) {
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data.length) return <EmptyState>No cards yet. Open a pack to get started.</EmptyState>;
   const q = query.trim().toLowerCase();
-  const cards = data.filter((c) => !q || [c.name, c.sub, c.driver, c.team, c.series, String(c.year), ...(c.drivers || [])].some((t) => (t || '').toLowerCase().includes(q)))
+  const cards = data.filter((c) => !q || [c.name, c.sub, c.driver, c.team, c.series, String(c.year), { gold: 'gold', holo: 'holographic', auto: 'autograph signed' }[c.finish], ...(c.drivers || [])].some((t) => (t || '').toLowerCase().includes(q)))
     .sort(SORTS[sort][1]);
   return (
     <>
       <div className="tcase-filter">
-        <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Driver, team, race or year" aria-label="Search your cards" />
+        <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Driver, team, race, year, gold..." aria-label="Search your cards" />
         <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort by">
           {Object.entries(SORTS).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
         </select>

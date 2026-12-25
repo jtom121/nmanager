@@ -1,38 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, EmptyState } from './Common';
+import { useNameCardModals } from './useNameCardModals';
+import { SetDesign } from './cardDesigns';
+import HOME_SHAPES from './homeShapes.json';
+import flags from '../flags/flags.webp';
 
-const KIND_LABELS = { base: 'CUP SERIES', team: 'TEAM', win: 'RACE WINNER', pole: 'POLE WINNER', exh: 'EXHIBITION', mile: 'MILESTONE', mpd: 'MOST POPULAR', moment: 'MOMENT', champ: 'CHAMPION', hof: 'HALL OF FAME' };
+const KIND_LABELS = { base: 'CUP SERIES', team: 'TEAM', win: 'RACE WINNER', pole: 'POLE WINNER', exh: 'EXHIBITION', mile: 'MILESTONE', mpd: 'MOST POPULAR', moment: 'MOMENT', champ: 'CHAMPION', hof: 'HALL OF FAME',
+  jewels: 'CROWN JEWELS', maker: 'MANUFACTURER', throw: 'THROWBACK', prospect: 'TOP PROSPECT', home: 'HOMETOWN', fam: 'FAMILY TIES', final: 'FINAL SEASON',
+  king: 'TRACK KING', record: 'RECORD BREAKER', rivals: 'RIVALS', upset: 'UPSET', dynasty: 'DYNASTY', journey: 'CAREER JOURNEY' };
 const kindLabel = (card) => (card.series ? card.series.toUpperCase() : KIND_LABELS[card.kind]);
 
 export const cardPrice = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : `$${Number(v || 0).toFixed(2)}`);
 
 const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
-
-// Every season's set has its own background design, ten in rotation.
-function SetDesign({ year, color }) {
-  const checks = (size, rows, top) => {
-    const out = [];
-    for (let y = 0; y < rows; y += 1) for (let x = 0; x < 200 / size; x += 1) if ((x + y) % 2 === 0) out.push(<rect key={`${x}-${y}`} x={x * size} y={top + y * size} width={size} height={size} />);
-    return out;
-  };
-  const designs = [
-    <path d="M0 260 200 90v60L0 320zM0 340 200 170v26L0 366z" />,
-    checks(25, 3, 205),
-    <path d="M0 0h200v34L100 92 0 34zM0 56l100 58 100-58v14l-100 58L0 70z" />,
-    <path d="M0 196h200v44H0zM0 250h200v12H0zM0 270h200v5H0z" />,
-    <g fill="none" stroke={color}><circle cx="200" cy="0" r="130" strokeWidth="26" /><circle cx="200" cy="0" r="176" strokeWidth="9" /></g>,
-    <path d="M0 0h70L20 270H0zM84 0h16L50 270H34z" />,
-    <path d="M0 270V170l200-60v160zM0 150l200-60v10L0 160z" />,
-    <path d="M200 0v120L80 0zM0 270V150l120 120zM200 134v14L52 0h14zM0 136v-14l148 148h-14z" />,
-    [checks(20, 2, 0), <g key="b">{checks(20, 2, 230)}</g>],
-    <path d="M0 40h200v10H0zM0 60h200v26H0zM0 224h200v26H0zM0 260h200v10H0z" />,
-  ];
-  return <svg className="tcard-design" viewBox="0 0 200 270" preserveAspectRatio="none" fill={color} aria-hidden="true">{designs[((year % 10) + 10) % 10]}</svg>;
-}
 
 function CarNumber({ car, size }) {
   const c = car.colors || {};
@@ -41,7 +25,134 @@ function CarNumber({ car, size }) {
   return <span className="tcard-number" style={{ color: c.text, WebkitTextStrokeColor: outline, fontSize: size }}>{car.number ?? '?'}</span>;
 }
 
+// Marker ink: rough edges and a few dry streaks.
+function MarkerFilter() {
+  return (
+    <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true">
+      <filter id="tcard-marker" x="-5%" y="-20%" width="110%" height="140%">
+        <feTurbulence type="fractalNoise" baseFrequency=".55" numOctaves="2" seed="4" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="1.2" result="d" />
+        <feTurbulence type="fractalNoise" baseFrequency=".012 .32" numOctaves="2" seed="9" result="s" />
+        <feColorMatrix in="s" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -0.55 1.18" result="a" />
+        <feComposite in="d" in2="a" operator="in" />
+      </filter>
+    </svg>
+  );
+}
+
+// Thin pens get thicker, so they all look like the same marker.
+const PEN = { 'mr-dafoe': 0, yellowtail: 0.004, 'homemade-apple': 0.022, 'zhi-mang-xing': 0.01, 'ma-shan-zheng': 0, 'liu-jian-mao-cao': 0.012, 'yuji-boku': 0.01, 'zen-kurenaido': 0.03,
+  'nanum-pen-script': 0.02, 'nanum-brush-script': 0, kalam: 0.015, amita: 0.01, 'aref-ruqaa': 0.02, 'gveret-levin': 0.02, mynerve: 0.025, mansalva: 0.015, 'marck-script': 0.025, 'bad-script': 0.035 };
+let ruler = null;
+
+/** The white strip across the bottom of a signed card. */
+function Signature({ sig }) {
+  const ref = useRef(null);
+  const family = `Sign ${sig.font}`;
+  useLayoutEffect(() => {
+    let live = true;
+    const fit = () => {
+      const box = ref.current;
+      if (!live || !box) return;
+      ruler = ruler || document.createElement('canvas').getContext('2d');
+      ruler.font = `100px "${family}"`;
+      const m = ruler.measureText(sig.text);
+      const width = m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
+      const height = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
+      if (!width || !height) return;
+      // In parts of the card's width, so it holds at any size.
+      const size = Math.min(80 / width, 21 / height);
+      const middle = (m.fontBoundingBoxAscent - m.fontBoundingBoxDescent - m.actualBoundingBoxAscent + m.actualBoundingBoxDescent) / 2;
+      box.style.fontSize = `${(100 * size).toFixed(2)}cqw`;
+      box.style.top = `${(-middle * size).toFixed(2)}cqw`;
+      box.style.visibility = 'visible';
+    };
+    document.fonts.load(`40px "${family}"`, sig.text).then(fit, fit);
+    return () => { live = false; };
+  }, [sig.text, family]);
+  return (
+    <>
+      <MarkerFilter />
+      <span className="tcard-strip" />
+      <span className={`tcard-sign ${sig.ink}`} style={{ transform: `rotate(${sig.tilt}deg)` }}>
+        <b ref={ref} dir="auto" style={{ fontFamily: `"${family}"`, WebkitTextStroke: `${PEN[sig.font] ?? 0.034}em currentColor`, visibility: 'hidden' }}>{sig.text}</b>
+      </span>
+    </>
+  );
+}
+
+const lightColor = (hex) => {
+  const n = parseInt(String(hex || '#333333').slice(1), 16);
+  return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 150;
+};
+
+function MakerArt({ card }) {
+  const { color, wins, races } = card.maker;
+  return (
+    <div className="tcard-art tcard-maker" style={{ background: color, color: lightColor(color) ? '#17161c' : '#fff' }}>
+      <SetDesign year={card.year} color={lightColor(color) ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.13)'} />
+      <strong style={{ fontSize: `${Math.min(19, 122 / card.name.length)}cqw` }}>{card.name.toUpperCase()}</strong>
+      <em>{wins}</em>
+      <small>WIN{wins === 1 ? '' : 'S'} IN {races} RACE{races === 1 ? '' : 'S'}</small>
+    </div>
+  );
+}
+
+// The countries in flags.webp, left to right, ten to a row.
+const FLAGS = "USA|Argentina|Australia|Austria|Bahrain|Belgium|Brazil|Canada|Chile|China|Colombia|Costa Rica|Croatia|Cuba|Czechia|Denmark|Dominican Republic|Egypt|England|Estonia|Finland|France|Germany|Greece|Guatemala|Hungary|Iceland|India|Indonesia|Ireland|Israel|Italy|Jamaica|Japan|Kenya|Latvia|Lithuania|Luxembourg|Malaysia|Mexico|Monaco|Morocco|Netherlands|New Zealand|Nigeria|Northern Ireland|Norway|Panama|Peru|Philippines|Poland|Portugal|Puerto Rico|Qatar|Romania|Russia|Saudi Arabia|Scotland|Serbia|Singapore|Slovakia|Slovenia|South Africa|South Korea|Spain|Sweden|Switzerland|Taiwan|Thailand|Turkey|UAE|Ukraine|Uruguay|Venezuela|Vietnam|Wales".split('|');
+
+function Flag({ place }) {
+  const country = place.endsWith(', USA') ? 'USA' : place;
+  const i = FLAGS.indexOf(country);
+  if (i < 0) return null;
+  const rows = Math.ceil(FLAGS.length / 10);
+  return <span className="tcard-flag" role="img" aria-label={`Flag of ${country}`} style={{ backgroundImage: `url(${flags})`, backgroundSize: `1000% ${rows * 100}%`, backgroundPosition: `${((i % 10) / 9) * 100}% ${(Math.floor(i / 10) / (rows - 1)) * 100}%` }} />;
+}
+
+function HomeArt({ card }) {
+  return (
+    <div className="tcard-art tcard-home">
+      <svg viewBox="0 0 200 160" aria-hidden="true">{HOME_SHAPES[card.place] ? <path d={HOME_SHAPES[card.place]} /> : <text x="100" y="95" textAnchor="middle">{card.name}</text>}</svg>
+      <ol>
+        {card.rows.map((r) => (
+          <li key={r.driver}>
+            <u style={{ background: r.colors?.bg, borderColor: r.colors?.border, color: r.colors?.text }}>{r.number}</u>
+            <span>{r.driver}</span><b>{r.wins}</b>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+// Several cars with a label under each: crown jewels, titles, a career.
+function LabeledCars({ card }) {
+  const n = card.cars.length;
+  const columns = n <= 2 ? 1 : n <= 4 ? 2 : 3;
+  const rows = Math.ceil(n / columns);
+  const spare = columns * rows - n;
+  return (
+    <div className="tcard-art tcard-labeled" style={{ gridTemplateColumns: `repeat(${columns}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)` }}>
+      {card.cars.map((car, i) => (
+        <div key={i} style={{ background: car.colors?.bg, gridColumn: i === n - 1 && spare ? `span ${spare + 1}` : undefined }}>
+          <CarNumber car={car} size={`${columns === 3 ? Math.min(20, 70 / rows) : columns === 2 ? 32 : 40}cqw`} />
+          <b>{String(car.label || '').split('|').map((t) => <span key={t}>{t}</span>)}</b>
+        </div>
+      ))}
+      {card.kind === 'jewels' && n > 2 && (
+        <svg className="tcard-gem" viewBox="0 0 60 60" aria-hidden="true">
+          <path d="M14 10h32l12 16-28 30L2 26z" fill="#fff" stroke="#1b1712" strokeWidth="3" strokeLinejoin="round" />
+          <path d="M2 26h56M14 10l8 16 8 30 8-30 8-16M22 26l8-16 8 16" fill="none" stroke="#1b1712" strokeWidth="2" strokeLinejoin="round" />
+        </svg>
+      )}
+    </div>
+  );
+}
+
 function CardArt({ card }) {
+  if (card.maker) return <MakerArt card={card} />;
+  if (card.rows) return <HomeArt card={card} />;
+  if (card.cars?.some((c) => c.label)) return <LabeledCars card={card} />;
   const cars = card.cars?.length ? card.cars : [{ number: '', colors: { bg: '#403f47', border: '#c9a04e', text: '#c9a04e' } }];
   if (cars.length > 2 || (card.kind === 'team' && cars.length > 1)) {
     return (
@@ -56,6 +167,7 @@ function CardArt({ card }) {
     return (
       <div className="tcard-art">
         {cars.map((car, i) => <div key={i} className={`tcard-half h${i}`} style={{ background: car.colors?.bg }}><CarNumber car={car} size="42cqw" /></div>)}
+        {card.kind === 'rivals' && <span className="tcard-vs">VS</span>}
       </div>
     );
   }
@@ -64,8 +176,10 @@ function CardArt({ card }) {
   return (
     <div className="tcard-art" style={{ background: c.bg }}>
       <SetDesign year={card.year} color={same(c.border, c.bg) ? c.text : c.border} />
-      <CarNumber car={cars[0]} size={digits > 2 ? '46cqw' : digits > 1 ? '64cqw' : '80cqw'} />
+      <CarNumber car={cars[0]} size={card.signature ? (digits > 2 ? '40cqw' : '56cqw') : digits > 2 ? '46cqw' : digits > 1 ? '64cqw' : '80cqw'} />
       {card.rookie && <span className="tcard-rookie">ROOKIE</span>}
+      {card.badge && <span className="tcard-badge">{card.badge}</span>}
+      {card.signature && <Signature sig={card.signature} />}
     </div>
   );
 }
@@ -74,22 +188,28 @@ const fitName = (name, base) => (name.length > 16 ? { fontSize: `${((base * 16) 
 
 export function CardFront({ card }) {
   return (
-    <div className={`tcard ${card.kind}`}>
+    <div className={cardClass(card)}>
       <div className="tcard-stock">
-        <div className="tcard-top"><span>{card.year}</span><span>{kindLabel(card)}</span></div>
+        <div className="tcard-top"><span>{card.year}</span><span>{topLabel(card)}</span></div>
         <CardArt card={card} />
-        <div className="tcard-name" style={fitName(card.name, 10)}>{card.name}</div>
+        <div className="tcard-name" style={fitName(card.name, card.place ? 8 : 10)}>{card.name}{card.place && <Flag place={card.place} />}</div>
         <div className="tcard-sub"><span>{card.sub}</span>{card.right && <span>{card.right}</span>}</div>
       </div>
     </div>
   );
 }
 
+const cardClass = (card) => `tcard ${card.kind}${card.finish ? ` finish-${card.finish}` : ''}`;
+const FINISH_NAMES = { gold: 'GOLD', holo: 'HOLOGRAPHIC', auto: 'AUTOGRAPH' };
+
+/** What's printed at the top right: the kind of card, or its number out of how many. */
+const topLabel = (card) => (card.finish === 'auto' ? 'AUTOGRAPH' : card.serial ? <>{kindLabel(card)} <i>{card.serial}</i></> : kindLabel(card));
+
 function CardBack({ card }) {
   return (
-    <div className={`tcard ${card.kind}`}>
+    <div className={cardClass(card)}>
       <div className="tcard-stock">
-        <div className="tcard-top"><span>{card.year}</span><span>{kindLabel(card)}</span></div>
+        <div className="tcard-top"><span>{card.year}</span><span>{topLabel(card)}</span></div>
         <div className="tcard-name" style={fitName(card.name, 10)}>{card.name}</div>
         <div className="tcard-sub"><span>{card.sub}</span></div>
         <dl className="tcard-lines">
@@ -179,6 +299,7 @@ export function CardModal({ id, onClose, onChanged }) {
           <div className="tcard-info">
             <h2 className="tcard-price">{cardPrice(card.value)}</h2>
             <p className="muted">
+              {card.finish === 'auto' ? 'Signed. ' : card.serial ? `Number ${card.serial.replace('/', ' of ')} ${card.finish === 'gold' ? 'gold' : 'holographic'} copies. ` : ''}
               {card.legend ? 'A real NASCAR legend, from before your league began.' : first && first.year !== card.history[card.history.length - 1].year ? `Worth ${cardPrice(first.value)} when it came out in ${first.year}.` : 'Just out this season.'}
             </p>
             {!card.legend && <ValueChart history={card.history} />}
@@ -200,23 +321,43 @@ export function CardModal({ id, onClose, onChanged }) {
 
 const PAGE = 60;
 
+/** Who's on a card, each opening his (or the team's) page. */
+export function CardLinks({ card, onDriver, onTeam, onManufacturer }) {
+  if (!card.links?.length) return null;
+  return (
+    <div className="tcard-links">
+      {card.links.map((l, i) => (
+        <React.Fragment key={`${l.kind}-${l.name}`}>
+          {i > 0 && ', '}
+          {l.page ? <button type="button" onClick={() => ({ team: onTeam, manufacturer: onManufacturer }[l.kind] || onDriver)(l.name)}>{l.name}</button> : <span>{l.name}</span>}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
 /** A wall of cards; tapping one opens it. Missing ones are blank spots. */
 export function CardGrid({ cards, onChanged, small }) {
   const [open, setOpen] = useState(null);
   const [changed, setChanged] = useState(false);
   const [shown, setShown] = useState(PAGE);
+  const { openDriver, openTeam, openManufacturer, Modals } = useNameCardModals();
   return (
     <>
       <div className={`tcard-grid${small ? ' small' : ''}`}>
         {cards.slice(0, shown).map((c) => (c.owned === 0 ? (
           <div key={c.id} className="tcard-missing"><strong>{c.name}</strong><span>{kindLabel(c)}{c.kind === 'lchamp' ? ' CHAMPION' : ''}{c.rookie ? ' ROOKIE' : ''}</span></div>
         ) : (
-          <button key={c.id} type="button" className="tcard-pick" onClick={() => setOpen(c.id)} aria-label={`${c.year} ${c.name}, ${cardPrice(c.value)}`}>
-            <CardFront card={c} />
-            <span className="tcard-tag"><b>{cardPrice(c.value)}</b>{c.owned > 1 && <span className="muted"> ×{c.owned}</span>}</span>
-          </button>
+          <div key={c.id}>
+            <button type="button" className="tcard-pick" onClick={() => setOpen(c.id)} aria-label={`${c.year} ${c.name}, ${cardPrice(c.value)}`}>
+              <CardFront card={c} />
+              <span className="tcard-tag"><b>{cardPrice(c.value)}</b>{c.owned > 1 && <span className="muted"> ×{c.owned}</span>}</span>
+            </button>
+            {!small && <CardLinks card={c} onDriver={openDriver} onTeam={openTeam} onManufacturer={openManufacturer} />}
+          </div>
         )))}
       </div>
+      <Modals />
       {cards.length > shown && <div className="cta-row"><button type="button" className="cta secondary" onClick={() => setShown(shown + PAGE)}>SHOW MORE ({cards.length - shown})</button></div>}
       {open && <CardModal id={open} onChanged={() => setChanged(true)} onClose={() => { setOpen(null); if (changed) { setChanged(false); if (onChanged) onChanged(); } }} />}
     </>
@@ -264,12 +405,12 @@ export function PackOpener({ index = null, onClose }) {
       {pack && (
         <>
           <p className="muted" style={{ marginTop: 0 }}>{done ? `${fresh} new to your collection.` : 'Tap the cards to turn them over.'}</p>
-          <div className="tcard-pack">
+          <div className={`tcard-pack n${cards.length}`}>
             {cards.map((c, i) => {
               const up = i < turned;
               const special = up && i === cards.length - 1 && c.rarity >= 2;
               return (
-                <button key={`${c.id}-${i}`} type="button" className={`tcard-flip${up ? '' : ' flipped'}${special ? ` special ${c.kind}` : ''}`}
+                <button key={`${c.id}-${i}`} type="button" className={`tcard-flip${up ? '' : ' flipped'}${special || (up && c.finish) ? ` special ${c.kind}` : ''}`}
                   onClick={() => (up ? setZoom(c.id) : setTurned(turned + 1))} aria-label={up ? `${c.year} ${c.name}` : 'Turn over the next card'}>
                   <span className="tcard-side"><CardFront card={c} /></span>
                   <span className="tcard-side reverse"><CardCover year={c.year} /></span>
@@ -279,7 +420,7 @@ export function PackOpener({ index = null, onClose }) {
           </div>
           {done && (
             <ul className="tcard-pulls">
-              {cards.map((c, i) => <li key={i}><strong>{c.name}</strong> <span className="muted">{cardPrice(c.value)}</span>{c.new && <span className="tag">NEW</span>}</li>)}
+              {cards.map((c, i) => <li key={i}><strong>{c.name}</strong> {c.finish && <span className="gold">{FINISH_NAMES[c.finish]}{c.serial ? ` ${c.serial}` : ''} </span>}<span className="muted">{cardPrice(c.value)}</span>{c.new && <span className="tag">NEW</span>}</li>)}
             </ul>
           )}
         </>

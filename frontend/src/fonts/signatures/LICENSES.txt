@@ -1,0 +1,5 @@
+The fonts in this folder draw the signatures on autographed trading cards. Each is cut down from
+the font of the same name at Google Fonts (github.com/google/fonts) to the letters the game's
+driver names use. Homemade Apple and Yellowtail are under the Apache License, Version 2.0
+(apache.org/licenses/LICENSE-2.0); the rest are under the SIL Open Font License, Version 1.1
+(openfontlicense.org), each copyright its own authors.

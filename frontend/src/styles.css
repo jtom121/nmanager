@@ -1774,7 +1774,7 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .tcard-text{ margin: 2cqw 1.2cqw 0.6cqw; font-size: 4.3cqw; line-height: 1.35; color: var(--soft); }
 
 .tcard-grid{ display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 1.1rem 0.9rem; margin-top: 0.75rem; }
-.tcard-pick, .tcard-flip{ background: none; border: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; min-width: 0; display: block; }
+.tcard-pick, .tcard-flip{ width: 100%; background: none; border: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; min-width: 0; display: block; }
 .tcard-pick:focus-visible, .tcard-flip:focus-visible{ outline: 2px solid var(--gold); outline-offset: 4px; border-radius: 0.5rem; }
 @media (hover: hover){ .tcard-pick:hover .tcard-stock{ transform: translateY(-3px); } }
 .tcard-pick .tcard-stock{ transition: transform 0.15s; }
@@ -1789,14 +1789,16 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .tcard-side.reverse{ position: absolute; inset: 0; transform: rotateY(180deg); }
 .tcard-flip.flipped .tcard-side{ transform: rotateY(-180deg); }
 .tcard-flip.flipped .tcard-side.reverse{ transform: rotateY(0); }
-.tcard-pack{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.9rem; margin: 1rem 0; }
+.tcard-links{ margin-top: 0.3rem; text-align: center; font-size: 0.88rem; line-height: 1.35; overflow-wrap: anywhere; }
+.tcard-links button{ background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 0.2em; }
+.tcard-links button:hover, .tcard-links button:focus-visible{ color: var(--gold); }
+.tcard-links span{ color: var(--blue-text); }
+.tcard-pack{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.9rem; margin: 1rem 0; }
 .tcard-flip.special::before{ content: ''; position: absolute; inset: 6%; border-radius: 1rem; box-shadow: 0 0 2.2rem 0.9rem rgba(244, 205, 110, 0.5); }
 .tcard-pulls{ list-style: none; margin: 0 0 0.5rem; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem 1.4rem; }
 .tcard-pulls .tag{ margin-left: 0.35rem; }
 @media (max-width: 640px){
-  .tcard-pack{ grid-template-columns: repeat(6, 1fr); }
-  .tcard-pack > *{ grid-column: span 2; }
-  .tcard-pack > :nth-child(4){ grid-column: 2 / span 2; }
+  .tcard-pack{ grid-template-columns: repeat(3, 1fr); }
   .tcard-grid{ grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); }
 }
 .tcard-grid.small{ grid-template-columns: repeat(auto-fill, minmax(6.25rem, 7rem)); gap: 0.9rem 0.75rem; }
@@ -1857,23 +1859,27 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .trophy-head .box-title{ margin-bottom: 0; }
 .trophy-head b{ color: var(--gold); font-weight: 600; }
 .trophy-case{ background: color-mix(in srgb, var(--navy) 60%, var(--navy-deep)); border-radius: 0.6rem; padding: 0.4rem 0.9rem 1.2rem; margin-top: 0.6rem; }
-.trophy-shelf{ display: grid; grid-template-columns: repeat(auto-fill, minmax(7.6rem, 1fr)); row-gap: 1.2rem; margin-top: 1rem; }
+.trophy-shelf{ display: grid; grid-template-columns: repeat(auto-fill, minmax(6.4rem, 1fr)); row-gap: 1rem; margin-top: 0.9rem; }
 .trophy-shelf.top{ grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); }
 .trophy-spot{ background: none; border: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; min-width: 0; display: flex; flex-direction: column; }
-.trophy-stand{ position: relative; display: flex; justify-content: center; align-items: flex-end; height: 8.6rem; border-bottom: 0.3rem solid var(--panel-light); }
-.trophy-shelf.top .trophy-stand{ height: 12.4rem; }
+.trophy-stand{ position: relative; display: flex; justify-content: center; align-items: flex-end; height: 6.5rem; border-bottom: 0.3rem solid var(--panel-light); }
+.trophy-shelf.top .trophy-stand{ height: 9rem; }
 .trophy-shelf.title{ grid-template-columns: minmax(0, 18rem); justify-content: center; }
-.trophy-shelf.title .trophy-stand{ height: 15rem; }
-.trophy-shelf.title .trophy-name{ font-size: 1.35rem; }
+.trophy-shelf.title .trophy-stand{ height: 11rem; }
+.trophy-shelf.title .trophy-name{ font-size: 1.15rem; }
 .trophy-stand .trophy{ height: 100%; margin-bottom: -0.12rem; transition: transform 0.15s; }
 @media (hover: hover){ .trophy-spot:hover .trophy{ transform: translateY(-4px); } }
 .trophy-spot:focus-visible{ outline: 2px solid var(--gold); outline-offset: 2px; border-radius: 0.4rem; }
-.trophy-count{ position: absolute; top: 0; right: 0.1rem; background: var(--red); color: #fff; font-size: 0.8rem; font-weight: 600; line-height: 1; padding: 0.3rem 0.42rem; border-radius: 1rem; }
-.trophy-shelf.top .trophy-count{ right: auto; left: calc(50% + 3.6rem); }
-.trophy-name{ font-weight: 600; font-size: 0.92rem; line-height: 1.2; padding: 0.55rem 0.25rem 0; text-align: center; overflow-wrap: break-word; }
-.trophy-shelf.top .trophy-name{ font-size: 1.15rem; }
+.trophy-count{ position: absolute; top: 0; right: 0.1rem; background: var(--red); color: #fff; font-size: 0.72rem; font-weight: 600; line-height: 1; padding: 0.24rem 0.36rem; border-radius: 1rem; }
+.trophy-shelf.top .trophy-count{ right: auto; left: calc(50% + 2.8rem); }
+.trophy-name{ font-weight: 600; font-size: 0.84rem; line-height: 1.2; padding: 0.45rem 0.25rem 0; text-align: center; overflow-wrap: break-word; }
+.trophy-shelf.top .trophy-name{ font-size: 1rem; }
 .trophy-spot.not .trophy-name{ color: color-mix(in srgb, var(--white) 52%, transparent); }
-.trophy-years{ color: var(--gold); font-size: 0.82rem; font-weight: 600; text-align: center; padding: 0.2rem 0.25rem 0; }
+.trophy-years{ color: var(--gold); font-size: 0.76rem; font-weight: 600; text-align: center; padding: 0.2rem 0.25rem 0; }
+/* On a driver's or team's own page: smaller still. */
+.trophy-won .trophy-shelf{ grid-template-columns: repeat(auto-fill, minmax(5.6rem, 1fr)); }
+.trophy-won .trophy-stand{ height: 5.4rem; }
+.trophy-won .trophy-name{ font-size: 0.8rem; }
 .trophy-detail{ display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 1.75rem; align-items: center; padding-right: 2rem; }
 .trophy-detail .trophy{ width: 100%; }
 .trophy-detail h2{ font-family: var(--font-body); font-weight: 600; font-size: 1.5rem; margin: 0 0 0.2rem; }
@@ -1883,7 +1889,9 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .trophy-wins dt{ color: var(--gold); font-weight: 600; flex: 0 0 3.2rem; }
 .trophy-wins dd{ margin: 0; }
 @media (max-width: 640px){
-  .trophy-shelf{ grid-template-columns: repeat(3, 1fr); }
+  .trophy-shelf, .trophy-won .trophy-shelf{ grid-template-columns: repeat(4, 1fr); }
+  .trophy-stand{ height: 5.4rem; }
+  .trophy-name, .trophy-won .trophy-name{ font-size: 0.74rem; }
   .trophy-shelf.top{ grid-template-columns: repeat(2, 1fr); }
   .trophy-shelf.title{ grid-template-columns: minmax(0, 14rem); }
   .trophy-case{ padding: 0.2rem 0.5rem 1rem; }
@@ -1892,3 +1900,93 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
   .trophy-detail .trophy{ width: 8.5rem; margin: 0 auto; }
 }
 @media (prefers-reduced-motion: reduce){ .trophy-stand .trophy{ transition: none; } }
+
+/* Trading cards made from the league's history (card_sets.py) */
+.tcard.jewels .tcard-stock{ color: #eaf6ff; --soft: #a9c6dd; background: linear-gradient(118deg, #0d2036 0%, #2d5f8f 22%, #14304d 40%, #4583b8 55%, #14304d 72%, #0d2036 100%); }
+.tcard.maker .tcard-stock{ color: #f4f2ee; --soft: #c9c5bf; background: #2c2d31; }
+.tcard.throw .tcard-stock{ color: #3b2412; --soft: #7a5a3c; background: #e4cfa3; }
+.tcard.throw .tcard-art{ filter: sepia(0.18) saturate(0.92); }
+.tcard.prospect .tcard-stock{ color: #062420; --soft: #1d574e; background: linear-gradient(118deg, #3fbfae, #b9f2e6 40%, #4fc9b8 62%, #a6ecde); }
+.tcard.home .tcard-stock{ color: #f3efe2; --soft: #c3cfe0; background: #2b4a6b; }
+.tcard.fam .tcard-stock{ color: #2b1420; --soft: #6e4557; background: #ecd3da; }
+.tcard.final .tcard-stock{ color: #ffeedd; --soft: #e8b98f; background: linear-gradient(180deg, #2a1836 0%, #7c2f47 60%, #c8602f 100%); }
+.tcard.king .tcard-stock{ color: #fff6dc; --soft: #e6cf9a; background: linear-gradient(118deg, #4a0f1f, #8f1f38 45%, #5c1326); }
+.tcard.record .tcard-stock{ color: #1d1400; --soft: #5b4300; background: linear-gradient(118deg, #ffb300, #ffe37a 45%, #ff9d00); }
+.tcard.rivals .tcard-stock{ color: #fff; --soft: #d5d8de; background: linear-gradient(100deg, #a3201a 0 49.7%, #1b3f8c 50.3% 100%); }
+.tcard.upset .tcard-stock{ color: #0f1a08; --soft: #37501f; background: #a9d65c; }
+.tcard.dynasty .tcard-stock{ color: #f6e7b8; --soft: #c5ac6c; background: linear-gradient(118deg, #15130f, #3a3222 45%, #15130f); box-shadow: inset 0 0 0 0.8cqw #d3ac5c, 0 1cqw 3cqw rgba(0,0,0,0.4); }
+.tcard.journey .tcard-stock{ color: #0f2a33; --soft: #3c6470; background: #bfe0e6; }
+.tcard-badge{ position: absolute; left: 0; top: 0; background: #17161c; color: #fff; font: 700 13cqw/1 var(--font-pixel); padding: 2.2cqw 3.6cqw 1.8cqw; border-radius: 0 0 2cqw 0; }
+.tcard.prospect .tcard-badge{ background: #062420; color: #a6ecde; }
+.tcard.throw .tcard-badge{ top: auto; bottom: 0; background: #3b2412; color: #f3e3bd; border-radius: 0 2cqw 0 0; }
+.tcard.record .tcard-badge{ background: #1d1400; color: #ffd54a; }
+.tcard-vs{ position: relative; background: #fff; color: #17161c; font: 700 11cqw/1 var(--font-pixel); padding: 2cqw 2.6cqw 1.6cqw; border-radius: 1.2cqw; }
+.tcard-labeled{ place-items: stretch; gap: 1.4cqw; }
+.tcard-labeled > div{ position: relative; display: grid; place-items: center; overflow: hidden; border-radius: 1cqw; min-height: 0; padding-bottom: 6cqw; }
+.tcard.jewels .tcard-labeled > div{ padding-bottom: 11cqw; }
+.tcard-labeled b{ position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.62); color: #fff; font: 600 4.8cqw/1.15 var(--font-pixel); text-align: center; padding: 1.1cqw 0 0.7cqw; }
+.tcard-labeled b span{ display: block; }
+.tcard-gem{ position: absolute; width: 19cqw; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.tcard-maker{ align-content: center; text-align: center; }
+.tcard-maker strong{ position: relative; font-family: 'Inter Tight', sans-serif; font-style: italic; font-weight: 800; line-height: 1; letter-spacing: -0.03em; }
+.tcard-maker em{ position: relative; font: 700 44cqw/0.95 var(--font-pixel); margin-top: 3cqw; }
+.tcard-maker small{ position: relative; font: 600 6cqw/1 var(--font-pixel); letter-spacing: 0.05em; }
+.tcard-home{ background: #f1e8d2; color: #1d1c1a; align-content: start; place-items: stretch; padding: 2cqw 4cqw; }
+.tcard-home svg{ width: 100%; height: 62cqw; }
+.tcard.home .tcard-name{ position: relative; }
+.tcard-flag{ position: absolute; right: 1.2cqw; bottom: 0.4cqw; width: 12.8cqw; aspect-ratio: 4 / 3; border-radius: 0.8cqw; box-shadow: 0 0 0 0.3cqw rgba(0,0,0,0.35); }
+.tcard-home path{ fill: #b5482f; stroke: #7b2c1a; stroke-width: 1.5; stroke-linejoin: round; }
+.tcard-home text{ font: 700 34px var(--font-pixel); fill: #b5482f; }
+.tcard-home ol{ list-style: none; margin: 0; padding: 0; }
+.tcard-home li{ display: flex; align-items: center; gap: 2.4cqw; font-weight: 600; font-size: 5.3cqw; line-height: 1.1; padding: 0.9cqw 0; }
+.tcard-home li > span{ flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tcard-home u{ text-decoration: none; border: 0.7cqw solid; border-radius: 1cqw; width: 10.5cqw; flex: none; text-align: center; padding: 0.6cqw 0; font-size: 4.8cqw; }
+
+/* Signed, holographic and gold cards */
+@font-face{ font-family: 'Sign alex-brush'; font-display: block; src: url('./fonts/signatures/alex-brush.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign amita'; font-display: block; src: url('./fonts/signatures/amita.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign aref-ruqaa'; font-display: block; src: url('./fonts/signatures/aref-ruqaa.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign bad-script'; font-display: block; src: url('./fonts/signatures/bad-script.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign cedarville-cursive'; font-display: block; src: url('./fonts/signatures/cedarville-cursive.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign charmonman'; font-display: block; src: url('./fonts/signatures/charmonman.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign great-vibes'; font-display: block; src: url('./fonts/signatures/great-vibes.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign gveret-levin'; font-display: block; src: url('./fonts/signatures/gveret-levin.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign herr-von-muellerhoff'; font-display: block; src: url('./fonts/signatures/herr-von-muellerhoff.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign homemade-apple'; font-display: block; src: url('./fonts/signatures/homemade-apple.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign kalam'; font-display: block; src: url('./fonts/signatures/kalam.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign kristi'; font-display: block; src: url('./fonts/signatures/kristi.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign la-belle-aurore'; font-display: block; src: url('./fonts/signatures/la-belle-aurore.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign liu-jian-mao-cao'; font-display: block; src: url('./fonts/signatures/liu-jian-mao-cao.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign ma-shan-zheng'; font-display: block; src: url('./fonts/signatures/ma-shan-zheng.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign mansalva'; font-display: block; src: url('./fonts/signatures/mansalva.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign marck-script'; font-display: block; src: url('./fonts/signatures/marck-script.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign meddon'; font-display: block; src: url('./fonts/signatures/meddon.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign mr-dafoe'; font-display: block; src: url('./fonts/signatures/mr-dafoe.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign mrs-saint-delafield'; font-display: block; src: url('./fonts/signatures/mrs-saint-delafield.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign mynerve'; font-display: block; src: url('./fonts/signatures/mynerve.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign nanum-brush-script'; font-display: block; src: url('./fonts/signatures/nanum-brush-script.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign nanum-pen-script'; font-display: block; src: url('./fonts/signatures/nanum-pen-script.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign nothing-you-could-do'; font-display: block; src: url('./fonts/signatures/nothing-you-could-do.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign pinyon-script'; font-display: block; src: url('./fonts/signatures/pinyon-script.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign qwigley'; font-display: block; src: url('./fonts/signatures/qwigley.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign sacramento'; font-display: block; src: url('./fonts/signatures/sacramento.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign srisakdi'; font-display: block; src: url('./fonts/signatures/srisakdi.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign yellowtail'; font-display: block; src: url('./fonts/signatures/yellowtail.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign yuji-boku'; font-display: block; src: url('./fonts/signatures/yuji-boku.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign zen-kurenaido'; font-display: block; src: url('./fonts/signatures/zen-kurenaido.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign zeyada'; font-display: block; src: url('./fonts/signatures/zeyada.woff2') format('woff2'); }
+@font-face{ font-family: 'Sign zhi-mang-xing'; font-display: block; src: url('./fonts/signatures/zhi-mang-xing.woff2') format('woff2'); }
+.tcard.finish-auto .tcard-art{ padding-bottom: 23cqw; }
+.tcard.finish-auto .tcard-rookie{ bottom: 28cqw; }
+.tcard.finish-auto .tcard-stock{ color: #1d1c1a; --soft: #6b665b; background: linear-gradient(118deg, #efeadd, #fffdf6 40%, #e9dfc6 60%, #fbf6e8); }
+.tcard-strip{ position: absolute; left: 0; right: 0; bottom: 0; height: 25cqw; background: #fbfaf5; }
+.tcard-sign{ position: absolute; left: 0; right: 0; bottom: 0; height: 25cqw; display: grid; place-items: center; color: #17161c; filter: url(#tcard-marker); }
+.tcard-sign.blue{ color: #1c3fae; }
+.tcard-sign b{ position: relative; font-weight: 400; line-height: 1; white-space: nowrap; }
+.tcard-top i{ font-style: normal; margin-left: 1cqw; color: #fff; background: #17161c; padding: 0.5cqw 1.4cqw 0.2cqw; border-radius: 0.8cqw; }
+.tcard.finish-gold .tcard-stock{ color: #2a1d04; --soft: #5b430d; background: linear-gradient(118deg, #8a5e10 0%, #f9df86 14%, #c79223 28%, #fff6cf 42%, #b57f1c 56%, #f6d566 72%, #936413 88%, #f4d774 100%); box-shadow: inset 0 0 0 0.7cqw #7a540e, 0 1cqw 3cqw rgba(0,0,0,0.4); }
+.tcard.finish-gold .tcard-top i{ background: #2a1d04; color: #ffe48c; }
+.tcard.finish-gold .tcard-art::after{ content: ''; position: absolute; inset: 0; background: linear-gradient(112deg, rgba(255,205,70,0.2) 0%, rgba(255,240,180,0.42) 42%, rgba(255,196,50,0.1) 52%, rgba(255,240,180,0.32) 62%, rgba(255,205,70,0.2) 100%); mix-blend-mode: normal; pointer-events: none; }
+.tcard.finish-holo .tcard-stock{ color: #17161c; --soft: #3f3d52; background: linear-gradient(118deg, #ff9ec7 0%, #ffd59e 14%, #fbff9e 26%, #a4ffc4 40%, #9ee7ff 54%, #b8a8ff 68%, #ff9ee9 82%, #ffd0a0 100%); }
+.tcard.finish-holo .tcard-art::after{ content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(115deg, rgba(255,60,140,0.32) 0 9%, rgba(255,220,60,0.3) 15%, rgba(60,255,150,0.3) 24%, rgba(60,190,255,0.34) 33%, rgba(190,80,255,0.32) 42%, rgba(255,60,140,0.32) 50%); mix-blend-mode: color-dodge; pointer-events: none; }
+.tcard.home.finish-holo .tcard-art::after, .tcard.home.finish-gold .tcard-art::after{ opacity: 0.55; mix-blend-mode: multiply; }

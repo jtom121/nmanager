@@ -167,7 +167,7 @@ export function WonTrophies({ driver, team }) {
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   const won = [data.champion, ...data.races, ...data.exhibitions].filter((r) => r.years.length);
   return (
-    <div>
+    <div className="trophy-won">
       <div className="section-heading">TROPHIES</div>
       {won.length ? <Shelf races={won} onOpen={setOpen} /> : <EmptyState>No trophies yet.</EmptyState>}
       {open && <TrophyModal race={open} holder={holder} onClose={() => setOpen(null)} />}
