@@ -5,7 +5,7 @@ import { Loading, ErrorBox, EmptyState } from './Common';
 import { Overlay } from './TradingCards';
 import { ART, BASE, NO_BASE, RIM, trophyShape } from './trophyArt';
 
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const place = (n) => `${n}${n % 100 > 10 && n % 100 < 14 ? 'th' : { 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'}`;
 
 function Trophy({ race, locked }) {
@@ -80,7 +80,7 @@ function TrophyModal({ race, holder, onClose }) {
   );
 }
 
-function Search({ onPick }) {
+export function Search({ onPick }) {
   const [text, setText] = useState('');
   const [on, setOn] = useState(0);
   const [everyone, setEveryone] = useState(null);

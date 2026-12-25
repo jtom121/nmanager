@@ -5,6 +5,7 @@ import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, EmptyState } from '../components/Common';
 import { TrophiesPage } from '../components/Trophies';
+import { CollectiblesPage } from '../components/Collectibles';
 import { useNameCardModals } from '../components/useNameCardModals';
 import { CardFront, CardGrid, CardLinks, CardModal, PackOpener, cardPrice } from '../components/TradingCards';
 
@@ -214,9 +215,7 @@ export default function TrophyCasePage() {
       <div className="nav-row">
         {PAGES.map((p) => <button key={p} type="button" className={`nav-btn${page === p ? ' active' : ''}`} onClick={() => setPage(p)}>{p}</button>)}
       </div>
-      {page === 'Trading Cards' ? <TradingCardsPage /> : page === 'Trophies' ? <TrophiesPage /> : (
-        <div className="box"><div className="box-title">{page.toUpperCase()}</div><p>Under Construction</p></div>
-      )}
+      {page === 'Trading Cards' ? <TradingCardsPage /> : page === 'Trophies' ? <TrophiesPage /> : <CollectiblesPage />}
     </div>
   );
 }

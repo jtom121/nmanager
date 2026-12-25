@@ -1070,7 +1070,7 @@ def card_detail(ref):
     out["back"] = {"lines": [{"label": str(a), "value": str(b)} for a, b in lines], "text": text}
     mine = owned_map().get(_key(ref))
     out["got"] = mine.get("got") if mine else None
-    out["sell"] = sell_price(ref) if mine else None
+    out["sell"] = sell_price(ref, mine["n"]) if mine else None
     out["history"] = [{"year": y, "value": value(ref, y)} for y in range(max(year, engine.league_start_year), engine.current_year + 1)]
     return out
 
@@ -1199,7 +1199,7 @@ def duplicates():
 # sells for less than it's worth, so it takes a lucky pull or a driver who
 # turns out great to come out ahead.
 
-SELL_SHARE = 0.70
+SELL_SHARE = 0.75           # the user's only copy; extras sell for all of it
 SHOP_MARKUP = 1.20
 SHOP_CARDS = 6
 SHOP_ODDS = {"base": 22, "lower": 10, "team": 6, "win": 11, "moment": 9, "champ": 5, "lchamp": 4, "hof": 5, "pole": 5, "exh": 4, "mile": 3, "mpd": 2,
@@ -1223,8 +1223,9 @@ def _pay(amount):
     case()["money"] = round(money() + amount, 2)
 
 
-def sell_price(ref):
-    return max(0.05, round(value(ref) * SELL_SHARE, 2))
+def sell_price(ref, owned=1):
+    """What the next copy sells for, with this many of it owned."""
+    return max(0.05, round(value(ref) * (1 if owned > 1 else SELL_SHARE), 2))
 
 
 _price_cache = {"key": None, "prices": {}}
@@ -1302,7 +1303,7 @@ def sell_card(ref, count=1):
     if not mine:
         return None, "You don't have that card."
     count = max(1, min(int(count), mine["n"]))
-    earned = round(sell_price(ref) * count, 2)
+    earned = round(sum(sell_price(ref, mine["n"] - i) for i in range(count)), 2)
     mine["n"] -= count
     if not mine["n"]:
         case()["cards"].remove(mine)
@@ -1315,7 +1316,7 @@ def sell_duplicates():
     earned, sold = 0, 0
     for c in case()["cards"]:
         if c["n"] > 1:
-            earned += sell_price(c) * (c["n"] - 1)
+            earned += sell_price(c, 2) * (c["n"] - 1)
             sold += c["n"] - 1
             c["n"] = 1
     if not sold:
@@ -1372,7 +1373,7 @@ def overview():
     year = pick_year()
     return {"on": bool(is_on()), "packs": packs, "sets": sets, "cards": len(owned), "copies": sum(c["n"] for c in tc["cards"]),
             "duplicates": duplicates(), "money": money(),
-            "duplicates_worth": round(sum(sell_price(c) * (c["n"] - 1) for c in tc["cards"] if c["n"] > 1), 2),
+            "duplicates_worth": round(sum(sell_price(c, 2) * (c["n"] - 1) for c in tc["cards"] if c["n"] > 1), 2),
             "shop": {"packs": [{"year": s["year"], "price": pack_price(s["year"])} for s in sets if pack_price(s["year"])],
                      "cards": [{**c, "price": shop_price(from_id(c["id"]))} for c in _render(shop_stock())]},
             "value": round(sum(value(c) * c["n"] for c in tc["cards"]), 2),

@@ -491,6 +491,8 @@ export const api = {
   trophyCase: () => get('/api/trophy-case'),
   trophies: (holder) => get(`/api/trophy-case/trophies${holderQuery(holder, '?')}`),
   trophy: (race, holder) => get(`/api/trophy-case/trophy?race=${encodeURIComponent(race)}${holderQuery(holder, '&')}`),
+  collectibles: (holder) => get(`/api/trophy-case/collectibles${holderQuery(holder, '?')}`),
+  collectible: (id, holder) => get(`/api/trophy-case/collectible?id=${encodeURIComponent(id)}${holderQuery(holder, '&')}`),
   trophyHolders: () => get('/api/trophy-case/holders'),
   tradingCardSet: (year) => get(`/api/trophy-case/set/${year}`),
   myTradingCards: ({ driver, team } = {}) => get(`/api/trophy-case/cards${driver ? `?driver=${encodeURIComponent(driver)}` : team ? `?team=${encodeURIComponent(team)}` : ''}`),

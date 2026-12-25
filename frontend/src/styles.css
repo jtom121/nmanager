@@ -1990,3 +1990,24 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .tcard.finish-holo .tcard-stock{ color: #17161c; --soft: #3f3d52; background: linear-gradient(118deg, #ff9ec7 0%, #ffd59e 14%, #fbff9e 26%, #a4ffc4 40%, #9ee7ff 54%, #b8a8ff 68%, #ff9ee9 82%, #ffd0a0 100%); }
 .tcard.finish-holo .tcard-art::after{ content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(115deg, rgba(255,60,140,0.32) 0 9%, rgba(255,220,60,0.3) 15%, rgba(60,255,150,0.3) 24%, rgba(60,190,255,0.34) 33%, rgba(190,80,255,0.32) 42%, rgba(255,60,140,0.32) 50%); mix-blend-mode: color-dodge; pointer-events: none; }
 .tcard.home.finish-holo .tcard-art::after, .tcard.home.finish-gold .tcard-art::after{ opacity: 0.55; mix-blend-mode: multiply; }
+
+/* Collectibles */
+.trophy .pch{fill:#f6a08c}.trophy .vio{fill:#5b2f91}.trophy .tea{fill:#18a999}.trophy .ivy2{fill:#f3ecdc}
+.trophy .art .blkl{stroke:#2b2a31}.trophy .art .irl{stroke:#6a707d}.trophy .art .wtl{stroke:#f3ecdc}.trophy .art .nkl{stroke:#17161a}.trophy .art .brl{stroke:#80451f}
+.keepsake .rim .nk,.keepsake .rim .dk,.keepsake .rim .hl,.keepsake .rim .hole{display:none}
+.trophy-shelf.keepsakes{ grid-template-columns: repeat(auto-fill, minmax(8.4rem, 1fr)); gap: 1.4rem 0.9rem; }
+.trophy-spot.not .trophy-name, .trophy-spot.not .keepsake-how{ opacity: 0.65; }
+.keepsakes .trophy-name{ font-size: 0.95rem; }
+.keepsake-how{ font-size: 0.78rem; line-height: 1.3; text-align: center; padding: 0.15rem 0.2rem 0; color: var(--text-dim, inherit); }
+.keepsake-year{ font-size: 0.78rem; text-align: center; color: var(--gold); padding-top: 0.15rem; }
+.keepsake-head{ margin: 1.7rem 0 0; }
+.keepsake-head .section-heading{ margin: 0; }
+.keepsake-new{ position: absolute; top: 0; left: 0.1rem; background: var(--gold); color: #17161c; font-size: 0.68rem; font-weight: 700; line-height: 1; padding: 0.26rem 0.36rem; border-radius: 1rem; }
+.keepsake-times{ max-height: 24rem; overflow-y: auto; }
+@media (max-width: 640px){
+  .trophy-shelf.keepsakes{ grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr)); gap: 1.1rem 0.5rem; }
+  .keepsakes .trophy-stand{ height: 4.3rem; }
+  .keepsakes .trophy-name{ font-size: 0.84rem; }
+  .keepsake-how, .keepsake-year{ font-size: 0.72rem; }
+}
+.trophy .crd{fill:#c99a62}.trophy .nav{fill:#1f3a6b}.trophy .art .gdl2{stroke:#f2b632;stroke-width:2.5}

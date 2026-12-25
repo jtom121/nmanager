@@ -305,7 +305,7 @@ export function CardModal({ id, onClose, onChanged }) {
             {!card.legend && <ValueChart history={card.history} />}
             <p>{card.owned ? `You have ${card.owned === 1 ? 'one' : card.owned}${card.got ? `, first pulled in ${card.got}` : ''}.` : sold ? "You don't have one anymore." : "You don't have this one yet."}</p>
             {sold && <p className="gold">{sold}</p>}
-            {asking && <p>This is your only one. Sell it?</p>}
+            {asking && <p>This is your only one, so it sells for 75% of its value. Extras sell for all of it. Sell it for {cardPrice(card.sell)}?</p>}
             <ErrorBox error={sellError} />
             <div className="cta-row">
               <button type="button" className="cta secondary" onClick={() => setFlipped(!flipped)}>{flipped ? 'SEE THE FRONT' : 'SEE THE BACK'}</button>

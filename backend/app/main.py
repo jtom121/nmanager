@@ -35,7 +35,7 @@ from app import db
 from app.simulation import state
 from app.simulation import engine
 from app.simulation import api_adapters as api
-from app.simulation import trading_cards, trophies
+from app.simulation import collectibles, trading_cards, trophies
 
 app = FastAPI(title="NManager API")
 
@@ -368,6 +368,16 @@ def trophy_case_trophies(driver: Optional[str] = None, team: Optional[str] = Non
 @app.get("/api/trophy-case/trophy")
 def trophy_case_trophy(race: str, driver: Optional[str] = None, team: Optional[str] = None):
     return _trophy(trophies.trophy, race, driver, team)
+
+
+@app.get("/api/trophy-case/collectibles")
+def trophy_case_collectibles(driver: Optional[str] = None, team: Optional[str] = None):
+    return _trophy(collectibles.case, driver, team)
+
+
+@app.get("/api/trophy-case/collectible")
+def trophy_case_collectible(id: str, driver: Optional[str] = None, team: Optional[str] = None):
+    return _trophy(collectibles.collectible, id, driver, team)
 
 
 @app.get("/api/trophy-case/holders")
