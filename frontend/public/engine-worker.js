@@ -346,7 +346,7 @@ function handleRequest({ id, method, path, body }, holdReply = false) {
     return null;
   }
   if (!holdReply) post({ type: 'response', id, text });
-  if (method !== 'GET') markChanged();
+  if (method !== 'GET' || runtime.wants_storing()) markChanged();
   return text;
 }
 

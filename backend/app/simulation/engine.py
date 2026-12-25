@@ -2870,6 +2870,8 @@ def sync_number_colors(new_driver_reroll_chance=20):
             if not seat.get("number_colors"):
                 # Brand new seat -- no scheme yet, assign one for the first time.
                 seat["number_colors"] = assign_number_colors(driver_name, number=seat.get("number"), exclude_seat=seat, team_data=team_data)
+            elif seat.get("player_team"):
+                pass   # the player's cars keep their colors
             elif random.randint(1, 100) <= new_driver_reroll_chance:
                 # Existing seat, new driver -- a chance of a fresh look
                 # (prefer_alt so it doesn't just snap back to the same
@@ -2906,7 +2908,7 @@ def maybe_refresh_number_colors_offseason(completed_year=None, chance=12, winner
             continue
         for seat in team_data.get("seats", []):
             driver_name = seat.get("driver")
-            if not driver_name:
+            if not driver_name or seat.get("player_team"):   # (the player's colors are the player's)
                 continue
             effective_chance = chance
             if completed_year is not None and did_number_win_race_in_season(seat.get("number"), completed_year):
@@ -3475,7 +3477,29 @@ def recap_offseason_events(events):
     return [e for e in events or [] if not is_hidden_offseason_event(e)]
 
 
+def tidy_text(text):
+    """'Ricky Stenhouse Jr..' -> 'Jr.', 'Kaulig Motorsports's' -> 'Motorsports\''."""
+    if not isinstance(text, str):
+        return text
+    text = re.sub(r"\b(Jr|Sr)\.\.(?!\.)", r"\1.", text)
+    return re.sub(r"(?<=\w)s's\b", "s'", text)
+
+
+# Drivers whose names were misspelled in older versions.
+DRIVER_NAME_FIXES = {"Corey Lajoie": "Corey LaJoie", "Randy Lajoie": "Randy LaJoie"}
+
+
+def fix_misspelled_driver_names():
+    """Saves from before a real driver's name was corrected (once each)."""
+    for old, new in DRIVER_NAME_FIXES.items():
+        # (Only while he's still racing: rewriting a century of old records
+        # for someone long retired would hold up opening the save.)
+        if any(d.get("name") == old for pool in (drivers, prospects) for d in pool or []):
+            rename_driver_everywhere(old, new)
+
+
 def record_offseason_event(category, text, **metadata):
+    text = tidy_text(text)
     # Store offseason notes so they can be printed once in grouped, readable
     # sections instead of appearing as one long mixed play-by-play list.
     event = {"category": category, "text": text}
@@ -4634,7 +4658,7 @@ PRE_EXISTING_2026_LOWER_SERIES = {
     "Corey Heim": "Truck Series",
     "Connor Mosack": "Truck Series",
     "Grant Enfinger": "Truck Series",
-    "Corey Lajoie": "Truck Series",
+    "Corey LaJoie": "Truck Series",
     "Kaden Honeycutt": "Truck Series",
     "Brenden Queen": "Truck Series",
     "Cole Butcher": "Truck Series",
@@ -4675,7 +4699,7 @@ PRE_EXISTING_2026_LOWER_SERIES_NUMBERS = {
     "Dean Thompson": "26", "Jeb Burton": "27", "Blaine Perkins": "31", "Sam Mayer": "41",
     "Lavar Scott": "45", "Taylor Gray": "54", "Rajah Caruth": "88", "Anthony Alfredo": "96",
     "Parker Retzlaff": "99",
-    "Corey Heim": "5", "Connor Mosack": "7", "Grant Enfinger": "9", "Corey Lajoie": "10",
+    "Corey Heim": "5", "Connor Mosack": "7", "Grant Enfinger": "9", "Corey LaJoie": "10",
     "Kaden Honeycutt": "11", "Brenden Queen": "12", "Cole Butcher": "13", "Mini Tyrrell": "14",
     "Tanner Gray": "15", "Justin Haley": "16", "Gio Ruggiero": "17", "Tyler Ankrum": "18",
     "Daniel Hemric": "19", "Daniel Dye": "20", "Parker Kligerman": "25", "Dawson Sutton": "26",
@@ -4744,7 +4768,7 @@ def is_first_season_part_timer(name):
 LOWER_SERIES_BASELINE_SKILL = {
     "Andres Perez de Lara": 65, "Ben Rhodes": 73, "Brenden Queen": 67, "Chandler Smith": 83,
     "Christian Eckes": 75, "Cole Butcher": 68, "Connor Mosack": 72, "Corey Heim": 90,
-    "Corey Lajoie": 75, "Daniel Dye": 68, "Daniel Hemric": 75, "Dawson Sutton": 64,
+    "Corey LaJoie": 75, "Daniel Dye": 68, "Daniel Hemric": 75, "Dawson Sutton": 64,
     "Frankie Muniz": 61, "Gio Ruggiero": 71, "Grant Enfinger": 79, "Jake Garcia": 65,
     "Justin Haley": 76, "Kaden Honeycutt": 81, "Kris Wright": 69, "Landen Lewis": 67,
     "Layne Riggs": 81, "Leland Honeyman": 69, "Mini Tyrrell": 65, "Parker Kligerman": 74,
@@ -8126,7 +8150,7 @@ def start_lower_series_events(series, track, race_laps, scored, dnfs, variance, 
             by_name[name].update({"status": "DNF - Flip", "dnf_lap": lap})
             rolls = random.randint(1, 8 if track_type == "superspeedway" else 4)
             incidents.append({"type": "Flip", "driver": name, "rolls": rolls, "lap": lap,
-                              "text": f"{name} flipped, and rolled {rolls} times on lap {lap}!"})
+                              "text": f"{name} flipped, and rolled {_roll_count_words(rolls)} on lap {lap}!"})
     running = [r["driver"] for r in rows if r["driver"] not in dnfs]
 
     crash_laps = {}
@@ -11465,7 +11489,7 @@ prospects = [{'name': 'Jesse Love',
  {'name': 'Grant Enfinger', 'age': 41, 'skill': 79, 'consistency': 78, 'aggression': 68,
   'intermediate': 78, 'short_track': 80, 'superspeedway': 76, 'road_course': 72,
   'manufacturer': 'Chevrolet', 'contract_years': 1, 'team': 'None'},
- {'name': 'Corey Lajoie', 'age': 34, 'skill': 75, 'consistency': 72, 'aggression': 66,
+ {'name': 'Corey LaJoie', 'age': 34, 'skill': 75, 'consistency': 72, 'aggression': 66,
   'intermediate': 75, 'short_track': 73, 'superspeedway': 78, 'road_course': 74,
   'manufacturer': 'Ford', 'contract_years': 1, 'team': 'None'},
  {'name': 'Parker Kligerman', 'age': 36, 'skill': 74, 'consistency': 72, 'aggression': 63,
@@ -11577,7 +11601,7 @@ ROSTER_2027_TRUCK = [
     ('5', 'Dawson Sutton', None),
     ('7', 'Tristan McKee', 'Spire Motorsports'),
     ('9', 'Grant Enfinger', None),
-    ('10', 'Corey Lajoie', 'Kaulig Racing'),
+    ('10', 'Corey LaJoie', 'Kaulig Racing'),
     ('11', 'Kaden Honeycutt', None),
     ('12', 'Brenden Queen', 'Kaulig Racing'),
     ('13', 'Cole Butcher', None),
@@ -12108,7 +12132,7 @@ CUP_STATS_2026 = {
     "Timmy Hill": {"pos": None, "starts": 2, "wins": 0, "top5": 0, "top10": 0, "poles": 0, "dnqs": 0},
     "Harrison Burton": {"pos": None, "starts": 1, "wins": 0, "top5": 0, "top10": 0, "poles": 0, "dnqs": 0},
     "Anthony Alfredo": {"pos": None, "starts": 1, "wins": 0, "top5": 0, "top10": 0, "poles": 0, "dnqs": 1},
-    "Corey Lajoie": {"pos": None, "starts": 0, "wins": 0, "top5": 0, "top10": 0, "poles": 0, "dnqs": 1},
+    "Corey LaJoie": {"pos": None, "starts": 0, "wins": 0, "top5": 0, "top10": 0, "poles": 0, "dnqs": 1},
     "Chandler Smith": {"pos": None, "starts": 0, "wins": 0, "top5": 0, "top10": 0, "poles": 0, "dnqs": 1},
 }
 # 2026 race winners (race number, race/track as on the sheet, winner). The
@@ -12200,8 +12224,8 @@ REAL_LIFE_CHAMPIONS = {
     2000: {"cup": ('18', 'Bobby Labonte', 4), "owner": ('18', 'Joe Gibbs Racing', 4), "national": ('10', 'Jeff Green', 6), "truck": ('50', 'Greg Biffle', 5)},
     1999: {"cup": ('88', 'Dale Jarrett', 4), "owner": ('88', 'Robert Yates Racing', 4), "national": ('3', 'Dale Earnhardt Jr.', 6), "truck": ('24', 'Jack Sprague', 3)},
     1998: {"cup": ('24', 'Jeff Gordon', 13), "owner": ('24', 'Hendrick Motorsports', 13), "national": ('3', 'Dale Earnhardt Jr.', 7), "truck": ('16', 'Ron Hornaday Jr.', 6)},
-    1997: {"cup": ('24', 'Jeff Gordon', 10), "owner": ('24', 'Hendrick Motorsports', 10), "national": ('74', 'Randy Lajoie', 5), "truck": ('24', 'Jack Sprague', 3)},
-    1996: {"cup": ('5', 'Terry Labonte', 2), "owner": ('5', 'Hendrick Motorsports', 2), "national": ('74', 'Randy Lajoie', 5), "truck": ('16', 'Ron Hornaday Jr.', 4)},
+    1997: {"cup": ('24', 'Jeff Gordon', 10), "owner": ('24', 'Hendrick Motorsports', 10), "national": ('74', 'Randy LaJoie', 5), "truck": ('24', 'Jack Sprague', 3)},
+    1996: {"cup": ('5', 'Terry Labonte', 2), "owner": ('5', 'Hendrick Motorsports', 2), "national": ('74', 'Randy LaJoie', 5), "truck": ('16', 'Ron Hornaday Jr.', 4)},
     1995: {"cup": ('24', 'Jeff Gordon', 7), "owner": ('24', 'Hendrick Motorsports', 7), "national": ('74', 'Johnny Benson Jr.', 2), "truck": ('3', 'Mike Skinner', 8)},
     1994: {"cup": ('3', 'Dale Earnhardt', 4), "owner": ('3', 'Richard Childress Racing', 4), "national": ('44', 'David Green', 1), "truck": None},
     1993: {"cup": ('3', 'Dale Earnhardt', 6), "owner": ('3', 'Richard Childress Racing', 6), "national": ('31', 'Steve Grissom', 2), "truck": None},
@@ -12382,12 +12406,12 @@ REAL_LIFE_CHAMPION_ICONS = {
     (1995, 'Jeff Gordon'): ('24', '#0042a9', '#e22400', '#fefb41'),
     (1995, 'Johnny Benson Jr.'): ('74', '#e22400', '#ffab01', '#ffffff'),
     (1995, 'Mike Skinner'): ('3', '#000000', '#858585', '#ffffff'),
-    (1996, 'Randy Lajoie'): ('74', '#0042a9', '#e22400', '#ffffff'),
+    (1996, 'Randy LaJoie'): ('74', '#0042a9', '#e22400', '#ffffff'),
     (1996, 'Ron Hornaday Jr.'): ('16', '#012f7b', '#ffab01', '#ffffff'),
     (1996, 'Terry Labonte'): ('5', '#ffab01', '#e22400', '#e22400'),
     (1997, 'Jack Sprague'): ('24', '#007e4d', '#ffffff', '#ffffff'),
     (1997, 'Jeff Gordon'): ('24', '#0042a9', '#e22400', '#fefb41'),
-    (1997, 'Randy Lajoie'): ('74', '#0042a9', '#e22400', '#ffffff'),
+    (1997, 'Randy LaJoie'): ('74', '#0042a9', '#e22400', '#ffffff'),
     (1998, 'Dale Earnhardt Jr.'): ('3', '#ffffff', '#1a3fa0', '#1a3fa0'),
     (1998, 'Jeff Gordon'): ('24', '#0042a9', '#e22400', '#fefb41'),
     (1998, 'Ron Hornaday Jr.'): ('16', '#012f7b', '#ffab01', '#ffffff'),
@@ -17553,7 +17577,7 @@ REAL_DRIVER_HOME_STATES = {
     'Christian Eckes': 'New York', 'Christopher Bell': 'Oklahoma', 'Cleetus McFarland': 'Nebraska',
     'Cody Ware': 'North Carolina', 'Cole Custer': 'California', 'Connor Mosack': 'North Carolina',
     'Connor Zilisch': 'North Carolina', 'Corey Day': 'California', 'Corey Heim': 'Georgia',
-    'Corey Lajoie': 'North Carolina', 'Cotton Owens': 'South Carolina', 'Craig Pellegrini Jr.': 'New Jersey',
+    'Corey LaJoie': 'North Carolina', 'Cotton Owens': 'South Carolina', 'Craig Pellegrini Jr.': 'New Jersey',
     'Curtis Turner': 'Virginia', 'Dale Earnhardt': 'North Carolina', 'Dale Earnhardt Jr.': 'North Carolina',
     'Dale Jarrett': 'North Carolina', 'Daniel Dye': 'Florida', 'Daniel Hemric': 'North Carolina',
     'Darrell Waltrip': 'Kentucky', 'Davey Allison': 'Alabama', 'David Pearson': 'South Carolina',
@@ -27672,7 +27696,7 @@ def add_flip_incident_once(race_results, incidents, dnf_drivers, track_type, ses
         "driver": flipped["driver"],
         "rolls": roll_count,
         "lap": flipped.get("dnf_lap"),
-        "text": f"{flipped['driver']} flipped, and rolled {roll_count} times on lap {flipped.get('dnf_lap', '?')}!"
+        "text": f"{flipped['driver']} flipped, and rolled {_roll_count_words(roll_count)} on lap {flipped.get('dnf_lap', '?')}!"
     })
 
 
@@ -29990,6 +30014,11 @@ def decide_red_flags(session):
     return session["red_flags"]
 
 
+def _delay_length(hours, minutes):
+    parts = [f"{n} {word}{'' if n == 1 else 's'}" for n, word in ((hours, "hour"), (minutes, "minute")) if n]
+    return " and ".join(parts) or "short"
+
+
 def _clock_text(minutes_after_midnight):
     hour, minute = divmod(minutes_after_midnight, 60)
     suffix = "AM" if hour < 12 else "PM"
@@ -30037,9 +30066,9 @@ def maybe_rain_delay(session):
         total = random.randint(60, 240)
         hours, minutes = divmod(total, 60)
         delay = {"kind": "delay", "hours": hours, "minutes": minutes}
-        length_text = f"{hours} hour and {minutes} minute" if minutes else f"{hours} hour"
+        length_text = f"{hours}-hour, {minutes}-minute" if minutes else f"{hours}-hour"
         text = f"The race is paused due to inclement weather. Drivers return to their cars after a {length_text} delay."
-        note = f"A rain delay of {hours} hour{'s' if hours != 1 else ''}" + (f" and {minutes} minutes" if minutes else "") + f" stopped the race on lap {lap}."
+        note = f"A rain delay of {_delay_length(hours, minutes)} stopped the race on lap {lap}."
     delay.update({"lap": lap, "note": note,
                   "red_flag": {"lap": lap + 1, "reason": "rain", "text": text, "driver": None}})
     session["rain_delay"] = delay
@@ -31927,8 +31956,8 @@ def generate_race_article(session):
             winner_note = all_time_milestone
         elif career_wins == 1:
             winner_note = (
-                f"{winner['team']}\u2019s {format_driver_with_number(winner_name)} took {get_pronoun(winner_name, 'possessive')} 1st career win "
-                f"in the {race_name}, in {get_pronoun(winner_name, 'possessive')} {ordinal(career_starts)} career start after starting {ordinal(winner['start'])}."
+                f"{winner['team']}\u2019s {format_driver_with_number(winner_name)} won the {race_name} for {get_pronoun(winner_name, 'possessive')} 1st career win, "
+                f"in {get_pronoun(winner_name, 'possessive')} {ordinal(career_starts)} career start after starting {ordinal(winner['start'])}."
             )
         else:
             # Count the winless streak: races since this driver's last win, not
@@ -31965,8 +31994,8 @@ def generate_race_article(session):
                 )
             else:
                 winner_note = (
-                    f"{format_driver_with_number(winner_name)} took {get_pronoun(winner_name, 'possessive')} {ordinal(career_wins)} career win "
-                    f"in the {race_name}, {get_pronoun(winner_name, 'possessive')} {ordinal(season_wins)} of the season for {winner['team']} after starting {ordinal(winner['start'])}."
+                    f"{format_driver_with_number(winner_name)} won the {race_name} for {get_pronoun(winner_name, 'possessive')} {ordinal(career_wins)} career win, "
+                    f"{get_pronoun(winner_name, 'possessive')} {ordinal(season_wins)} of the season for {winner['team']} after starting {ordinal(winner['start'])}."
                 )
     # A DQ'd race winner leads the recap; any other DQ follows the winner.
     dq_note = session.get("dq_note", "")
@@ -31997,7 +32026,8 @@ def generate_race_article(session):
     if session.get("photo_finish_note"):
         storylines.append(add_driver_numbers_to_text(session["photo_finish_note"]))
     if session.get("final_lap_caution_note"):
-        storylines.append(add_driver_numbers_to_text(session["final_lap_caution_note"]))
+        if session.get("final_lap_caution_note"):
+            storylines.append(add_driver_numbers_to_text(session["final_lap_caution_note"]))
     if session.get("rain_delay"):
         storylines.append(session["rain_delay"]["note"])
     if session["incidents"]:
@@ -32027,7 +32057,7 @@ def generate_race_article(session):
             + (", earning a bonus point." if fastest_lap.get("bonus_point") else ".")
         )
     if rookie_of_race:
-        storylines.append(f"Rookie of the Race: {format_driver_with_number(rookie_of_race['driver'])} finished {results.index(rookie_of_race) + 1}.")
+        storylines.append(f"Rookie of the Race: {format_driver_with_number(rookie_of_race['driver'])} finished {ordinal(results.index(rookie_of_race) + 1)}.")
     storylines.append(f"The lead changed hands {session.get('lead_changes', 0)} times.")
     if most_laps_led:
         storylines.append(f"{format_driver_with_number(most_laps_led['driver'])} led the most laps with {most_laps_led.get('laps_led', 0)}.")
@@ -32075,9 +32105,20 @@ def generate_race_article(session):
         f"Lead Changes: {session.get('lead_changes', 0)}\n"
         f"Fastest Lap: {format_driver_with_number(session['fastest_lap']['driver']) + ' (Lap ' + str(session['fastest_lap']['lap']) + ')' if session.get('fastest_lap') else 'N/A'}\n"
         f"DNFs: {len(dnf_results)}\n"
-        f"Weather: {session.get('weather_note', 'Clear') if session.get('weather_note') else 'Clear'}\n\n"
-        "Storylines:\n- " + "\n- ".join(storylines)
+        f"Weather: {_recap_weather(session)}\n\n"
+        "Storylines:\n- " + "\n- ".join(tidy_text(line.strip().removeprefix("- ")) for line in storylines if line and line.strip())
     )
+
+
+def _recap_weather(session):
+    """The race's weather in a few words, rain delays included."""
+    delay = session.get("rain_delay")
+    if delay:
+        if delay.get("kind") == "postponed":
+            return "Rain, finished the next day"
+        length = ", ".join(f"{n}-{word}" for n, word in ((delay.get("hours"), "hour"), (delay.get("minutes"), "minute")) if n)
+        return f"Rain, {length} delay"
+    return session.get("weather_note") or "Clear"
 
 
 def print_full_race_results(session):
@@ -44135,7 +44176,7 @@ def add_team_news(text):
     if not player_team_exists():
         return
     news = team.setdefault("news", [])
-    news.append({"year": current_year, "race": current_race, "text": text})
+    news.append({"year": current_year, "race": current_race, "text": tidy_text(text)})
     del news[:-TEAM_NEWS_KEEP]
 
 

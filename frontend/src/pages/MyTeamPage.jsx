@@ -71,6 +71,71 @@ export function NumberColorPicker({ carNumber, colors, onChange }) {
   );
 }
 
+/** The car numbers nobody's using: tap one to take it. */
+function FreeNumbers({ free, value, onPick }) {
+  const [all, setAll] = useState(false);
+  if (!free) return null;
+  if (!free.length) return <p className="muted" style={{ marginTop: 0 }}>Every number from 0 to 99 is taken. Try one from 100 to 199.</p>;
+  return (
+    <div style={{ marginBottom: '0.75rem' }}>
+      <button type="button" className="tcase-link" onClick={() => setAll(!all)} aria-expanded={all}>
+        {all ? 'Hide free numbers' : `Show the ${free.length} free numbers`}
+      </button>
+      {all && (
+        <div className="free-numbers">
+          {free.map((n) => (
+            <button key={n} type="button" className={`chip${String(value) === String(n) ? ' active' : ''}`} onClick={() => onPick(String(n))}>{n}</button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** ADD A CAR: what it costs, and which number it runs. */
+function AddCarModal({ cost, budget, onAdded, onClose }) {
+  const { data, error: listError } = useApiData(() => api.freeNumbers(), []);
+  const [number, setNumber] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const pick = number || data?.suggested || '';
+  const taken = data && /^\d+$/.test(pick) && Number(pick) < 100 && !data.free.includes(Number(pick)) && pick !== data.suggested;
+  const add = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.expandTeam(pick);
+      await onAdded();
+      onClose();
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="ADD A CAR" onClose={onClose} narrow>
+      <p style={{ marginTop: 0 }}>
+        A new car costs <b className="gold">{money(cost)}</b>, leaving you {money(budget - cost)}. It comes with a pit crew, but you'll
+        need to sign a driver and hire a crew chief for it.
+      </p>
+      {!data && !listError ? <Loading /> : (
+        <>
+          <div className="section-heading">CAR NUMBER</div>
+          <input type="text" inputMode="numeric" value={pick} onChange={(e) => setNumber(e.target.value.trim())} aria-label="Car number"
+            style={{ width: '100%', marginBottom: '0.35rem' }} />
+          {taken && <p style={{ color: 'var(--red)', marginTop: 0 }}>That number is already in use.</p>}
+          <FreeNumbers free={data?.free} value={pick} onPick={setNumber} />
+        </>
+      )}
+      <ErrorBox error={error || listError} />
+      <div className="cta-row">
+        <button className="cta" disabled={busy || !pick || taken} onClick={add}>{busy ? 'ADDING...' : `ADD THE CAR FOR ${moneyShort(cost)}`}</button>
+        <button className="cta secondary" disabled={busy} onClick={onClose}>CANCEL</button>
+      </div>
+    </Modal>
+  );
+}
+
 function TeamForm({ mode, onSubmit, onCancel }) {
   const [teamName, setTeamName] = useState('');
   const [carNumber, setCarNumber] = useState('');
@@ -78,7 +143,9 @@ function TeamForm({ mode, onSubmit, onCancel }) {
   const [makes, setMakes] = useState(null);
   const [make, setMake] = useState(null);
   const [numberCheck, setNumberCheck] = useState(null); // null | 'checking' | 'free' | 'taken'
+  const [free, setFree] = useState(null);
   useEffect(() => {
+    api.freeNumbers().then((r) => setFree(r.free)).catch(() => {});
     api.teamManufacturers().then((r) => {
       setMakes(r.manufacturers);
       setMake((r.manufacturers.find((m) => m.name === 'Chevrolet') || r.manufacturers[0] || {}).name || null);
@@ -122,7 +189,7 @@ function TeamForm({ mode, onSubmit, onCancel }) {
         {mode === 'recreate'
           ? 'Your drivers become free agents, your crew chiefs go back on the market, and your old cars open up for the AI. '
           : 'You run the front office: sign drivers, hire a crew chief for every car, build the pit crews and keep the books. '}
-        A new team starts with $500,000, car rating 70 and no charter. After creating it, sign a driver for your car.
+        A new team starts with $500,000, a car rating of 70 and no charter. Without a charter a car races about 2 points below its rating. After creating the team, sign a driver for your car.
       </p>
       <div className="section-heading">TEAM NAME</div>
       <input
@@ -145,6 +212,7 @@ function TeamForm({ mode, onSubmit, onCancel }) {
       {numberCheck === 'checking' && <p className="muted" style={{ marginTop: 0 }}>Checking...</p>}
       {numberCheck === 'taken' && <p style={{ color: 'var(--red)', marginTop: 0 }}>That number is already in use.</p>}
       {numberCheck === 'free' && <p style={{ color: 'var(--green)', marginTop: 0 }}>Available.</p>}
+      <FreeNumbers free={free} value={carNumber} onPick={checkNumber} />
 
       <div className="section-heading">MANUFACTURER</div>
       {makes === null ? <Loading /> : (
@@ -227,7 +295,7 @@ function NegotiationModal({ driver, carNumber, askSalary, askYears, extending, n
     <Modal title={extending ? `RE-SIGN ${driver.toUpperCase()}` : `SIGN ${driver.toUpperCase()}`} onClose={onClose} narrow>
       <p className="muted" style={{ marginTop: 0 }}>
         For the #{carNumber}{nextSeason ? ' next season' : ''}. {extending ? 'He' : 'His agent'} is asking about <b className="gold">{money(askFor(years))}</b> a
-        season for {seasons(years)} (prefers {seasons(askYears)}).
+        season for {seasons(years)}{years !== askYears && ` (he'd rather have ${seasons(askYears)})`}.
       </p>
       {note && <p className="muted">{note}</p>}
       {stakeDemand > 0 && (
@@ -615,6 +683,7 @@ function CrewChiefMarketModal({ car, onClose, onHired }) {
   const [market, setMarket] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null);
+  const [filter, setFilter] = useState('interested');
 
   useEffect(() => { api.crewChiefMarket().then(setMarket).catch(setError); }, []);
 
@@ -632,6 +701,7 @@ function CrewChiefMarketModal({ car, onClose, onHired }) {
   };
 
   const current = car.crew_chief && !car.crew_chief.interim ? car.crew_chief : null;
+  const rows = (market?.crew_chiefs || []).filter((cc) => filter === 'all' || cc.interested);
 
   return (
     <Modal title={`HIRE A CREW CHIEF — #${car.number}`} onClose={onClose}>
@@ -640,10 +710,16 @@ function CrewChiefMarketModal({ car, onClose, onHired }) {
         and builds chemistry faster. Hired at his asking terms.
         {current && ` ${current.name} would be let go (${money(current.buyout)} buyout).`}
       </p>
+      <div className="seg-toggle">
+        {[['interested', 'INTERESTED'], ['all', 'ALL']].map(([k, label]) => (
+          <button key={k} className={filter === k ? 'active' : ''} onClick={() => setFilter(k)}>{label}</button>
+        ))}
+      </div>
       <ErrorBox error={error} />
       {!market ? <Loading /> : (
         <div className="market-list">
-          {market.crew_chiefs.map((cc) => (
+          {rows.length === 0 && <p className="muted">Nobody wants the job right now. New names come up during the season.</p>}
+          {rows.map((cc) => (
             <div key={cc.id} className={`market-row${cc.interested ? '' : ' blocked'}`}>
               <div className="market-main">
                 <div className="market-name">{cc.name} <span className="overall-pill">{cc.overall}</span></div>
@@ -1159,20 +1235,6 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
   const { openDriver, Modals } = useNameCardModals();
   const [popup, setPopup] = useState(null); // {kind, car}
   const [error, setError] = useState(null);
-  const [expanding, setExpanding] = useState(false);
-
-  const handleExpand = async () => {
-    setExpanding(true);
-    setError(null);
-    try {
-      await api.expandTeam();
-      await onRefresh();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setExpanding(false);
-    }
-  };
 
   const [loanBusy, setLoanBusy] = useState(false);
   const handleLoan = async (what) => {
@@ -1245,6 +1307,7 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
           </p>
         )}
         <p className="muted small-text" style={{ marginBottom: 0 }}>
+          {status.race_rating && Math.round(status.race_rating) < Math.round(status.car_rating) ? `Your car is rated ${Math.round(status.car_rating)}, but races at ${Math.round(status.race_rating)} because it has no charter. ` : ''}
           Appeal (0–100) is what drivers and crew chiefs see: car rating, a charter, results and the people you have.
           The best only talk to teams that can win.
         </p>
@@ -1270,8 +1333,8 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
             <p className="muted" style={{ marginTop: 0 }}>
               A new car comes with a pit crew; it needs a driver and a crew chief.
             </p>
-            <button className="cta" onClick={handleExpand} disabled={expanding || status.in_debt || status.loan > 0 || status.budget < status.next_expansion_cost}>
-              {expanding ? 'ADDING...' : `ADD A CAR — ${moneyShort(status.next_expansion_cost)}`}
+            <button className="cta" onClick={() => setPopup({ kind: 'add_car' })} disabled={status.in_debt || status.loan > 0 || status.budget < status.next_expansion_cost}>
+              ADD A CAR — {moneyShort(status.next_expansion_cost)}
             </button>
           </>
         ) : (
@@ -1297,6 +1360,9 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
         </div>
       </div>
 
+      {popup && popup.kind === 'add_car' && (
+        <AddCarModal cost={status.next_expansion_cost} budget={status.budget} onAdded={onRefresh} onClose={close} />
+      )}
       {popup && popup.kind === 'sponsor' && (
         <SponsorModal car={popup.car} onClose={close} onDone={onRefresh} />
       )}

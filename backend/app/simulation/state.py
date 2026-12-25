@@ -846,7 +846,40 @@ def release_state():
         pass
 
 
+# The league load_state() last checked over, if nothing has changed it since:
+# looking at pages one after another doesn't need the whole check (a third
+# of a second in a long league, and several times that on a phone) again
+# each time. Any request that can change the game forgets it first.
+_LIVE_CHECKED = {"ok": False}
+
+
+def forget_live_check():
+    _LIVE_CHECKED["ok"] = False
+
+
+def _already_live(state: dict):
+    if not _LIVE_CHECKED["ok"]:
+        return False
+    missing = object()
+    for name in STATE_VARS:
+        ours, live = state.get(name, missing), getattr(engine, name, None)
+        if ours is live:
+            continue
+        if isinstance(live, (int, float, str, bool)) and type(ours) is type(live) and ours == live:
+            continue
+        return False
+    return True
+
+
 def load_state(state: dict):
+    if _already_live(state):
+        engine.clear_request_caches()
+        return
+    _load_state(state)
+    _LIVE_CHECKED["ok"] = True
+
+
+def _load_state(state: dict):
     """Push a state dict into engine.py's module globals, making it the
     'live' game that all of engine.py's functions will read/write.
     pending_race_session isn't an engine.py global, so it isn't touched
@@ -862,6 +895,7 @@ def load_state(state: dict):
             # (deep-copied so we don't share mutable state with the module default).
             value = copy.deepcopy(getattr(engine, name, None))
         setattr(engine, name, value)
+    engine.fix_misspelled_driver_names()
     # International / Commissioner-made series: the built-in ones in older
     # saves, and the series lists matching this league's.
     engine.ensure_extra_series()

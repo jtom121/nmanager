@@ -155,12 +155,47 @@ if (typeof window !== 'undefined') {
 // Requests
 // ---------------------------------------------------------------------------
 
+// The engine answers one request at a time, so they wait here and go to it
+// one by one. A page that's been left before its turn came takes its
+// lookups back out of the line (dropRequests): clicking through several
+// pages of a long league doesn't make the last one wait for all of them.
+const outbox = [];
+let inEngine = false;
+let currentOwner = null;
+
+function sendNext() {
+  if (inEngine || !outbox.length) return;
+  const { message, transfer, resolve, reject } = outbox.shift();
+  const id = nextRequestId++;
+  inEngine = true;
+  const finish = (settle) => (value) => { inEngine = false; settle(value); sendNext(); };
+  pending.set(id, { resolve: finish(resolve), reject: finish(reject) });
+  startEngine().postMessage({ ...message, id }, transfer || []);
+}
+
+/** Run fn(), marking the lookups it starts as `owner`'s. */
+export function askAs(owner, fn) {
+  const before = currentOwner;
+  currentOwner = owner;
+  try {
+    return fn();
+  } finally {
+    currentOwner = before;
+  }
+}
+
+/** Forget an owner's lookups that haven't gone to the engine yet. */
+export function dropRequests(owner) {
+  for (let i = outbox.length - 1; i >= 0; i -= 1) {
+    if (outbox[i].owner === owner && outbox[i].message.method === 'GET') outbox.splice(i, 1);
+  }
+}
+
 // Save files go to and from the engine as raw bytes.
 function engineFileCall(message, transfer = []) {
   const sent = new Promise((resolve, reject) => {
-    const id = nextRequestId++;
-    pending.set(id, { resolve, reject });
-    startEngine().postMessage({ ...message, id }, transfer);
+    outbox.push({ message, transfer, resolve, reject });
+    sendNext();
   });
   sent.then(announceChange, () => {});
   return sent;
@@ -175,9 +210,8 @@ function announceChange() {
 function request(path, options = {}) {
   const method = options.method || 'GET';
   const sent = new Promise((resolve, reject) => {
-    const id = nextRequestId++;
-    pending.set(id, { resolve, reject });
-    startEngine().postMessage({ type: 'request', id, method, path, body: options.body ?? null });
+    outbox.push({ message: { type: 'request', method, path, body: options.body ?? null }, owner: currentOwner, resolve, reject });
+    sendNext();
   });
   if (method !== 'GET') sent.then(announceChange, () => {});
   return sent;
@@ -309,7 +343,8 @@ export const api = {
   repayLoan: () => post('/api/team/repay-loan', {}),
   signSponsor: (carNumber, name) => post('/api/team/sign-sponsor', { car_number: String(carNumber), name }),
   renewSponsor: (carNumber) => post('/api/team/renew-sponsor', { car_number: String(carNumber) }),
-  expandTeam: () => post('/api/team/expand', {}),
+  expandTeam: (number) => post('/api/team/expand', number ? { number: String(number) } : {}),
+  freeNumbers: () => get('/api/team/free-numbers'),
   teammateCandidates: () => get('/api/team/teammate-candidates'),
   hireTeammate: (seatNumber, driverName) => post('/api/team/hire-teammate', { seat_number: String(seatNumber), driver_name: driverName }),
   releaseTeammate: (seatNumber) => post('/api/team/release-teammate', { seat_number: String(seatNumber) }),
@@ -484,6 +519,7 @@ export const api = {
   // exportSave resolves to the save file's bytes (Uint8Array); importSave
   // takes a file's bytes (ArrayBuffer).
   exportSave: (slotName) => engineFileCall({ type: 'export', slot: slotName }),
+  saveStatus: () => get('/api/save-status'),
   importSave: (slotName, bytes) => engineFileCall({ type: 'import', slot: slotName, bytes }, [bytes]),
 
   // App-wide settings (autosave)
@@ -500,6 +536,7 @@ export const api = {
   openPacks: (count = 1, index = null) => post('/api/trophy-case/open', { count, index }),
   pickTradingCard: (id) => post('/api/trophy-case/pick', { id }),
   sellCard: (id, count = 1) => post('/api/trophy-case/sell', { id, count }),
+  sellCards: (cards) => post('/api/trophy-case/sell-many', { cards }),
   sellDuplicateCards: () => post('/api/trophy-case/sell-duplicates', {}),
   buyCardPack: (year) => post('/api/trophy-case/buy-pack', { year }),
   buyCard: (id) => post('/api/trophy-case/buy-card', { id }),

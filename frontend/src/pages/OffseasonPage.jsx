@@ -118,9 +118,29 @@ export function SeasonRecapBoard({ recap, sillySeasonEnabled = true, knownNames,
 }
 
 function SillySeasonResults({ result }) {
+  const { teamStatus } = useGame();
+  const payout = result.player_season_payout;
   return (
     <div>
       <AutosaveNotice autosave={result.autosave} />
+      {teamStatus && (
+        <div className="box">
+          <div className="box-title">{teamStatus.team_name.toUpperCase()}</div>
+          {(payout?.cars || []).map((car) => (
+            <p key={car.number} style={{ margin: '0.25rem 0' }}>
+              The #{car.number} finished <strong className="gold">{ordinal(car.position)}</strong> in {result.completed_year} owner points
+              with {car.points}, worth ${car.payout.toLocaleString()} from the points fund.
+            </p>
+          ))}
+          <p style={{ marginBottom: 0 }}>
+            <span className="muted">For {result.new_year}: </span>
+            {teamStatus.cars.map((c, i) => (
+              <React.Fragment key={c.number}>{i > 0 && ', '}<NumberBadge number={c.number} colors={c.number_colors} driverName={c.driver} size="sm" /> {c.driver || <span className="gold">no driver yet</span>}</React.Fragment>
+            ))}
+          </p>
+          <div className="cta-row"><Link to="/my-team" className="cta secondary" style={{ textDecoration: 'none' }}>MY TEAM</Link></div>
+        </div>
+      )}
       <SeasonRecapBoard
         recap={result.offseason_recap}
         sillySeasonEnabled={result.silly_season_enabled}
@@ -128,22 +148,6 @@ function SillySeasonResults({ result }) {
         knownTeamNames={result.known_team_names || []}
         knownManufacturerNames={result.known_manufacturer_names || []}
       />
-
-      {result.player_season_payout && (
-        <div className="box">
-          <div className="box-title">YOUR SEASON POINTS FUND</div>
-          <p>
-            Paid for each of your cars by its finish in the {result.completed_year} owner standings:{' '}
-            <strong>${result.player_season_payout.payout.toLocaleString()}</strong> in all.
-          </p>
-          {(result.player_season_payout.cars || []).map((car) => (
-            <p key={car.number} style={{ margin: '0.25rem 0' }}>
-              #{car.number}: <strong>{ordinal(car.position)}</strong> with {car.points} points,{' '}
-              ${car.payout.toLocaleString()}
-            </p>
-          ))}
-        </div>
-      )}
 
       <div className="box">
         <div className="box-title">{result.new_year} SEASON</div>
@@ -238,7 +242,7 @@ export default function OffseasonPage() {
         </p>
       ) : (
         <p>
-          The {status.current_year} season is complete. Silly Season is turned off for this league --
+          The {status.current_year} season is complete. Silly Season is turned off for this league —
           completing the offseason will still age up drivers, count down contracts, and handle
           already-committed retirements and contract expirations, but no driver will be moved, signed,
           promoted, or reassigned automatically. Use the Editor afterward to move/edit/retire drivers,

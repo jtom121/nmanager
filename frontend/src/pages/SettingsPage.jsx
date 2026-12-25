@@ -1,3 +1,5 @@
+import { isConfirmSkipped } from '../components/ConfirmDialog';
+import { NEXT_WEEKEND_SKIP } from './RaceWeekendPage';
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { ErrorBox } from '../components/Common';
@@ -44,6 +46,25 @@ function ExportLeaguePanel() {
   );
 }
 
+function NextWeekendPanel() {
+  const [ask, setAsk] = useState(!isConfirmSkipped(NEXT_WEEKEND_SKIP));
+  const choose = (value) => {
+    try { if (value) localStorage.removeItem(NEXT_WEEKEND_SKIP); else localStorage.setItem(NEXT_WEEKEND_SKIP, 'true'); } catch { /* ignore */ }
+    setAsk(value);
+  };
+  return (
+    <div className="box">
+      <div className="section-heading">ASK BEFORE SIMULATING RACES</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        NEXT WEEKEND asks first when this weekend still has races you haven't run.
+      </p>
+      <div className="cta-row">
+        <button className={ask ? 'nav-btn active' : 'nav-btn'} onClick={() => choose(true)}>On</button>
+        <button className={!ask ? 'nav-btn active' : 'nav-btn'} onClick={() => choose(false)}>Off</button>
+      </div>
+    </div>
+  );
+}
 function WatchRacesPanel() {
   const [enabled, setEnabled] = useState(!!getSettings().watchRaces);
   const choose = (value) => { saveSettings({ watchRaces: value }); setEnabled(value); };
@@ -143,7 +164,7 @@ function ReplayMemoryPanel() {
       <div className="section-heading">MEMORY</div>
       <p className="muted" style={{ marginTop: 0 }}>
         Very long leagues with every series turned on can run out of memory on phones. This deletes the lap-by-lap
-        Race Events replays of older races outside the Cup Series (lower, international and custom series) --
+        Race Events replays of older races outside the Cup Series (lower, international and custom series) —
         roughly a tenth of a 50-season league’s memory. Their results, standings, stats and NASCAR Classics
         entries stay; only the replay goes, permanently. Cup Series and exhibition replays are always kept.
       </p>
@@ -191,7 +212,7 @@ function AutosavePanel() {
     <div className="box">
       <div className="section-heading">AUTOSAVE</div>
       <p className="muted" style={{ marginTop: 0 }}>
-        Automatically saves the game after every completed season, including seasons finished with Skip Ahead.
+        Automatically saves the game after every completed season. Skip Ahead saves once, when it finishes.
         Autosaves go to their own slot (your save name plus “(Autosave)”, or “Autosave” for a league you
         haven’t saved yet), so your manual saves are never overwritten. Load them from the Saves page.
       </p>
@@ -203,8 +224,8 @@ function AutosavePanel() {
       {settings && (
         <p className="muted" style={{ fontSize: '0.9rem', marginBottom: 0 }}>
           {enabled
-            ? `Currently: On${settings.autosave_slot_name ? ` -- this league autosaves to “${settings.autosave_slot_name}”.` : '.'}`
-            : 'Currently: Off -- the game is only saved when you save it.'}
+            ? `Currently: On${settings.autosave_slot_name ? `. This league autosaves to “${settings.autosave_slot_name}”.` : '.'}`
+            : 'Currently: Off. The game is only saved when you save it.'}
         </p>
       )}
     </div>
@@ -289,7 +310,7 @@ export default function SettingsPage() {
 
         <div className="section-heading">TEXT SIZE</div>
         <p className="muted" style={{ marginTop: 0 }}>
-          Everything in the app scales with this, not just text -- buttons, tables, spacing.
+          Everything in the app scales with this, not just text — buttons, tables, spacing.
           On a phone this defaults to Compact automatically; pick a size below to override that.
         </p>
         <div className="cta-row">
@@ -311,15 +332,15 @@ export default function SettingsPage() {
         </div>
         <p className="muted" style={{ fontSize: '0.9rem', marginBottom: 0 }}>
           {activeSize === 'auto'
-            ? 'Currently: Automatic -- Compact on phone-sized screens, Normal otherwise.'
-            : `Currently: ${TEXT_SIZES[activeSize]?.label} -- ${TEXT_SIZES[activeSize]?.hint}`}
+            ? 'Currently: Automatic — Compact on phone-sized screens, Normal otherwise.'
+            : `Currently: ${TEXT_SIZES[activeSize]?.label} — ${TEXT_SIZES[activeSize]?.hint}`}
         </p>
       </div>
 
       <div className="box">
         <div className="section-heading">BACKGROUND COLOR</div>
         <p className="muted" style={{ marginTop: 0 }}>
-          Recolors the whole app -- frame, boxes, and buttons -- around whichever color you
+          Recolors the whole app — frame, boxes, and buttons — around whichever color you
           pick. Text and headings keep their own colors (they can be changed below).
         </p>
         <div className="cta-row" style={{ alignItems: 'center' }}>
@@ -395,6 +416,7 @@ export default function SettingsPage() {
       </div>
 
       <WatchRacesPanel />
+      <NextWeekendPanel />
       <DisplayCountryPanel />
       <AutosavePanel />
       <TradingCardsPanel />

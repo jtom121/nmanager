@@ -40,11 +40,11 @@ export function TimeTrialWatch({ title, runs, onDone, openDriver }) {
   const best = timed[0];
   const fmt = (t) => { const m = Math.floor(t / 60); return `${m}:${(t - m * 60).toFixed(3).padStart(6, '0')}`; };
   let line = `${runs.length} cars will make a run.`;
-  if (finished) line = `Rally complete -- ${best ? `${best.driver} wins in ${fmt(best.time)}` : 'no finishers'}.`;
+  if (finished) line = `Rally complete — ${best ? `${best.driver} wins in ${fmt(best.time)}` : 'no finishers'}.`;
   else if (latest) {
     line = latest.time == null
-      ? `${shown} of ${runs.length}: #${latest.number} ${latest.driver} -- out (${latest.dnf})`
-      : `${shown} of ${runs.length}: #${latest.number} ${latest.driver} -- ${fmt(latest.time)}, P${timed.indexOf(latest) + 1}`;
+      ? `${shown} of ${runs.length}: #${latest.number} ${latest.driver} — out (${latest.dnf})`
+      : `${shown} of ${runs.length}: #${latest.number} ${latest.driver} — ${fmt(latest.time)}, P${timed.indexOf(latest) + 1}`;
   }
   return (
     <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onDone(); }}>

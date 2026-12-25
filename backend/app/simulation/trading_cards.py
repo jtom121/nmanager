@@ -846,6 +846,8 @@ def card(ref, owned=None):
             out["serial"] = f"{serial}/{FINISHES[finish][1]}"
     if owned is not None:
         out["owned"] = owned.get(_key(ref), {}).get("n", 0)
+        if out["owned"]:   # (what an extra copy sells for, and the last one)
+            out["sells"] = [sell_price(ref, 2), sell_price(ref, 1)]
     return out
 
 
@@ -1146,7 +1148,7 @@ def open_packs(count=1, index=None):
     """Open packs (the oldest first, or the one at `index`)."""
     tc = case()
     opened, owned = [], owned_map()
-    for _ in range(max(1, min(int(count), 50))):
+    for _ in range(max(1, min(int(count), 500))):
         if not tc["packs"]:
             break
         pack = tc["packs"].pop(index if index is not None and 0 <= index < len(tc["packs"]) else 0)
@@ -1308,7 +1310,20 @@ def sell_card(ref, count=1):
     if not mine["n"]:
         case()["cards"].remove(mine)
     _pay(earned)
-    return {"earned": earned, "money": money(), "owned": mine["n"]}, None
+    return {"earned": earned, "money": money(), "owned": mine["n"], "sold": count}, None
+
+
+def sell_cards(picked):
+    """Sell the cards picked in the binder: [(card, copies)]."""
+    earned, sold = 0, 0
+    for ref, count in picked:
+        result, _error = sell_card(ref, count)
+        if result:
+            earned += result["earned"]
+            sold += result["sold"]
+    if not sold:
+        return None, "You don't have those cards anymore."
+    return {"earned": round(earned, 2), "sold": sold, "money": money()}, None
 
 
 def sell_duplicates():

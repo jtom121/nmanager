@@ -7,6 +7,7 @@ import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
 import { CollegeNameLink } from '../components/CollegeCardModal';
 import NumberBadge from '../components/NumberBadge';
+import { useOwnTeam } from '../components/YourTeam';
 import SortTable from '../components/SortTable';
 
 // ---------------------------------------------------------------------------
@@ -121,6 +122,7 @@ function FinishLegend() {
 }
 
 export function ChaseStatsTables({ data, openDriver, openTeam, year }) {
+  const own = useOwnTeam();
   const extra = useExtraStats('chase', year);
   return (
     <div>
@@ -138,7 +140,7 @@ export function ChaseStatsTables({ data, openDriver, openTeam, year }) {
           </thead>
           <tbody>
             {data.drivers.map((row, i) => (
-              <tr key={row.driver} className={row.eliminated ? 'chase-eliminated-row' : ''}>
+              <tr key={row.driver} className={`${row.eliminated ? 'chase-eliminated-row' : ''} ${own.rowClass(row.team)}`}>
                 <td className="pos-num">{i + 1}</td>
                 <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
                 <td>
@@ -185,7 +187,7 @@ export function ChaseStatsTables({ data, openDriver, openTeam, year }) {
           </thead>
           <tbody>
             {data.drivers.map((row) => (
-              <tr key={row.driver} className={row.eliminated ? 'chase-eliminated-row' : ''}>
+              <tr key={row.driver} className={`${row.eliminated ? 'chase-eliminated-row' : ''} ${own.rowClass(row.team)}`}>
                 <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
                 {row.finishes.map((finish, i) => (
                   <td key={i} className="pos-num">{finish ?? '-'}</td>
@@ -200,6 +202,7 @@ export function ChaseStatsTables({ data, openDriver, openTeam, year }) {
 }
 
 export function CupStandingsTable({ data, openDriver, openTeam, past = false, year }) {
+  const own = useOwnTeam();
   const extra = useExtraStats('cup', year);
   const showChaseAvg = data.chase_active && !past;
   const grid = data.race_grid;
@@ -237,7 +240,7 @@ export function CupStandingsTable({ data, openDriver, openTeam, past = false, ye
                 ? (row.made_chase ? String(row.regular_season_position ?? '') : '')
                 : (row.chase_label || '').trim();
               return (
-                <tr key={row.driver} className={row.position === 1 ? 'lead-row' : ''}>
+                <tr key={row.driver} className={`${row.position === 1 ? 'lead-row' : ''} ${own.rowClass(row.team)}`}>
                   <td className="pos-num">{row.position}</td>
                   <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
                   <td>
@@ -281,6 +284,7 @@ export function CupStandingsTable({ data, openDriver, openTeam, past = false, ye
 }
 
 export function NonChaseStandingsTable({ data, openDriver, openTeam, past = false, year }) {
+  const own = useOwnTeam();
   const extra = useExtraStats('cup', year);
   const grid = data.race_grid;
   const [view, setView] = useStandingsView(grid);
@@ -303,7 +307,7 @@ export function NonChaseStandingsTable({ data, openDriver, openTeam, past = fals
           </thead>
           <tbody>
             {data.rows.map((row) => (
-              <tr key={row.driver} className={row.position === 1 ? 'lead-row' : ''}>
+              <tr key={row.driver} className={`${row.position === 1 ? 'lead-row' : ''} ${own.rowClass(row.team)}`}>
                 <td className="pos-num">{row.position}</td>
                 <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
                 <td>
@@ -336,6 +340,7 @@ export function NonChaseStandingsTable({ data, openDriver, openTeam, past = fals
 }
 
 export function OwnerStandingsTable({ data, openDriver, openTeam, past = false, year }) {
+  const own = useOwnTeam();
   const extra = useExtraStats('owner', year);
   const showStages = data.stages_enabled !== false;
   const chaseName = data.chase_format === 'playoffs' ? 'Playoffs' : 'Chase';
@@ -370,7 +375,7 @@ export function OwnerStandingsTable({ data, openDriver, openTeam, past = false, 
           </thead>
           <tbody>
             {data.rows.map((row) => (
-              <tr key={`${row.number}`} className={row.position === 1 ? 'lead-row' : ''}>
+              <tr key={`${row.number}`} className={`${row.position === 1 ? 'lead-row' : ''} ${own.rowClass(row.team)}`}>
                 <td className="pos-num">{row.position}</td>
                 <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.drivers[0]?.driver} size="sm" /></td>
                 <td>
@@ -419,6 +424,7 @@ export function OwnerStandingsTable({ data, openDriver, openTeam, past = false, 
 }
 
 export function ManufacturerStandingsTable({ rows, openManufacturer, year }) {
+  const own = useOwnTeam();
   const extra = useExtraStats('manufacturer', year);
   return (
     <div>
@@ -429,7 +435,7 @@ export function ManufacturerStandingsTable({ rows, openManufacturer, year }) {
         <thead><tr><th>Pos</th><th>Manufacturer</th><th>Wins</th><th>Points</th>{extra.on && <><th title="Points behind the leader">Behind</th><th>Avg Start</th><th>Avg Fin</th><th title="Cars started">Starts</th><th>T5</th><th>T10</th>{LapHeaders()}</>}</tr></thead>
         <tbody>
           {rows.map(row => (
-            <tr key={row.manufacturer} className={row.position === 1 ? 'lead-row' : ''}>
+            <tr key={row.manufacturer} className={`${row.position === 1 ? 'lead-row' : ''} ${own.rowClass(row.team)}`}>
               <td className="pos-num">{row.position}</td>
               <td>
                 <button className="driver-name-link" onClick={() => openManufacturer(row.manufacturer)}>
@@ -457,6 +463,7 @@ export function ManufacturerStandingsTable({ rows, openManufacturer, year }) {
 }
 
 export function ROTYTable({ rows, openDriver, openTeam, year }) {
+  const own = useOwnTeam();
   const extra = useExtraStats('cup', year);
   return (
     <div>
@@ -467,7 +474,7 @@ export function ROTYTable({ rows, openDriver, openTeam, year }) {
         <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th><th>Pts</th>{extra.on && <><th title="Points behind the leader">Behind</th><th>Avg Start</th><th>Avg Fin</th><th title="Best finish">Best</th><th>Starts</th></>}<th>Wins</th><th>T5</th><th>T10</th>{extra.on && LapHeaders()}</tr></thead>
         <tbody>
           {rows.map(row => (
-            <tr key={row.driver} className={row.position === 1 ? 'lead-row' : ''}>
+            <tr key={row.driver} className={`${row.position === 1 ? 'lead-row' : ''} ${own.rowClass(row.team)}`}>
               <td className="pos-num">{row.position}</td>
               <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
               <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
@@ -494,6 +501,7 @@ export function ROTYTable({ rows, openDriver, openTeam, year }) {
 }
 
 export function LowerSeriesStandingsTable({ data, series, year, openDriver, openCollege, past = false, noStages = false }) {
+  const own = useOwnTeam();
   const extra = useExtraStats(series, year);
   const conferences = data?.conferences || null;
   const [conference, setConference] = useState('All');
@@ -553,7 +561,7 @@ export function LowerSeriesStandingsTable({ data, series, year, openDriver, open
           <tbody>
             {rows.map((row) => (
               <React.Fragment key={row.driver}>
-              <tr className={row.position === 1 ? 'lead-row' : ''}>
+              <tr className={`${row.position === 1 ? 'lead-row' : ''} ${own.rowClass(row.team)}`}>
                 <td className="pos-num">{row.position}</td>
                 <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
                 <td>

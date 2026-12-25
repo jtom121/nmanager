@@ -9,6 +9,7 @@ import { DriverNameLink } from '../components/DriverCardModal';
 import { TeamNameLink } from '../components/TeamCardModal';
 import { useNameCardModals } from '../components/useNameCardModals';
 import NumberBadge from '../components/NumberBadge';
+import { ordinal } from '../format';
 import SortTable from '../components/SortTable';
 
 const RACE_PRESETS = [
@@ -25,6 +26,36 @@ const RACE_PRESETS = [
 
 const YEAR_PRESETS = [5, 10, 25, 50, 100];
 
+/** The player's own team in the Skip Ahead summary. */
+function SkipPlayerTeam({ team, ended, openDriver }) {
+  return (
+    <div>
+      <div className="section-heading">{team.team_name.toUpperCase()}{team.cars.length ? ` IN ${team.year}` : ''}</div>
+      {team.cars.length === 0 ? <p className="muted">Your team hasn't raced yet{team.year < ended ? ' this season' : ''}.</p> : (
+        <div className="table-scroll">
+          <table>
+            <thead><tr><th>#</th><th>Driver</th><th>Races</th><th>Wins</th><th>T10</th><th>Best</th><th>Avg Fin</th></tr></thead>
+            <tbody>
+              {team.cars.map((c) => (
+                <tr key={c.number}>
+                  <td><NumberBadge number={c.number} colors={c.number_colors} driverName={c.driver} size="sm" /></td>
+                  <td><DriverNameLink name={c.driver} onOpen={openDriver} /></td>
+                  <td>{c.races}</td><td>{c.wins}</td><td>{c.top10}</td><td>{ordinal(c.best)}</td><td>{c.average}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {team.last_race?.rows?.length > 0 && (
+        <p className="muted">
+          In the {team.last_race.race_name}: {team.last_race.rows.map((r) => `${r.driver} ${ordinal(r.finish)}`).join(', ')}.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function SkipAheadSummary({ result }) {
   const { openDriver, openTeam, Modals } = useNameCardModals();
 
@@ -34,8 +65,10 @@ function SkipAheadSummary({ result }) {
       <p>
         Simulated forward from Race {result.starting_race_number}, {result.starting_year} to{' '}
         {result.season_complete
-          ? `the start of ${result.ending_year}`
-          : `Race ${result.ending_race_number}, ${result.ending_year}`}
+          ? `the end of the ${result.ending_year} season`
+          : result.ending_race_number === 0
+            ? `the start of the ${result.ending_year} season`
+            : `Race ${result.ending_race_number}, ${result.ending_year}`}
         .
       </p>
       <AutosaveNotice autosave={result.autosave} />
@@ -45,13 +78,15 @@ function SkipAheadSummary({ result }) {
         <div><span className="label">NOW</span><span className="value">{result.ending_year}</span></div>
       </div>
 
+      {result.player && <SkipPlayerTeam team={result.player} ended={result.ending_year} openDriver={openDriver} />}
+
       {result.champions.length > 0 && (
         <div>
           <div className="section-heading">CHAMPIONS</div>
           <ul className="list-clean">
             {result.champions.map((c) => (
               <li key={c.year}>
-                {c.year} — <NumberBadge number={c.champion_number} colors={c.champion_number_colors} driverName={c.champion} size="sm" />{' '}
+                {c.year}: <NumberBadge number={c.champion_number} colors={c.champion_number_colors} driverName={c.champion} size="sm" />{' '}
                 <DriverNameLink name={c.champion} onOpen={openDriver} /> —{' '}
                 <TeamNameLink name={c.champion_team} onOpen={openTeam} /> ({c.champion_wins} wins)
               </li>
@@ -60,6 +95,7 @@ function SkipAheadSummary({ result }) {
         </div>
       )}
 
+      {!result.season_complete && (<>
       <div className="section-heading">{result.current_leader ? 'CURRENT POINTS LEADER' : 'CURRENT SEASON'}</div>
       {result.current_leader ? (
         <p>
@@ -70,6 +106,7 @@ function SkipAheadSummary({ result }) {
       ) : (
         <p className="muted">No races have been run yet in {result.ending_year}.</p>
       )}
+      </>)}
 
       {result.recent_winners.length > 0 && (
         <div>
@@ -234,7 +271,7 @@ export default function SkipAheadPage() {
       {result && (
         <div>
           <SkipAheadSummary result={result} />
-          <div className="cta-row">
+          <div className="cta-row" style={{ marginBottom: '1.5rem' }}>
             <button className="cta secondary" onClick={handleRunAgain}>SKIP AHEAD AGAIN</button>
           </div>
           {winnersList && (

@@ -228,9 +228,9 @@ function UpgradeTeamTab() {
           Superspeedways lean on engine and aero; intermediates on aero and engine; short tracks on chassis and
           suspension; road courses on suspension and chassis.
         </p>
-        <Bar label="RELIABILITY" value={car.reliability} min={0} />
+        <Bar label="RELIABILITY" value={car.reliability} />
         <p className="muted small-text">
-          Mechanical failures happen {relFactor < 1 ? `${Math.round((1 - relFactor) * 100)}% less` : relFactor > 1 ? `${Math.round((relFactor - 1) * 100)}% more` : 'about as'} often than an average car's.
+          Mechanical failures happen {relFactor < 1 ? `${Math.round((1 - relFactor) * 100)}% less` : relFactor > 1 ? `${Math.round((relFactor - 1) * 100)}% more` : 'about as'} often {relFactor === 1 ? 'as' : 'than'} an average car's.
           Each offseason the rules change: you lose {Math.round(car.rules_reset_share * 100)}% of every area's gain above {car.baseline} (less with the right facility).
         </p>
       </div>

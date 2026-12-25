@@ -7,7 +7,7 @@ import { Loading, ErrorBox, EmptyState } from '../components/Common';
 import { TrophiesPage } from '../components/Trophies';
 import { CollectiblesPage } from '../components/Collectibles';
 import { useNameCardModals } from '../components/useNameCardModals';
-import { CardFront, CardGrid, CardLinks, CardModal, PackOpener, cardPrice } from '../components/TradingCards';
+import { CardFront, CardGrid, CardLinks, CardModal, PackOpener, SelectableCards, cardPrice } from '../components/TradingCards';
 
 function FreePick({ pick, onPicked }) {
   const [id, setId] = useState('');
@@ -105,11 +105,11 @@ function Shop({ data, onChanged, onOpenPack }) {
   );
 }
 
-function SeasonSet({ year, onChanged }) {
-  const { data, error, loading, refetch } = useApiData(() => api.tradingCardSet(year), [year]);
-  if (loading) return <Loading />;
+function SeasonSet({ year, tick, onChanged }) {
+  const { data, error, loading, refetch } = useApiData(() => api.tradingCardSet(year), [year, tick]);
+  if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
-  return <CardGrid key={year} cards={[...data.cards].sort((a, b) => (b.owned > 0) - (a.owned > 0))} onChanged={onChanged} />;
+  return <SelectableCards cards={[...data.cards].sort((a, b) => (b.owned > 0) - (a.owned > 0))} onChanged={() => onChanged()} onSold={onChanged} />;
 }
 
 const SORTS = {
@@ -119,11 +119,11 @@ const SORTS = {
   name: ['Name', (a, b) => a.name.localeCompare(b.name) || a.year - b.year],
 };
 
-function MyCards({ onChanged }) {
-  const { data, error, loading, refetch } = useApiData(() => api.myTradingCards({}), []);
+function MyCards({ tick, onChanged }) {
+  const { data, error, loading, refetch } = useApiData(() => api.myTradingCards({}), [tick]);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('value');
-  if (loading) return <Loading />;
+  if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data.length) return <EmptyState>No cards yet. Open a pack to get started.</EmptyState>;
   const q = query.trim().toLowerCase();
@@ -137,7 +137,8 @@ function MyCards({ onChanged }) {
           {Object.entries(SORTS).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
         </select>
       </div>
-      {cards.length ? <CardGrid key={`${q}-${sort}`} cards={cards} onChanged={onChanged} /> : <EmptyState>None of your cards match.</EmptyState>}
+      {cards.length ? null : <EmptyState>None of your cards match.</EmptyState>}
+      <SelectableCards gridKey={`${q}-${sort}`} cards={cards} onChanged={() => onChanged()} onSold={onChanged} />
     </>
   );
 }
@@ -170,7 +171,10 @@ function TradingCardsPage() {
             </button>
             <div>
               <p style={{ marginTop: 0 }}><strong>{next.label}</strong>{next.big ? <span className="muted">, with better odds of something special</span> : null}</p>
-              <button type="button" className="cta" onClick={() => setOpening({ index: null })}>OPEN A PACK</button>
+              <div className="cta-row" style={{ marginTop: 0 }}>
+                <button type="button" className="cta" onClick={() => setOpening({ index: null })}>OPEN A PACK</button>
+                {data.packs.length > 1 && <button type="button" className="cta secondary" onClick={() => setOpening({ index: null, all: data.packs.length })}>OPEN ALL {data.packs.length}</button>}
+              </div>
             </div>
           </div>
         ) : <p className="muted">No packs waiting. You get one after every race, including the ones you skip ahead through. Every season ends with a Legends pack.</p>}
@@ -188,8 +192,9 @@ function TradingCardsPage() {
         </div>
         <p className="muted" style={{ marginTop: 0 }}>
           {data.cards.toLocaleString()} different card{data.cards === 1 ? '' : 's'}, worth {cardPrice(data.value)}
+          {note && <span className="gold"> · {note}</span>}
         </p>
-        {view === 'mine' ? <MyCards key={tick} onChanged={() => refresh()} /> : (
+        {view === 'mine' ? <MyCards tick={tick} onChanged={(message) => refresh(message)} /> : (
           <>
             <div className="tcase-filter">
               <select value={shownYear} onChange={(e) => setYear(Number(e.target.value))} aria-label="Season">
@@ -197,11 +202,11 @@ function TradingCardsPage() {
               </select>
               {set && <progress max={set.total} value={Math.min(set.owned, set.total)} aria-label={`${set.owned} of ${set.total} cards`} />}
             </div>
-            <SeasonSet key={`${shownYear}-${tick}`} year={shownYear} onChanged={() => refresh()} />
+            <SeasonSet key={shownYear} year={shownYear} tick={tick} onChanged={(message) => refresh(message)} />
           </>
         )}
       </div>
-      {opening && <PackOpener index={opening.index} onClose={() => { setOpening(null); refresh(); }} />}
+      {opening && <PackOpener index={opening.index} all={opening.all} onClose={() => { setOpening(null); refresh(); }} />}
     </>
   );
 }

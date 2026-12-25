@@ -730,7 +730,7 @@ function WeekendSweeps() {
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data || data.length === 0) {
-    return <EmptyState>No weekend sweeps yet -- no driver has won races in more than one series in the same weekend.</EmptyState>;
+    return <EmptyState>No weekend sweeps yet — no driver has won races in more than one series in the same weekend.</EmptyState>;
   }
   return (
     <div>

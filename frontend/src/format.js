@@ -34,3 +34,8 @@ export function compareCarNumbers(a, b) {
   const x = carNumberKey(a); const y = carNumberKey(b);
   return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
 }
+
+// Track types as shown: "road_course" -> "Road Course".
+export function trackType(type) {
+  return String(type || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}

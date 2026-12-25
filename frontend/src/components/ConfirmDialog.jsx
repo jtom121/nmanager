@@ -6,7 +6,7 @@ import React, { useState } from 'react';
  * the user can opt out of being asked again for this specific action.
  * Render conditionally: <ConfirmDialog open={showConfirm} ... />.
  */
-export default function ConfirmDialog({ open, message, onConfirm, onCancel, skipStorageKey }) {
+export default function ConfirmDialog({ open, message, onConfirm, onCancel, skipStorageKey, skipLabel = 'Disable this message', confirmLabel = 'YES', cancelLabel = 'NO' }) {
   const [dontAskAgain, setDontAskAgain] = useState(false);
   if (!open) return null;
 
@@ -28,12 +28,12 @@ export default function ConfirmDialog({ open, message, onConfirm, onCancel, skip
         {skipStorageKey && (
           <label style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', fontSize: '0.9rem', marginBottom: '0.75rem' }}>
             <input type="checkbox" checked={dontAskAgain} onChange={(e) => setDontAskAgain(e.target.checked)} />
-            Disable this message
+            {skipLabel}
           </label>
         )}
         <div className="cta-row">
-          <button className="cta" onClick={handleConfirm}>YES</button>
-          <button className="cta secondary" onClick={onCancel}>NO</button>
+          <button className="cta" onClick={handleConfirm}>{confirmLabel}</button>
+          <button className="cta secondary" onClick={onCancel}>{cancelLabel}</button>
         </div>
       </div>
     </div>

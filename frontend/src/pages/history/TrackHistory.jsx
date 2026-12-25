@@ -1,3 +1,4 @@
+import { trackType } from '../../format';
 import React, { useState } from 'react';
 import { api } from '../../api/client';
 import { useApiData, useSeriesInfo } from '../../api/useApiData';
@@ -8,7 +9,7 @@ import RaceResultSummary from '../../components/RaceResultSummary';
 import { CupWinnersTable, LowerWinnersTable, LowerRaceResultBox } from './RaceWinnerLookup';
 import SortTable from '../../components/SortTable';
 
-const typeLabel = (t) => (t || '').replace('_', ' ');
+const typeLabel = trackType;
 
 const SECTIONS = [
   { key: 'short_track', label: 'SHORT TRACK' },

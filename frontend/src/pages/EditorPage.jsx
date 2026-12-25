@@ -1126,13 +1126,13 @@ function scheduleProblems(weeks, raceIndex, data) {
   const dirt = weeks.filter((w) => typeOf(w) === 'dirt_track').length;
   if (dirt > data.max_dirt_tracks) errors.push(`Only ${data.max_dirt_tracks} dirt track is allowed on the schedule.`);
   const road = weeks.filter((w) => typeOf(w) === 'road_course').length;
-  if (road > data.max_road_courses) warnings.push(`${road} road courses -- the offseason normally keeps it to ${data.max_road_courses}.`);
+  if (road > data.max_road_courses) warnings.push(`${road} road courses — the offseason normally keeps it to ${data.max_road_courses}.`);
   const byTrack = {};
   weeks.forEach((w, i) => { const t = raceIndex[w.race_name]?.track; (byTrack[t] = byTrack[t] || []).push(i); });
   Object.entries(byTrack).forEach(([track, idx]) => {
     for (let k = 1; k < idx.length; k++) {
       if (idx[k] - idx[k - 1] < MIN_SAME_TRACK_SPACING) {
-        warnings.push(`${track} races in Races ${idx[k - 1] + 1} and ${idx[k] + 1} -- the offseason keeps the same track at least ${MIN_SAME_TRACK_SPACING} races apart.`);
+        warnings.push(`${track} races in Races ${idx[k - 1] + 1} and ${idx[k] + 1} — the offseason keeps the same track at least ${MIN_SAME_TRACK_SPACING} races apart.`);
       }
     }
   });
@@ -1362,7 +1362,7 @@ function StreetTeamsField({ value, onChange }) {
     <label style={{ fontSize: '0.9rem', display: 'block', marginBottom: '0.375rem' }}>Local sports teams (comma separated, most likely first):<br />
       <input type="text" value={value} placeholder="e.g. Pittsburgh Steelers, Pittsburgh Penguins, Pittsburgh Pirates"
         style={{ width: '100%' }} onChange={(e) => onChange(e.target.value)} />
-      <span className="muted" style={{ fontSize: '0.8rem' }}>The winner celebrates by donning one of their jerseys with the winning car's number -- unless the track has its own celebration.</span>
+      <span className="muted" style={{ fontSize: '0.8rem' }}>The winner celebrates by donning one of their jerseys with the winning car's number — unless the track has its own celebration.</span>
     </label>
   );
 }
@@ -1493,7 +1493,7 @@ function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
       )}
       <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 0.375rem' }}>
         {form.intl
-          ? 'Only that series races here (150 miles, or 150 laps on a short track) -- never the Cup or U.S. series. Manage its schedule under Commissioner.'
+          ? 'Only that series races here (150 miles, or 150 laps on a short track) — never the Cup or U.S. series. Manage its schedule under Commissioner.'
           : 'National, Truck and ARCA Series races for it are named automatically; edit them after adding.'}
       </p>
       {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}

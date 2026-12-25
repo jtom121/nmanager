@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { api } from './client';
+import { api, askAs, dropRequests } from './client';
 
 /**
  * Runs an async fetcher on mount (and whenever deps change), tracking
@@ -17,7 +17,8 @@ export function useApiData(fetcher, deps = []) {
     const id = ++requestId.current;
     setLoading(true);
     setError(null);
-    fetcher()
+    dropRequests(requestId);   // (an older one still waiting its turn)
+    askAs(requestId, fetcher)
       .then((result) => {
         if (id === requestId.current) {
           setData(result);
@@ -34,6 +35,7 @@ export function useApiData(fetcher, deps = []) {
 
   useEffect(() => {
     run();
+    return () => { dropRequests(requestId); };
   }, [run]);
 
   return { data, error, loading, refetch: run };

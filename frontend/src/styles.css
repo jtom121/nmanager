@@ -10,6 +10,10 @@
 @font-face{ font-family: 'Saira Condensed'; font-style: normal; font-weight: 700; font-display: swap; src: url('./fonts/SairaCondensed-Bold.woff') format('woff'); }
 
 :root{
+  /* The browser's own bits (scrollbars, checkboxes, sliders) in dark. */
+  color-scheme: dark;
+  accent-color: var(--gold);
+  scrollbar-color: var(--panel-light) transparent;
   /* Charcoal by default -- the actual chrome of the app (frame, boxes, box
      titles, nav buttons) all key off these four variables, which is most
      of what is visibly on screen. --gold/--white/etc. stay fixed regardless
@@ -156,13 +160,22 @@ button{
 }
 @media (max-width: 600px){
   .header{ margin: -1rem -1rem 0; padding: 1rem 1rem 0.5rem; }
+  .header{ gap: 0.4rem; }
+  .header h1{ font-size: 1.35rem; }
+  /* The team and the date share one line; a long team name is cut short. */
+  .header .header-badges{ flex-wrap: nowrap !important; width: 100%; gap: 0.4rem !important; }
+  .header .badge{ font-size: 0.9rem; padding: 0.25em 0.6em; }
+  .header .badge-team{ min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .header.scrolled{ padding-top: 0.5rem; gap: 0.35rem; }
   /* Phones: smaller while scrolled, so it takes less of the screen. */
   .header.scrolled h1{ font-size: 1.25rem; }
   .header.scrolled .badge{ font-size: 0.85rem; padding: 0.2em 0.6em; }
   .header.scrolled > div{ gap: 0.35rem !important; }
 }
-html{ scroll-padding-top: 7rem; }
+html{ scroll-padding-top: 7rem; scrollbar-gutter: stable; }
+/* An open popup scrolls on its own: the page behind it holds still (and
+   there aren't two scrollbars side by side). */
+html:has(.modal-overlay){ overflow: hidden; }
 
 .header h1{
   font-size: 1.75rem;
@@ -231,7 +244,8 @@ html{ scroll-padding-top: 7rem; }
 .main-nav .nav-btn:hover{ color: var(--gold); }
 .main-nav .nav-btn.active{ background: transparent; color: var(--gold); box-shadow: inset 0 -2px 0 var(--gold); }
 @media (max-width: 600px){
-  .nav-row.main-nav{ gap: 0 1.1rem; margin-bottom: 1.25rem; }
+  .nav-row.main-nav{ gap: 0 1rem; margin-bottom: 1rem; padding-top: 0.35rem; }
+  .main-nav .nav-btn{ font-size: 1rem; padding: 0.42em 0; }
 }
 
 /* ---------- Boxes ---------- */
@@ -328,7 +342,29 @@ td{
 
 .table-scroll{
   overflow-x: auto;
+  /* A glow on the right edge while there's more of the table that way; the
+     first layer rides along with the table and covers it at the end. */
+  --under: var(--bg-base);
+  background:
+    linear-gradient(to left, var(--under) 45%, transparent) right / 4rem 100% no-repeat local,
+    linear-gradient(to left, color-mix(in srgb, var(--gold) 45%, transparent), transparent) right / 1.1rem 100% no-repeat scroll;
 }
+.modal-card .table-scroll{ --under: var(--panel); }
+
+/* The player's own cars in lineups, results and standings. */
+.own-row > td{ background: color-mix(in srgb, var(--gold) 14%, transparent); }
+.own-row > td:first-child{ box-shadow: inset 3px 0 0 var(--gold); }
+.your-team{
+  display: flex;
+  gap: 0.4rem 1rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  margin: 0 0 0.875rem;
+  line-height: 2;
+}
+.your-team-label{ font-family: var(--font-pixel); font-weight: 600; letter-spacing: 0.06em; color: var(--blue-text); min-width: 5.5rem; }
+.free-numbers{ display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.5rem; max-height: 14rem; overflow-y: auto; }
+.free-numbers .chip{ min-width: 2.6rem; }
 
 .lead-row{ color: #7fc59a; }
 .chase-eliminated-row{ opacity: 0.55; }
@@ -411,8 +447,9 @@ button:focus-visible, a:focus-visible{
 }
 
 .stat-strip > div{
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 90px;
+  max-width: 100%;
   padding: 0.8rem 0.5rem;
   text-align: center;
   border-left: 1px solid var(--panel-light);
@@ -2011,3 +2048,26 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
   .keepsake-how, .keepsake-year{ font-size: 0.72rem; }
 }
 .trophy .crd{fill:#c99a62}.trophy .nav{fill:#1f3a6b}.trophy .art .gdl2{stroke:#f2b632;stroke-width:2.5}
+
+/* Trading cards: picking several to sell. */
+.tcard-face{ display: block; position: relative; }
+.tcard-check{ position: absolute; top: -0.5rem; right: -0.4rem; width: 1.7rem; height: 1.7rem; border-radius: 50%; border: 2px solid var(--white); background: var(--navy-deep); color: #17171a; font-weight: 700; display: grid; place-items: center; }
+.tcard-choice .tcard-face{ opacity: 0.72; }
+.tcard-choice.picked .tcard-face{ opacity: 1; }
+.tcard-choice.picked .tcard-stock{ outline: 3px solid var(--gold); outline-offset: 2px; }
+.tcard-choice.picked .tcard-check{ background: var(--gold); border-color: var(--gold); }
+.tcard-copies{ display: flex; align-items: center; justify-content: center; gap: 0.6rem; margin-top: 0.35rem; font-variant-numeric: tabular-nums; }
+.tcard-copies button{ width: 2.1rem; height: 2.1rem; border-radius: 0.35em; border: 1px solid var(--gold); background: transparent; color: var(--gold); font-size: 1.1rem; line-height: 1; }
+.tcard-copies button:disabled{ opacity: 0.35; cursor: not-allowed; }
+.tcase-select{ position: sticky; bottom: env(safe-area-inset-bottom, 0px); z-index: 20; display: flex; flex-wrap: wrap; gap: 0.6rem 1.25rem; align-items: center; justify-content: space-between; margin: 0.5rem 0 0.75rem; padding: 0.75rem 1rem; background: var(--panel); border: 1px solid var(--gold); border-radius: 0.5rem; }
+.tcase-select .cta{ font-size: 0.95rem; padding: 0.45em 0.9em; }
+.chip.active{ border-color: var(--gold); color: var(--gold); }
+.trophy .lim{ fill: #a8d84a; }
+.trophy .art .lim{ stroke: none; }
+.trophy .art .yell{ stroke: #ffc62e; }
+.trophy .art .grl{ stroke: #4a9450; }
+.trophy .art .ivl{ stroke: #f3ecdc; }
+.trophy .art .nkl{ stroke: #1f1d23; }
+.trophy.tinted .art{ filter: sepia(1) saturate(3.2) hue-rotate(var(--tint)); }
+.trophy.tinted.locked .art{ filter: none; }
+@media (max-width: 600px){ .stat-strip > div{ min-width: 4rem; padding: 0.8rem 0.4rem; } }

@@ -82,7 +82,7 @@ function SillySeasonPanel({ status, onRefresh }) {
           None of that happens automatically. Age-ups, contract-year countdowns, already-committed
           retirements, and contract expirations still occur, but nobody gets moved, signed, promoted, or
           reassigned by the AI. Instead of "Run Silly Season," the Offseason page shows "Customize Silly
-          Season" -- completing the offseason and handing control to you, with the Editor's tools to make
+          Season" — completing the offseason and handing control to you, with the Editor's tools to make
           whatever roster changes you want.
         </p>
       )}
@@ -1001,7 +1001,7 @@ function SeriesTab() {
       return (
         <Modal title={`${row.name} — Playoff Starting Points`} onClose={closePopup}>
           <p className="muted" style={{ marginTop: 0 }}>
-            What the drivers left are reset to at the start of each round (plus their playoff points, if on -- except
+            What the drivers left are reset to at the start of each round (plus their playoff points, if on — except
             in the championship round).
           </p>
           <NumberListEditor values={st.playoff_start_points} max={99999} busy={busy} labels={label}
@@ -1126,7 +1126,7 @@ function ImportSeriesForm({ onImported }) {
         res.skipped_tracks?.length ? `tracks left out: ${res.skipped_tracks.join(', ')}` : '',
         res.skipped_settings?.length ? `settings this league couldn't take: ${res.skipped_settings.join(', ')}` : '',
       ].filter(Boolean).join('; ');
-      setNote(`${res.name} added (off until you turn it on)${left ? ` -- ${left}` : ''}.`);
+      setNote(`${res.name} added (off until you turn it on)${left ? ` — ${left}` : ''}.`);
       onImported(res.key);
     } catch (err) { setError(err); }
     finally { setBusy(false); }
@@ -1173,7 +1173,7 @@ function CreateSeriesForm({ countries, onCreated }) {
         Development Series races with its own U.S. drivers, either at the Cup track on the weekends you pick or, if you
         give it its own tracks, on a schedule of its own like an International Series. A Tournament is a short
         invitation-only series (like IROC) whose drivers come from other series, held every year or every few. All work like
-        the EV and Junior Series: drivers in their own cars, no stages or Chase. A new series starts off -- add its
+        the EV and Junior Series: drivers in their own cars, no stages or Chase. A new series starts off — add its
         tracks and schedule, then turn it on.
       </p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(10rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
@@ -1625,7 +1625,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
             <SortTable>
               <thead><tr><th>Track</th><th>Type</th><th>Length</th><th>Race</th><th>Laps</th><th /></tr></thead>
               <tbody>
-                {detail.tracks.length === 0 && <tr><td colSpan={6} className="muted">No tracks yet -- add one below.</td></tr>}
+                {detail.tracks.length === 0 && <tr><td colSpan={6} className="muted">No tracks yet — add one below.</td></tr>}
                 {detail.tracks.map((t) => (
                   <tr key={t.name}>
                     <td>{t.name}{t.shared && <span className="muted"> (shared)</span>}</td>
@@ -1668,7 +1668,7 @@ function ExtraSeriesEditor({ seriesKey, onClose }) {
             <button className="cta secondary" disabled={busy || (newTrack.mode === 'new' ? !newTrack.name.trim() : !newTrack.existing)}
               onClick={() => call('add_track', newTrack.mode === 'new'
                 ? { name: newTrack.name, type: newTrack.type, track_length: newTrack.track_length }
-                : { name: newTrack.existing, shared: true }, 'Track added -- put it on the schedule below.')}>ADD TRACK</button>
+                : { name: newTrack.existing, shared: true }, 'Track added — put it on the schedule below.')}>ADD TRACK</button>
           </div>
 
           <div className="section-heading">SCHEDULE</div>

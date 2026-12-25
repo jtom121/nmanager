@@ -8,6 +8,17 @@ import { useApiData } from '../api/useApiData';
  * pops up unprompted. Used from both the home screen's "Vote for Hall of
  * Fame" button and the Hall of Fame history screen.
  */
+// "63 Cup wins · 2 titles". A driver voted in for another series says which:
+// his titles are listed there, not in Cup.
+function bioLine(bio) {
+  const titled = (bio.accomplishments || []).filter((a) => /Series Champion$/.test(a));
+  const other = bio.titles > 0 && !titled.some((a) => a.includes('Cup Series')) && titled.length
+    ? titled[0].replace(/^[\d,\s]*(NASCAR )?/, '').replace(/ Series Champion$/, '') : null;
+  const series = other || 'Cup';
+  return [bio.wins > 0 && `${bio.wins} ${series} win${bio.wins === 1 ? '' : 's'}`,
+    bio.titles > 0 && `${bio.titles} ${series} title${bio.titles === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+}
+
 export default function HofVoteModal({ open, onClose, onVoted }) {
   const { data, loading, refetch } = useApiData(() => (open ? api.hofPendingVote() : Promise.resolve(null)), [open]);
   const [votes, setVotes] = useState([]);
@@ -96,8 +107,7 @@ export default function HofVoteModal({ open, onClose, onVoted }) {
                     <div>
                       <strong>{c.driver}</strong>
                       <span className="muted" style={{ marginLeft: '0.625rem', fontSize: '0.85rem' }}>
-                        {bio.wins > 0 && `${bio.wins} wins`}
-                        {bio.titles > 0 && ` · ${bio.titles} title${bio.titles > 1 ? 's' : ''}`}
+                        {bioLine(bio)}
                       </span>
                     </div>
                     {selected && <span style={{ color: 'var(--gold)' }}>✓</span>}

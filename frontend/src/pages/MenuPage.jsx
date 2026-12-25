@@ -9,6 +9,7 @@ import { useNameCardModals } from '../components/useNameCardModals';
 import NumberBadge from '../components/NumberBadge';
 import HofVoteModal from '../components/HofVoteModal';
 import CustomizeLeaguePage from './CustomizeLeaguePage';
+import { trackType } from '../format';
 import SaveNamePrompt from '../components/SaveNamePrompt';
 
 function StartScreen() {
@@ -215,8 +216,9 @@ function Dashboard() {
   const { current_year, current_race_index, total_races, season_complete, chase_active, next_race, allstar_available, allstar_completed } = menuState;
 
   return (
+    <>
+    <HofVoteButton />
     <div className="grid-2">
-      <HofVoteButton />
       <div>
         {!teamStatus && (
           <div className="box">
@@ -289,7 +291,7 @@ function Dashboard() {
             <div className="box-title">NEXT RACE — {next_race.name.toUpperCase()}</div>
             <div className="stat-strip">
               <div><span className="label">TRACK</span><span className="value">{next_race.track}</span></div>
-              <div><span className="label">TYPE</span><span className="value">{next_race.type.replace('_', ' ')}</span></div>
+              <div><span className="label">TYPE</span><span className="value">{trackType(next_race.type)}</span></div>
               <div><span className="label">LAPS</span><span className="value">{next_race.laps}</span></div>
               <div><span className="label">DISTANCE</span><span className="value">{next_race.distance_miles}mi</span></div>
             </div>
@@ -316,6 +318,7 @@ function Dashboard() {
         <MiniScheduleBox />
       </div>
     </div>
+    </>
   );
 }
 

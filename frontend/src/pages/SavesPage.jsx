@@ -5,6 +5,7 @@ import { useApiData } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, EmptyState } from '../components/Common';
 import SaveNamePrompt from '../components/SaveNamePrompt';
+import ConfirmDialog from '../components/ConfirmDialog';
 import SortTable from '../components/SortTable';
 
 function formatTimestamp(iso) {
@@ -16,10 +17,46 @@ function formatTimestamp(iso) {
   }
 }
 
+/** Asked before a save replaces a league with unsaved progress. */
+function LoadPrompt({ slot, status, saves, busy, error, onSaveFirst, onLoad, onCancel }) {
+  const own = status.slot_name;
+  const where = status.race >= status.races ? `${status.year}, season complete` : `${status.year}, race ${status.race + 1} of ${status.races}`;
+  const reloading = own === slot;
+  let name = own;
+  if (!name) {
+    const taken = new Set((saves || []).map((s) => s.slot_name));
+    name = `League ${status.year}`;
+    for (let n = 2; taken.has(name); n += 1) name = `League ${status.year} (${n})`;
+  }
+  return (
+    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget && !busy) onCancel(); }}>
+      <div className="modal-card" style={{ maxWidth: '28rem' }}>
+        <div className="box-title">UNSAVED PROGRESS</div>
+        <p style={{ marginTop: 0 }}>
+          {reloading
+            ? `This goes back to your last save of "${slot}". Everything since then is lost. You're now at ${where}.`
+            : `Your current league (${where}) has progress that isn't saved. Loading "${slot}" replaces it.`}
+        </p>
+        <ErrorBox error={error} />
+        <div className="cta-row">
+          {!reloading && <button className="cta" disabled={busy} onClick={() => onSaveFirst(name)}>{busy ? 'WORKING...' : 'SAVE, THEN LOAD'}</button>}
+          <button className="cta danger" disabled={busy} onClick={onLoad}>{reloading ? 'GO BACK TO THE SAVE' : "DON'T SAVE"}</button>
+          <button className="cta secondary" disabled={busy} onClick={onCancel}>CANCEL</button>
+        </div>
+        {!reloading && <p className="muted small-text" style={{ marginBottom: 0 }}>It's saved as "{name}".</p>}
+      </div>
+    </div>
+  );
+}
+
 export default function SavesPage() {
   const navigate = useNavigate();
   const { hasActiveLeague, loadLeague, startNewLeague } = useGame();
   const { data: saves, error, loading, refetch } = useApiData(() => api.listSaves(), []);
+
+  const { data: status, refetch: refetchStatus } = useApiData(() => api.saveStatus(), []);
+  const [askLoad, setAskLoad] = useState(null);
+  const [askDelete, setAskDelete] = useState(null);
 
   const [saveName, setSaveName] = useState('');
   const [saving, setSaving] = useState(false);
@@ -56,16 +93,17 @@ export default function SavesPage() {
     }
   };
 
-  const handleSave = async () => {
-    if (!saveName.trim()) return;
+  const handleSave = async (slot = saveName) => {
+    if (!slot.trim()) return;
     setSaving(true);
     setSaveError(null);
     setSaveSuccess(false);
     try {
-      await api.saveGame(saveName.trim());
+      await api.saveGame(slot.trim());
       setSaveSuccess(true);
       setSaveName('');
       refetch();
+      refetchStatus();
     } catch (err) {
       setSaveError(err);
     } finally {
@@ -84,6 +122,26 @@ export default function SavesPage() {
     } finally {
       setLoadingSlot(null);
     }
+  };
+
+  // Replacing a league that has unsaved progress asks first.
+  const askThenLoad = async (slotName) => {
+    const now = await api.saveStatus().catch(() => null);
+    if (now?.active && now.unsaved) setAskLoad({ slot: slotName, status: now });
+    else handleLoad(slotName);
+  };
+  const saveThenLoad = async (name) => {
+    setLoadingSlot(askLoad.slot);
+    setLoadError(null);
+    try {
+      await api.saveGame(name);
+    } catch (err) {
+      setLoadError(err);
+      setLoadingSlot(null);
+      return;
+    }
+    await handleLoad(askLoad.slot);
+    setAskLoad(null);
   };
 
   const handleDelete = async (slotName) => {
@@ -146,6 +204,13 @@ export default function SavesPage() {
 
   return (
     <div>
+      {askLoad && (
+        <LoadPrompt slot={askLoad.slot} status={askLoad.status} saves={saves} busy={!!loadingSlot} error={loadError}
+          onSaveFirst={saveThenLoad} onLoad={async () => { await handleLoad(askLoad.slot); setAskLoad(null); }}
+          onCancel={() => setAskLoad(null)} />
+      )}
+      <ConfirmDialog open={!!askDelete} message={`Delete the save "${askDelete}"? You can't get it back.`}
+        onConfirm={() => { const slot = askDelete; setAskDelete(null); handleDelete(slot); }} onCancel={() => setAskDelete(null)} />
       <div className="box">
         <div className="box-title">NEW GAME</div>
         {namingNewGame && (
@@ -174,6 +239,17 @@ export default function SavesPage() {
       {hasActiveLeague && (
         <div className="box">
           <div className="box-title">SAVE CURRENT LEAGUE</div>
+          {status?.active && (
+            <p style={{ marginTop: 0 }}>
+              {status.last_saved?.at
+                ? <span className="muted">Last saved {formatTimestamp(status.last_saved.at)} to "{status.last_saved.slot_name}". </span>
+                : <span className="muted">Not saved yet. </span>}
+              {status.unsaved ? <span className="gold">You have unsaved progress.</span> : <span className="muted">Everything is saved.</span>}
+              {status.unsaved && status.slot_name && (
+                <> <button type="button" className="tcase-link" disabled={saving} onClick={() => handleSave(status.slot_name)}>Save to "{status.slot_name}"</button></>
+              )}
+            </p>
+          )}
           <div className="search-row">
             <input
               type="text"
@@ -182,7 +258,7 @@ export default function SavesPage() {
               onChange={(e) => setSaveName(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleSave()}
             />
-            <button className="cta" onClick={handleSave} disabled={saving || !saveName.trim()}>
+            <button className="cta" onClick={() => handleSave()} disabled={saving || !saveName.trim()}>
               {saving ? 'SAVING...' : 'SAVE'}
             </button>
           </div>
@@ -214,7 +290,7 @@ export default function SavesPage() {
                       <div className="cta-row" style={{ margin: 0 }}>
                         <button
                           className="cta secondary"
-                          onClick={() => handleLoad(s.slot_name)}
+                          onClick={() => askThenLoad(s.slot_name)}
                           disabled={loadingSlot === s.slot_name}
                         >
                           {loadingSlot === s.slot_name ? 'LOADING...' : 'LOAD'}
@@ -228,7 +304,7 @@ export default function SavesPage() {
                         </button>
                         <button
                           className="cta danger"
-                          onClick={() => handleDelete(s.slot_name)}
+                          onClick={() => setAskDelete(s.slot_name)}
                           disabled={deletingSlot === s.slot_name}
                         >
                           {deletingSlot === s.slot_name ? '...' : 'DELETE'}

@@ -11,6 +11,9 @@ import RaceResultSummary, { RaceEventsModal, PostRaceStandings, RaceBonusPoints 
 import NumberBadge from '../components/NumberBadge';
 import WeekendChallenge from '../components/WeekendChallenge';
 import { getSettings } from '../settings';
+import ConfirmDialog, { isConfirmSkipped } from '../components/ConfirmDialog';
+import { useOwnTeam, YourTeamFinishes } from '../components/YourTeam';
+import { ordinal, trackType } from '../format';
 import { ManufacturerNameLink } from '../components/ManufacturerCardModal';
 
 // Race results whose events already opened on their own (Watch Races), so
@@ -97,6 +100,7 @@ const isChartered = (e) => String(e.entry_status || '').toLowerCase() === 'chart
 
 function CupEntryList({ data, openDriver, openTeam, title }) {
   // Southern 500: cars running a throwback scheme show who and when it honors.
+  const own = useOwnTeam();
   const showThrowbacks = data.entries.some((e) => e.throwback);
   return (
     <div className="box">
@@ -112,7 +116,7 @@ function CupEntryList({ data, openDriver, openTeam, title }) {
           </thead>
           <tbody>
             {data.entries.map((e) => (
-              <tr key={`${e.number}-${e.driver}`}>
+              <tr key={`${e.number}-${e.driver}`} className={own.rowClass(e.team)}>
                 <td><NumberBadge number={e.number} colors={e.number_colors} driverName={e.driver} size="sm" /></td>
                 <td>
                   <DriverNameLink name={e.driver} onOpen={openDriver} />
@@ -136,12 +140,6 @@ function CupEntryList({ data, openDriver, openTeam, title }) {
     </div>
   );
 }
-
-const ordinal = (n) => {
-  const v = n % 100;
-  const suffix = (v >= 11 && v <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
-  return `${n}${suffix}`;
-};
 
 const QUAL_CAR_MS = 750;
 
@@ -175,9 +173,9 @@ export function QualifyingWatch({ title, run, onDone, openDriver, doneLabel = 'S
           <div className="race-events-lapline">
             <span className="race-events-lap" aria-live="polite">
               {finished
-                ? `Qualifying complete -- ${run.length} cars.`
+                ? `Qualifying complete: ${run.length} cars.`
                 : latest
-                  ? `${shown} of ${run.length}: #${latest.number} ${latest.driver} -- P${latestPos}${latestPos > 1 ? ` (+${(latest.lap_time - best.lap_time).toFixed(3)})` : ''}`
+                  ? `${shown} of ${run.length}: #${latest.number} ${latest.driver}, P${latestPos}${latestPos > 1 ? ` (+${(latest.lap_time - best.lap_time).toFixed(3)})` : ''}`
                   : `${run.length} cars will make a qualifying run.`}
             </span>
           </div>
@@ -244,19 +242,22 @@ function HeatRacesView({ heats, openDriver }) {
 }
 
 function StartingLineupView({ data, openDriver, openTeam }) {
+  const own = useOwnTeam();
+  const open = data.starting_lineup.some((r) => r.entry_status && r.entry_status !== 'chartered');
   return (
     <div className="box">
       <div className="box-title">{data.track.display_name.toUpperCase()} — STARTING LINEUP</div>
       {data.rained_out && (
-        <p style={{ marginBottom: 0 }}>🌧️ Qualifying was rained out -- the field is set by owner points.</p>
+        <p style={{ marginBottom: 0 }}>🌧️ Qualifying was rained out, so the field is set by owner points.</p>
       )}
       {data.qualifying_format === 'none' && (
-        <p style={{ marginBottom: 0 }}>No qualifying -- the field is set by owner points.</p>
+        <p style={{ marginBottom: 0 }}>No qualifying: the field is set by owner points.</p>
       )}
       <HeatRacesView heats={data.heats} openDriver={openDriver} />
       <p className="muted">
         {data.starting_lineup.length} starters
         {data.dnq_results.length > 0 ? ` \u00b7 ${data.dnq_results.length} did not qualify` : ''}
+        {open && <>{' \u00b7 '}<span className="open-car-dot" style={{ marginLeft: 0, marginRight: '0.35rem' }} />open car</>}
       </p>
       <div className="table-scroll">
         <SortTable>
@@ -265,7 +266,7 @@ function StartingLineupView({ data, openDriver, openTeam }) {
           </thead>
           <tbody>
             {data.starting_lineup.map((r, idx) => (
-              <tr key={r.driver} className={idx === 0 ? 'lead-row' : ''}>
+              <tr key={r.driver} className={`${idx === 0 ? 'lead-row' : ''} ${own.rowClass(r.team)}`}>
                 <td className="pos-num">{idx + 1}</td>
                 <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
                 <td>
@@ -302,6 +303,9 @@ function StartingLineupView({ data, openDriver, openTeam }) {
 
 export function RaceResultsView({ result, onViewFullResults, onNextRace, openDriver, openTeam, autoWatch = false }) {
   const top10 = result.race_results.slice(0, 10);
+  const own = useOwnTeam();
+  const mine = own.name ? result.race_results.map((r, i) => ({ ...r, finish: i + 1 })).filter((r) => r.team === own.name) : [];
+  const laps = Math.max(result.track.laps || 0, ...result.race_results.map((r) => r.laps || r.laps_completed || 0));
   // Watch Races: while the race plays out, nothing behind it gives the
   // result away -- the results only appear once Race Events is closed.
   const [watching, setWatching] = useState(() => shouldAutoWatch(autoWatch, result));
@@ -332,7 +336,7 @@ export function RaceResultsView({ result, onViewFullResults, onNextRace, openDri
       <div className="box">
         <div className="box-title">{result.track.display_name.toUpperCase()} — RESULTS</div>
         <p className="muted">
-          {result.track.type.replace('_', ' ')} &middot; {result.track.laps} laps &middot;{' '}
+          {trackType(result.track.type)} &middot; {laps} laps{laps > result.track.laps ? ` (${result.track.laps} scheduled)` : ''} &middot;{' '}
           {result.cautions} cautions &middot; {result.lead_changes} lead changes
           {result.overtime ? ' \u00b7 OVERTIME' : ''}
         </p>
@@ -342,6 +346,7 @@ export function RaceResultsView({ result, onViewFullResults, onNextRace, openDri
             <button className="cta secondary" onClick={() => setShowEvents(true)}>RACE EVENTS</button>
           )}
         </div>
+        <YourTeamFinishes rows={mine} />
         <div className="table-scroll">
           <SortTable>
             <thead>
@@ -349,7 +354,7 @@ export function RaceResultsView({ result, onViewFullResults, onNextRace, openDri
             </thead>
             <tbody>
               {top10.map((r, idx) => (
-                <tr key={r.driver} className={idx === 0 ? 'lead-row' : ''}>
+                <tr key={r.driver} className={`${idx === 0 ? 'lead-row' : ''} ${own.rowClass(r.team)}`}>
                   <td className="pos-num">{idx + 1}</td>
                   <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} alt={r.number_colors_alt} size="sm" /></td>
                   <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
@@ -392,9 +397,11 @@ export function RaceResultsView({ result, onViewFullResults, onNextRace, openDri
   );
 }
 
-function NewsBox() {
-  const { data, error, loading, refetch } = useApiData(() => api.nascarNews(), []);
-  if (loading || error || !data) return null;
+// These two sit under the week's races: `refreshKey` changes when a race
+// has been run or the week moves on, and they catch up.
+function NewsBox({ refreshKey }) {
+  const { data } = useApiData(() => api.nascarNews(), [refreshKey]);
+  if (!data) return null;
   return (
     <div className="box">
       <div className="box-title">NASCAR NEWS</div>
@@ -408,10 +415,11 @@ function NewsBox() {
   );
 }
 
-function MiniStandingsBox({ openDriver }) {
-  const { data, error, loading, refetch } = useApiData(() => api.standings(), []);
+function MiniStandingsBox({ openDriver, refreshKey }) {
+  const { data } = useApiData(() => api.standings(), [refreshKey]);
+  const own = useOwnTeam();
   const rows = data?.rows?.slice(0, 10) || [];
-  if (loading || error || !data || rows.length === 0) return null;
+  if (rows.length === 0) return null;
   return (
     <div className="box">
       <div className="box-title">STANDINGS</div>
@@ -419,7 +427,7 @@ function MiniStandingsBox({ openDriver }) {
       <table>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.driver} className={row.position === 1 ? 'lead-row' : ''}>
+            <tr key={row.driver} className={`${row.position === 1 ? 'lead-row' : ''} ${own.rowClass(row.team)}`}>
               <td className="pos-num">{row.position}</td>
               <td><NumberBadge number={row.number} colors={row.number_colors} driverName={row.driver} size="sm" /></td>
               <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
@@ -609,7 +617,7 @@ function HistoryRow({ label, entry, openDriver, showWins }) {
 export function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDriver, historyTitle = 'TRACK HISTORY' }) {
   const fc = data.forecast || {};
   const h = data.history || {};
-  const type = (data.type || '').replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  const type = trackType(data.type);
   return (
     <div className="rw-info">
       <section className="rw-info-col">
@@ -702,8 +710,8 @@ function LowerLineupView({ data, title, openDriver }) {
   return (
     <div className="box">
       <div className="box-title">{title} — STARTING LINEUP</div>
-      {data.rained_out && <p style={{ marginTop: 0 }}>Qualifying was rained out -- the field lines up by points.</p>}
-      {data.qualifying_format === 'none' && <p style={{ marginTop: 0 }}>No qualifying -- the field lines up by points.</p>}
+      {data.rained_out && <p style={{ marginTop: 0 }}>Qualifying was rained out, so the field lines up by points.</p>}
+      {data.qualifying_format === 'none' && <p style={{ marginTop: 0 }}>No qualifying: the field lines up by points.</p>}
       <HeatRacesView heats={data.heats} openDriver={openDriver} />
       <div className="table-scroll">
         <SortTable>
@@ -811,32 +819,67 @@ function SeriesCard({ card, cupTrack, open, setOpen, panel, busy, onAction, open
   );
 }
 
+export const NEXT_WEEKEND_SKIP = 'nmanager_skip_next_weekend_ask';
+
 export default function RaceWeekendPage() {
   const { refreshMenuState, refreshTeamStatus, menuState } = useGame();
   const [historySeries, setHistorySeries] = useState('cup');
   const [tick, setTick] = useState(0);
+  const [sideTick, setSideTick] = useState(0);
   const { data, error, loading, refetch } = useApiData(() => api.raceWeekendOverview(historySeries), [historySeries, tick]);
   const { openDriver, openTeam, Modals } = useNameCardModals();
   const [openIds, setOpenIds] = useState({});
   const [panels, setPanels] = useState({});
   const [busy, setBusy] = useState(null);
   const [actionError, setActionError] = useState(null);
+  const [askNext, setAskNext] = useState(false);
+  const [lastRace, setLastRace] = useState(null);   // the race NEXT WEEKEND just ran
   const cupChase = new Set(data?.chase_drivers || []);
   const week = data?.week;
 
   // A new week: everything closes.
   useEffect(() => { setOpenIds({}); setPanels({}); }, [week]);
 
+  // The Cup race NEXT WEEKEND ran on the way here: who won, and how the
+  // player's cars did.
+  const lastRaceBox = lastRace && (
+    <div className="box last-race">
+      <div className="box-title-row">
+        <div className="box-title">LAST WEEK: {lastRace.race_name.toUpperCase()}</div>
+        <button type="button" className="small-toggle" onClick={() => setLastRace(null)}>HIDE</button>
+      </div>
+      {lastRace.full ? (
+        <RaceResultSummary raceIndex={lastRace.race_index} defaultShowFull onClose={() => setLastRace({ ...lastRace, full: false })} />
+      ) : (
+        <>
+          <div className="your-team">
+            <span className="your-team-label">WINNER</span>
+            <div>
+              <NumberBadge number={lastRace.winner.number} colors={lastRace.winner.number_colors} driverName={lastRace.winner.driver} size="sm" />{' '}
+              <DriverNameLink name={lastRace.winner.driver} onOpen={openDriver} />
+            </div>
+          </div>
+          <YourTeamFinishes rows={lastRace.player} />
+          <div className="cta-row"><button type="button" className="cta secondary" onClick={() => setLastRace({ ...lastRace, full: true })}>VIEW FULL RESULTS</button></div>
+        </>
+      )}
+    </div>
+  );
+
   if (loading && !data) return <Loading />;
   if (error) {
     if (error.status === 409) {
       return (
-        <div className="box">
-          <div className="box-title">SEASON COMPLETE</div>
-          <p>{error.detail}</p>
-          <div className="cta-row">
-            <Link to="/offseason" className="cta" style={{ textDecoration: 'none' }}>GO TO OFFSEASON</Link>
+        <div>
+          <div className="box">
+            <div className="box-title">SEASON COMPLETE</div>
+            <p>{error.detail}</p>
+            <div className="cta-row">
+              <Link to="/offseason" className="cta" style={{ textDecoration: 'none' }}>GO TO OFFSEASON</Link>
+            </div>
           </div>
+          {lastRaceBox}
+          <Modals />
         </div>
       );
     }
@@ -865,6 +908,7 @@ export default function RaceWeekendPage() {
         } else {
           const res = await api.raceWeekendRunRace(true);
           if (!card.race_done) {
+            setLastRace(null);
             // The weekend's other races ran with it: their cards close (an
             // open one would still show its pre-race entry list or lineup).
             setPanels((p) => ({ cup: p.cup }));
@@ -912,7 +956,8 @@ export default function RaceWeekendPage() {
     setBusy('next');
     setActionError(null);
     try {
-      await api.raceWeekendNextWeekend();
+      const res = await api.raceWeekendNextWeekend();
+      setLastRace(res?.race || null);
       refreshMenuState();
       refreshTeamStatus();
       setTick((t) => t + 1);
@@ -925,12 +970,25 @@ export default function RaceWeekendPage() {
   };
 
   const cup = data.cards.find((c) => c.series === 'cup');
+  // NEXT WEEKEND with races still to run asks first (until told not to).
+  const unrun = data.cards.filter((c) => c.racing && !c.race_done);
+  const onNext = () => {
+    if (unrun.length && !isConfirmSkipped(NEXT_WEEKEND_SKIP)) setAskNext(true);
+    else nextWeekend();
+  };
+  const unrunNames = unrun.length > 3 ? `${unrun.length} races` : unrun.map((c) => (c.series === 'cup' ? `the ${c.race_name}` : `the ${c.name} race`)).join(' and ').replace(/ and (?=.* and )/g, ', ');
+  const newsKey = `${data.week}-${!!cup?.race_done}-${sideTick}`;
   return (
     <div>
+      <ConfirmDialog open={askNext} skipStorageKey={NEXT_WEEKEND_SKIP} skipLabel="Don't ask again"
+        message={`You haven't run ${unrunNames} yet. Simulate ${unrun.length === 1 ? 'it' : 'them'} and move on?`}
+        confirmLabel="SIMULATE" cancelLabel="STAY HERE"
+        onConfirm={() => { setAskNext(false); nextWeekend(); }} onCancel={() => setAskNext(false)} />
+      {lastRaceBox}
       <div className="rw-board">
         <div className="rw-header">
           <h1 className="rw-title">WEEK {data.week}: {String(data.cup_track || data.track).toUpperCase()}</h1>
-          <button className="cta" disabled={!!busy} onClick={nextWeekend}>
+          <button className="cta" disabled={!!busy} onClick={onNext}>
             {busy === 'next' ? 'RUNNING THE WEEKEND...' : data.season_last_week ? 'FINISH SEASON' : 'NEXT WEEKEND'}
           </button>
         </div>
@@ -939,33 +997,33 @@ export default function RaceWeekendPage() {
         <div className="rw-cards">
           {data.allstar_this_week && (
             <AllStarCard key={`allstar-${data.week}`} openDriver={openDriver} openTeam={openTeam} pageBusy={busy}
-              onChanged={() => { refreshMenuState(); setTick((t) => t + 1); }} />
+              onChanged={() => { refreshMenuState(); setTick((t) => t + 1); setSideTick((t) => t + 1); }} />
           )}
           {(data.special_events || []).map((ev) => (
             <SpecialEventCard key={`${ev.key}-${data.week}`} card={ev} openDriver={openDriver} pageBusy={busy}
-              onChanged={() => { refreshMenuState(); setTick((t) => t + 1); }} />
+              onChanged={() => { refreshMenuState(); setTick((t) => t + 1); setSideTick((t) => t + 1); }} />
           ))}
           {data.cards.map((card) => (card.series === 'cup' && data.is_speedweeks ? (
             <SpeedweeksCupCard key={`sw-${data.week}`} card={card} open={!!openIds.cup}
               setOpen={(v) => setOpenIds((o) => ({ ...o, cup: v }))}
               onChanged={(raceRun) => {
-                if (raceRun) { setPanels({}); setOpenIds((o) => ({ cup: o.cup })); }
+                if (raceRun) { setLastRace(null); setPanels({}); setOpenIds((o) => ({ cup: o.cup })); }
                 refreshMenuState(); refreshTeamStatus(); setTick((t) => t + 1);
               }}
               pageBusy={busy} openDriver={openDriver} openTeam={openTeam}
-              extra={<div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}-${!!cup?.qualifying_done}`} /></div>} />
+              extra={<div className="rw-challenge"><WeekendChallenge key={data.week} raceOver={!!cup?.race_done} weekKey={`${data.week}-${!!cup?.qualifying_done}`} /></div>} />
           ) : (
             <SeriesCard key={card.id} card={card} cupTrack={data.cup_track || data.track} open={!!openIds[card.id]} setOpen={setOpen(card)}
               panel={panels[card.id]} busy={busy} onAction={onAction}
               openDriver={openDriver} openTeam={openTeam} cupChase={cupChase}
               extra={card.series === 'cup' ? (
-                <div className="rw-challenge"><WeekendChallenge weekKey={`${data.week}-${!!cup?.qualifying_done}`} /></div>
+                <div className="rw-challenge"><WeekendChallenge key={data.week} raceOver={!!cup?.race_done} weekKey={`${data.week}-${!!cup?.qualifying_done}`} /></div>
               ) : null} />
           )))}
         </div>
       </div>
-      <NewsBox />
-      <MiniStandingsBox openDriver={openDriver} />
+      <NewsBox refreshKey={newsKey} />
+      <MiniStandingsBox openDriver={openDriver} refreshKey={newsKey} />
       <Modals />
     </div>
   );

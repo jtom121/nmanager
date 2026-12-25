@@ -5,7 +5,8 @@ import { Loading, ErrorBox } from './Common';
 import { DriverNameLink, ChaseDriversContext } from './DriverCardModal';
 import { TeamNameLink } from './TeamCardModal';
 import { useNameCardModals } from './useNameCardModals';
-import { ordinal } from '../format';
+import { ordinal, trackType } from '../format';
+import { useOwnTeam, YourTeamFinishes } from './YourTeam';
 import NumberBadge from './NumberBadge';
 import SortTable from './SortTable';
 
@@ -473,6 +474,7 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
   // Events are closed, like Watch Races.
   const [watching, setWatching] = useState(watch);
   const { openDriver, openTeam, Modals } = useNameCardModals();
+  const own = useOwnTeam();
 
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
@@ -491,7 +493,7 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
     <div className="box">
       <div className="box-title">{data.race_name?.toUpperCase() || `RACE ${raceIndex + 1}`} — RESULTS</div>
       <p className="muted">
-        {data.type?.replace('_', ' ')} &middot; {data.race_laps} laps &middot;{' '}
+        {trackType(data.type)} &middot; {data.race_laps} laps{data.scheduled_laps && data.race_laps > data.scheduled_laps ? ` (${data.scheduled_laps} scheduled)` : ''} &middot;{' '}
         {data.lead_changes} lead changes
         {data.weather_type && data.weather_type !== 'clear' ? ` \u00b7 ${data.weather_note || data.weather_type}` : ''}
       </p>
@@ -502,11 +504,12 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
             : <button className="cta secondary" onClick={() => setShowFullResults(false)}>HIDE FULL RESULTS</button>}
           <button className="cta secondary" onClick={() => setShowEvents(true)}>RACE EVENTS</button>
       </div>
+      <YourTeamFinishes rows={year == null || own.name ? data.results.filter((r) => own.name && r.team === own.name).map((r) => ({ ...r, finish: r.position })) : []} />
       {showEvents && !(data.race_events?.length > 0) && (
         <p className="muted" style={{ marginTop: 0 }}>
           {data.replay_removed
             ? 'This race’s Race Events replay was deleted to save memory (Settings > Memory).'
-            : 'No race events were recorded for this race -- it was run before the game started keeping them.'}
+            : 'No race events were recorded for this race — it was run before the game started keeping them.'}
         </p>
       )}
 
@@ -517,7 +520,7 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.driver} className={r.position === 1 ? 'lead-row' : ''}>
+              <tr key={r.driver} className={`${r.position === 1 ? 'lead-row' : ''} ${own.rowClass(r.team)}`}>
                 <td className="pos-num">{r.position}</td>
                 <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} alt={r.number_colors_alt} size="sm" /></td>
                 <td><DriverNameLink name={r.driver} onOpen={openDriver} />{r.rookie && <span className="tag" style={{ marginLeft: '0.3125rem' }}>R</span>}</td>

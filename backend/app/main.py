@@ -20,6 +20,7 @@ history. Save/load lets them keep multiple league "saves" going.
 import copy
 import pickle
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 import threading
 from pathlib import Path
@@ -114,14 +115,27 @@ CURRENT_STATE: Optional[dict] = None
 # brand-new league that hasn't been saved yet) -- names its autosave slot.
 CURRENT_SLOT_NAME: Optional[str] = None
 AUTOSAVE_SUFFIX = " (Autosave)"
+# When the league was last written to a save (its own or its autosave):
+# {"slot_name", "at", "year", "race"}, and whether anything has changed in
+# the league since. The browser version keeps both with the league in
+# progress, so LOAD can warn before it throws progress away.
+LAST_SAVED: Optional[dict] = None
+UNSAVED_CHANGES = True
+
+
+def note_saved(slot_name):
+    global LAST_SAVED, UNSAVED_CHANGES
+    LAST_SAVED = {"slot_name": slot_name, "at": datetime.now(timezone.utc).isoformat(),
+                  "year": CURRENT_STATE.get("current_year"), "race": CURRENT_STATE.get("current_race")}
+    UNSAVED_CHANGES = False
 
 
 # ---------------------------------------------------------------------------
-# Autosave (after every completed season, when turned on in Settings)
+# Autosave (after every completed season, unless turned off in Settings)
 # ---------------------------------------------------------------------------
 
 def is_autosave_enabled() -> bool:
-    return bool(db.get_app_setting("autosave_enabled", False))
+    return bool(db.get_app_setting("autosave_enabled", True))
 
 
 def get_autosave_slot_name() -> str:
@@ -145,6 +159,7 @@ def maybe_autosave_after_seasons(year_before: int, result):
     slot = get_autosave_slot_name()
     try:
         db.save_game_state(slot, CURRENT_STATE, CURRENT_STATE["current_year"], CURRENT_STATE["current_race"])
+        note_saved(slot)
         info = {"saved": True, "slot_name": slot}
     except Exception as exc:  # never let a failed autosave break the season itself
         info = {"saved": False, "slot_name": slot, "error": str(exc)}
@@ -251,7 +266,7 @@ def new_league(req: Optional[NewLeagueRequest] = None):
     """Start a brand new league: fresh drivers/teams/schedule.
     Defaults to a 36-race schedule, year 2027, Chase on, default parity --
     see NewLeagueRequest for available customization at creation."""
-    global CURRENT_STATE, CURRENT_SLOT_NAME
+    global CURRENT_STATE, CURRENT_SLOT_NAME, LAST_SAVED, UNSAVED_CHANGES
     settings = req.dict(exclude_none=True) if req else {}
     save_name = (settings.pop("save_name", None) or "").strip() or None
     with game_lock:
@@ -267,6 +282,9 @@ def new_league(req: Optional[NewLeagueRequest] = None):
         if save_name:
             db.save_game_state(save_name, CURRENT_STATE, CURRENT_STATE["current_year"], CURRENT_STATE["current_race"])
             CURRENT_SLOT_NAME = save_name
+            note_saved(save_name)
+        else:
+            LAST_SAVED, UNSAVED_CHANGES = None, True
         result = api.api_menu_state()
     return result
 
@@ -414,6 +432,15 @@ def trophy_case_pick(req: CardRequest):
 @app.post("/api/trophy-case/sell")
 def trophy_case_sell(req: CardRequest):
     return _trophy_or_error(trading_cards.sell_card, _card_ref(req.id), req.count)
+
+
+class SellCardsRequest(BaseModel):
+    cards: list
+
+
+@app.post("/api/trophy-case/sell-many")
+def trophy_case_sell_many(req: SellCardsRequest):
+    return _trophy_or_error(trading_cards.sell_cards, [(_card_ref(c.get("id")), int(c.get("count") or 1)) for c in req.cards])
 
 
 @app.post("/api/trophy-case/sell-duplicates")
@@ -634,13 +661,26 @@ def recreate_team(req: CreateTeamRequest):
     return result
 
 
+class ExpandTeamRequest(BaseModel):
+    number: Optional[str] = None
+
+
+@app.get("/api/team/free-numbers")
+def team_free_numbers():
+    """Car numbers no Cup team is using (creating a team, adding a car)."""
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_team_free_numbers()
+
+
 @app.post("/api/team/expand")
-def expand_team():
+def expand_team(req: Optional[ExpandTeamRequest] = None):
     global CURRENT_STATE
     require_active_game()
     with game_lock:
         state.load_state(CURRENT_STATE)
-        result, error = api.api_expand_team()
+        result, error = api.api_expand_team(req.number if req else None)
         if error:
             raise HTTPException(status_code=409, detail=error)
         CURRENT_STATE = dump_state_keeping_race_weekend()
@@ -1513,7 +1553,7 @@ def skip_ahead_start(req: SkipAheadStartRequest):
     """Set up a Skip Ahead that the app then runs with repeated
     /api/skip-ahead/step calls (showing progress in between, and letting
     Stop Sim in). Same validation as the one-call versions."""
-    global CURRENT_STATE
+    global CURRENT_STATE, SKIP_STARTED_YEAR
     require_active_game()
     if req.mode == "races" and (req.races or 0) <= 0:
         raise HTTPException(status_code=400, detail="Number of races must be positive.")
@@ -1528,7 +1568,13 @@ def skip_ahead_start(req: SkipAheadStartRequest):
         if error:
             raise HTTPException(status_code=400, detail=error)
         CURRENT_STATE = dump_state_keeping_race_weekend()
+        SKIP_STARTED_YEAR = engine_current_year()
     return result
+
+
+# The year the Skip Ahead in progress began: it autosaves once, when it's
+# done (or stopped), if it finished a season -- not after every season.
+SKIP_STARTED_YEAR: Optional[int] = None
 
 
 @app.post("/api/skip-ahead/step")
@@ -1543,7 +1589,8 @@ def skip_ahead_step():
         if error:
             raise HTTPException(status_code=409, detail=error)
         CURRENT_STATE = dump_state_keeping_race_weekend()
-        result = maybe_autosave_after_seasons(year_before, result)
+        if result.get("done"):
+            result = maybe_autosave_after_seasons(SKIP_STARTED_YEAR or year_before, result)
     return result
 
 
@@ -2331,7 +2378,28 @@ def save_game(req: SaveRequest):
         state.load_state(CURRENT_STATE)
         db.save_game_state(slot_name, CURRENT_STATE, CURRENT_STATE["current_year"], CURRENT_STATE["current_race"])
         CURRENT_SLOT_NAME = slot_name
+        note_saved(slot_name)
     return {"saved": True, "slot_name": slot_name}
+
+
+@app.get("/api/save-status")
+def save_status():
+    """The league in progress: which save it belongs to, when it was last
+    saved, and whether it's changed since."""
+    if CURRENT_STATE is None:
+        return {"active": False}
+    return {"active": True, "slot_name": CURRENT_SLOT_NAME, "last_saved": LAST_SAVED, "unsaved": bool(UNSAVED_CHANGES),
+            "year": CURRENT_STATE.get("current_year"), "race": CURRENT_STATE.get("current_race"),
+            "races": len(CURRENT_STATE.get("schedule") or [])}
+
+
+def _note_loaded(slot_name):
+    """Just opened from a save: nothing to lose yet."""
+    global LAST_SAVED, UNSAVED_CHANGES
+    info = next((s for s in db.list_saves() if s.get("slot_name") == slot_name), {})
+    LAST_SAVED = {"slot_name": slot_name, "at": info.get("updated_at"),
+                  "year": CURRENT_STATE.get("current_year"), "race": CURRENT_STATE.get("current_race")}
+    UNSAVED_CHANGES = False
 
 
 @app.get("/api/saves")
@@ -2357,6 +2425,7 @@ def load_game(req: SaveRequest):
         for key in (state.PENDING_RACE_SESSION_KEY, state.PENDING_ALLSTAR_SESSION_KEY):
             CURRENT_STATE[key] = loaded.get(key)
         CURRENT_SLOT_NAME = slot_name
+        _note_loaded(slot_name)
         result = api.api_menu_state()
     return result
 
@@ -2388,6 +2457,7 @@ def _load_game_in_browser(slot_name):
             for key in (state.PENDING_RACE_SESSION_KEY, state.PENDING_ALLSTAR_SESSION_KEY):
                 CURRENT_STATE[key] = loaded.get(key)
             CURRENT_SLOT_NAME = slot_name
+            _note_loaded(slot_name)
             return api.api_menu_state()
     except BaseException as exc:
         out_of_memory = isinstance(exc, MemoryError)

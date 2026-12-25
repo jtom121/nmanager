@@ -250,11 +250,6 @@ function ValueChart({ history }) {
 }
 
 export function Overlay({ onClose, label, children, wide }) {
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
   return createPortal(
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={label} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className={`modal-card${wide ? ' wide' : ''}`}>
@@ -337,7 +332,7 @@ export function CardLinks({ card, onDriver, onTeam, onManufacturer }) {
 }
 
 /** A wall of cards; tapping one opens it. Missing ones are blank spots. */
-export function CardGrid({ cards, onChanged, small }) {
+export function CardGrid({ cards, onChanged, small, picking = null, onPick }) {
   const [open, setOpen] = useState(null);
   const [changed, setChanged] = useState(false);
   const [shown, setShown] = useState(PAGE);
@@ -348,12 +343,20 @@ export function CardGrid({ cards, onChanged, small }) {
         {cards.slice(0, shown).map((c) => (c.owned === 0 ? (
           <div key={c.id} className="tcard-missing"><strong>{c.name}</strong><span>{kindLabel(c)}{c.kind === 'lchamp' ? ' CHAMPION' : ''}{c.rookie ? ' ROOKIE' : ''}</span></div>
         ) : (
-          <div key={c.id}>
-            <button type="button" className="tcard-pick" onClick={() => setOpen(c.id)} aria-label={`${c.year} ${c.name}, ${cardPrice(c.value)}`}>
-              <CardFront card={c} />
+          <div key={c.id} className={picking ? `tcard-choice${picking[c.id] ? ' picked' : ''}` : undefined}>
+            <button type="button" className="tcard-pick" onClick={() => (picking ? onPick(c, picking[c.id] ? 0 : 1) : setOpen(c.id))}
+              aria-pressed={picking ? !!picking[c.id] : undefined} aria-label={`${c.year} ${c.name}, ${cardPrice(c.value)}`}>
+              <span className="tcard-face"><CardFront card={c} />{picking && <span className="tcard-check" aria-hidden="true">{picking[c.id] ? '✓' : ''}</span>}</span>
               <span className="tcard-tag"><b>{cardPrice(c.value)}</b>{c.owned > 1 && <span className="muted"> ×{c.owned}</span>}</span>
             </button>
-            {!small && <CardLinks card={c} onDriver={openDriver} onTeam={openTeam} onManufacturer={openManufacturer} />}
+            {picking && picking[c.id] > 0 && c.owned > 1 && (
+              <div className="tcard-copies">
+                <button type="button" disabled={picking[c.id] <= 1} onClick={() => onPick(c, picking[c.id] - 1)} aria-label="Sell one fewer">−</button>
+                <span>{picking[c.id]} of {c.owned}</span>
+                <button type="button" disabled={picking[c.id] >= c.owned} onClick={() => onPick(c, picking[c.id] + 1)} aria-label="Sell one more">+</button>
+              </div>
+            )}
+            {!small && !picking && <CardLinks card={c} onDriver={openDriver} onTeam={openTeam} onManufacturer={openManufacturer} />}
           </div>
         )))}
       </div>
@@ -364,8 +367,87 @@ export function CardGrid({ cards, onChanged, small }) {
   );
 }
 
+// What `count` copies of a card sell for: full value for extras, less for
+// the last one.
+const sellsFor = (card, count) => {
+  const [extra, last] = card.sells || [0, 0];
+  return count >= card.owned ? extra * (count - 1) + last : extra * count;
+};
+
+/**
+ * The binder's cards with a SELECT button: pick any number of them, then
+ * sell the lot. `cards` is what's showing (a search narrows it); cards
+ * picked before the search changed stay picked. `onSold(message)`.
+ */
+export function SelectableCards({ cards, gridKey, onChanged, onSold }) {
+  const [picked, setPicked] = useState(null);   // {id: {card, count}} while selecting
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const owned = cards.filter((c) => c.owned > 0);
+  const list = Object.values(picked || {});
+  const copies = list.reduce((n, p) => n + p.count, 0);
+  const total = list.reduce((n, p) => n + sellsFor(p.card, p.count), 0);
+  const lastOnes = list.filter((p) => p.count >= p.card.owned).length;
+  const pick = (card, count) => setPicked((prev) => {
+    const next = { ...prev };
+    if (count > 0) next[card.id] = { card, count }; else delete next[card.id];
+    return next;
+  });
+  const pickAll = () => setPicked((prev) => ({ ...Object.fromEntries(owned.map((c) => [c.id, { card: c, count: c.owned }])), ...prev }));
+  const stop = () => { setPicked(null); setAsking(false); setError(null); };
+  const sell = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.sellCards(list.map((p) => ({ id: p.card.id, count: p.count })));
+      stop();
+      await onSold(`Sold ${r.sold} card${r.sold === 1 ? '' : 's'} for $${r.earned.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`);
+    } catch (err) {
+      setError(err);
+      setAsking(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      {owned.length > 0 && !picked && (
+        <div className="cta-row" style={{ marginTop: 0 }}><button type="button" className="cta secondary" onClick={() => setPicked({})}>SELECT CARDS TO SELL</button></div>
+      )}
+      <CardGrid key={gridKey} cards={cards} onChanged={onChanged} picking={picked ? Object.fromEntries(list.map((p) => [p.card.id, p.count])) : null} onPick={pick} />
+      {picked && (
+        <div className="tcase-select" role="region" aria-label="Cards to sell">
+          <div><b>{copies}</b> selected{copies > 0 && <>, <b className="gold">{cardPrice(total)}</b></>}</div>
+          <div className="cta-row" style={{ margin: 0 }}>
+            <button type="button" className="cta" disabled={!copies} onClick={() => setAsking(true)}>SELL</button>
+            <button type="button" className="cta secondary" onClick={pickAll}>SELECT ALL {owned.length}</button>
+            <button type="button" className="cta secondary" disabled={!copies} onClick={() => setPicked({})}>CLEAR</button>
+            <button type="button" className="cta secondary" onClick={stop}>CANCEL</button>
+          </div>
+          <ErrorBox error={error} />
+        </div>
+      )}
+      {asking && (
+        <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget && !busy) setAsking(false); }}>
+          <div className="modal-card" style={{ maxWidth: '24rem' }}>
+            <p style={{ marginTop: 0 }}>
+              Sell {copies} card{copies === 1 ? '' : 's'} for {cardPrice(total)}?
+              {lastOnes > 0 && ` ${lastOnes === copies ? (copies === 1 ? "It's your only copy" : 'They are all your only copies') : `${lastOnes} of them ${lastOnes === 1 ? 'is your last copy' : 'are your last copies'}`}, which sell for 75% of their value.`}
+            </p>
+            <div className="cta-row">
+              <button type="button" className="cta" disabled={busy} onClick={sell}>{busy ? 'SELLING...' : 'SELL THEM'}</button>
+              <button type="button" className="cta secondary" disabled={busy} onClick={() => setAsking(false)}>KEEP THEM</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** Opens packs: each pack's cards start face down, best one last. */
-export function PackOpener({ index = null, onClose }) {
+export function PackOpener({ index = null, all = 0, onClose }) {
   const { refreshMenuState } = useGame();
   const [result, setResult] = useState(null);
   const [turned, setTurned] = useState(0);
@@ -387,7 +469,7 @@ export function PackOpener({ index = null, onClose }) {
       setBusy(false);
     }
   };
-  useEffect(() => { open(1, index); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { open(all || 1, index); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pack = result?.packs?.length === 1 ? result.packs[0] : null;
   const many = useMemo(() => (result && result.packs.length > 1
@@ -435,7 +517,7 @@ export function PackOpener({ index = null, onClose }) {
         <div className="cta-row">
           {pack && !done && <button type="button" className="cta" onClick={() => setTurned(cards.length)}>TURN THEM ALL OVER</button>}
           {done && result.left > 0 && <button type="button" className="cta" disabled={busy} onClick={() => open(1)}>OPEN ANOTHER ({result.left} LEFT)</button>}
-          {done && result.left > 2 && <button type="button" className="cta secondary" disabled={busy} onClick={() => open(result.left)}>OPEN {Math.min(50, result.left)} AT ONCE</button>}
+          {done && result.left > 2 && <button type="button" className="cta secondary" disabled={busy} onClick={() => open(result.left)}>OPEN ALL {result.left}</button>}
           <button type="button" className="cta secondary" onClick={onClose}>DONE</button>
         </div>
       )}

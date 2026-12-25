@@ -241,8 +241,10 @@ def _reply(status, body):
 
 def handle(method, path, body_text=None):
     """One request: returns '{"status": <code>, "body": <json>}'."""
+    global _looked_up
+    before = _made_on_demand()
     try:
-        return _handle(method, path, body_text)
+        return _tidy(_handle(method, path, body_text))
     finally:
         # Past seasons unpacked for this request go back to packed-only,
         # and a season just finished is packed (phones' memory).
@@ -253,9 +255,44 @@ def handle(method, path, body_text=None):
             _engine.clear_request_caches()
         except Exception:
             pass
+        _looked_up = _made_on_demand() != before
+
+
+# Some things are written the first time a page asks for them (the week's
+# news, the card shop's stock). The worker stores the league after those too
+# (wants_storing), or reopening the game would write different ones.
+_looked_up = False
+
+
+def _made_on_demand():
+    from app.simulation import engine
+    news, cards = engine.nascar_news_cache or {}, engine.trophy_case or {}
+    return id(news), len(news), id((cards.get("shop") or {}).get("cards"))
+
+
+def wants_storing():
+    return _looked_up
+
+
+_JR = re.compile(r"\b(Jr|Sr)\.\.(?!\.)")
+
+
+def _tidy(text):
+    """Wording slips in text older versions wrote into a save: "Jr..",
+    "Motorsports's", typewriter dashes, and a recap's empty line."""
+    if "r.." in text:
+        text = _JR.sub(r"\1.", text)
+    return text.replace("Motorsports's", "Motorsports'").replace(" -- ", " \\u2014 ").replace("\\n- \\n-", "\\n-")
+
+
+# Requests that aren't GETs but don't change anything worth saving (or that
+# note for themselves that the league's just been saved).
+_LEAVES_LEAGUE_ALONE = re.compile(
+    r"^/api/(save|load|saves/.*|new-league|app-settings|season-preview|race-weekend/entry-list|upgrade-driver/quote|skip-ahead/st(art|op))$")
 
 
 def _handle(method, path, body_text=None):
+    from app.simulation import state
     url = urlparse(path)
     query = parse_qs(url.query)
     for route_method, pattern, fn, signature in _routes:
@@ -281,8 +318,16 @@ def _handle(method, path, body_text=None):
                         kwargs[name] = annotation.model_validate(body if isinstance(body, dict) else {})
                 elif param.default is inspect.Parameter.empty:
                     kwargs[name] = None
-            return _reply(200, fn(**kwargs))
+            # (Set first: a request that autosaves clears it again.)
+            unsaved_before = _main.UNSAVED_CHANGES
+            if method != "GET" and not _LEAVES_LEAGUE_ALONE.match(url.path):
+                _main.UNSAVED_CHANGES = True
+            if method != "GET":
+                state.forget_live_check()
+            result = fn(**kwargs)
+            return _reply(200, result)
         except HTTPException as exc:
+            _main.UNSAVED_CHANGES = unsaved_before
             return _reply(exc.status_code, {"detail": exc.detail})
         except Exception as exc:  # report it like a server would
             import traceback
@@ -332,7 +377,8 @@ def persist_current():
             db.write_state_file(_archive_path(digest), {"format": "nmanager-archive", "version": 1, "state": part})
         digests.append(digest)
     db.write_state_file(path, {"format": "nmanager-current", "version": 3, "state": current,
-                               "slot_name": _main.CURRENT_SLOT_NAME, "archive": digests,
+                               "slot_name": _main.CURRENT_SLOT_NAME, "last_saved": _main.LAST_SAVED,
+                               "unsaved": _main.UNSAVED_CHANGES, "archive": digests,
                                "archive_order": {name: list(past) for name, past in archive.items()}})
     keep = {os.path.basename(_archive_path(d)) for d in digests}
     for p in _archive_files():
@@ -455,6 +501,8 @@ def restore_current(_retry=True):
         for key in (state.PENDING_RACE_SESSION_KEY, state.PENDING_ALLSTAR_SESSION_KEY):
             _main.CURRENT_STATE[key] = payload["state"].get(key)
         _main.CURRENT_SLOT_NAME = payload.get("slot_name")
+        _main.LAST_SAVED = payload.get("last_saved")
+        _main.UNSAVED_CHANGES = payload.get("unsaved", True)
         return True
     except MemoryError:
         # The file is fine; there just wasn't room. Free whatever league is

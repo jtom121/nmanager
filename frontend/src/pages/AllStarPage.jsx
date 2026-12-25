@@ -146,14 +146,14 @@ export function AllStarCard({ openDriver, openTeam, onChanged, pageBusy, startOp
       return;
     }
     if (key === 'fan_vote' && !ran.open) {
-      setNotice('Run The Open first -- the fan vote picks from the drivers who didn’t transfer from it.');
+      setNotice('Run The Open first — the fan vote picks from the drivers who didn’t transfer from it.');
       setActive('open_field');
       return;
     }
     if (key === 'allstar' && !ran.allstar) {
       if (!ran.fan_vote) {
-        setNotice(ran.open ? 'Cast the fan vote first -- it decides the last spot in the All-Star field.'
-          : 'Run The Open and cast the fan vote first -- they decide the last spots in the All-Star field.');
+        setNotice(ran.open ? 'Cast the fan vote first — it decides the last spot in the All-Star field.'
+          : 'Run The Open and cast the fan vote first — they decide the last spots in the All-Star field.');
         setActive(ran.open ? 'fan_vote' : 'open_field');
         return;
       }

@@ -3,6 +3,7 @@ import { HashRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { GameProvider, useGame } from './GameContext';
 import Layout from './components/Layout';
 import { Loading } from './components/Common';
+import PopupKeys from './components/PopupKeys';
 import ManufacturerModalHost from './components/ManufacturerModalHost';
 
 import MenuPage from './pages/MenuPage';
@@ -68,6 +69,7 @@ function AppRoutes() {
 
   return (
     <Layout>
+      <PopupKeys />
       <Routes>
         <Route path="/" element={<MenuPage />} />
         <Route path="/news" element={<RequireLeague><NascarNewsPage /></RequireLeague>} />
@@ -109,7 +111,7 @@ function EngineGate({ children }) {
           <>
             <p className="engine-gate-text">The game couldn't start.</p>
             <p className="engine-gate-detail">
-              If this is your first visit, check your internet connection -- the game needs to download once
+              If this is your first visit, check your internet connection — the game needs to download once
               before it can play offline.
             </p>
             <pre className="engine-gate-error">{String(status.detail || '').slice(0, 600)}</pre>

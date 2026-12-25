@@ -321,7 +321,7 @@ function DriverRow({ driver, nameLists, usedNames, onChange, onRemove }) {
           <div className="section-heading" style={{ fontSize: '1.1rem' }}>CAREER STATS (OPTIONAL)</div>
           <p className="muted" style={{ marginTop: 0, fontSize: '0.9rem' }}>
             Give this driver a starting career record so race recaps are accurate from the very first race
-            (e.g. "his 3rd career win," "his 45th career start") -- leave both at 0 for a true rookie.
+            (e.g. "his 3rd career win," "his 45th career start") — leave both at 0 for a true rookie.
           </p>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.375rem', marginBottom: '0.5rem' }}>
             <label style={{ fontSize: '1.0rem' }}>Career Starts:<br />
@@ -427,7 +427,7 @@ function ScheduleTab({ schedule, setSchedule, trackPool }) {
       <div className="box-title">SCHEDULE ({schedule.length} RACES)</div>
       <p className="muted" style={{ marginTop: 0 }}>
         Reorder, rename, remove, or swap the track for any race. Replacing a track fills in its
-        type/length/laps automatically -- edit the race name afterward if you'd like something custom.
+        type/length/laps automatically — edit the race name afterward if you'd like something custom.
       </p>
       <div className="table-scroll" style={{ marginBottom: '0.75rem' }}>
         <SortTable>
@@ -442,7 +442,7 @@ function ScheduleTab({ schedule, setSchedule, trackPool }) {
                     {trackOptions.map((n) => <option key={n} value={n}>{n}</option>)}
                   </select>
                 </td>
-                <td className="muted">{(race.type || '').replace('_', ' ')}</td>
+                <td className="muted">{(race.type || '').replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase())}</td>
                 <td><input type="number" min={40} max={600} value={race.laps} style={{ width: '4.375rem' }} onChange={(e) => patchAt(i, { laps: parseInt(e.target.value, 10) || 0 })} /></td>
                 <td style={{ whiteSpace: 'nowrap' }}>
                   <button className="nav-btn" style={{ padding: '2px 8px' }} disabled={i === 0} onClick={() => move(i, -1)}>▲</button>
@@ -503,7 +503,7 @@ function PointsTab({ pointsSystem, setPointsSystem, stagePointsSystem, setStageP
           </p>
         ) : (
           <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-            No charters at all -- cars are simply full-time or part-time. The fastest 35 qualifiers lock into
+            No charters at all — cars are simply full-time or part-time. The fastest 35 qualifiers lock into
             the race on speed alone; any remaining spots go to whichever drivers weren't already in that top 35,
             ranked by current points standing. A new team entering the series just starts racing, with no
             charter to buy.
@@ -520,14 +520,14 @@ function PointsTab({ pointsSystem, setPointsSystem, stagePointsSystem, setStageP
         {sillySeasonEnabled ? (
           <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
             Each offseason, the AI decides driver movement, prospect promotions and affiliations, manufacturer
-            changes, the charter market, and team closures/new entries -- same as it always has.
+            changes, the charter market, and team closures/new entries — same as it always has.
           </p>
         ) : (
           <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
             None of that happens automatically. Age-ups, contract-year countdowns, already-committed
             retirements, and contract expirations still occur, but nobody gets moved, signed, promoted, or
             reassigned by the AI. Instead of "Run Silly Season," the Offseason page shows "Customize Silly
-            Season" -- completing the offseason and handing control to you, with the Editor's tools to make
+            Season" — completing the offseason and handing control to you, with the Editor's tools to make
             whatever roster changes you want.
           </p>
         )}
@@ -546,7 +546,7 @@ function PointsTab({ pointsSystem, setPointsSystem, stagePointsSystem, setStageP
           </p>
         ) : (
           <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-            No stages at all -- races run start to finish with no stage breaks, no stage bonus points, and no
+            No stages at all — races run start to finish with no stage breaks, no stage bonus points, and no
             stage-win credit. Stage results and columns disappear from race recaps and standings.
           </p>
         )}
@@ -564,19 +564,19 @@ function PointsTab({ pointsSystem, setPointsSystem, stagePointsSystem, setStageP
         </div>
         {championshipFormat === 'chase' && (
           <p className="muted" style={{ marginTop: 0 }}>
-            Top drivers make a playoff field that races for points over the final stretch of the season -- the
+            Top drivers make a playoff field that races for points over the final stretch of the season — the
             highest point total when it ends wins.
           </p>
         )}
         {championshipFormat === 'full_season' && (
           <p className="muted" style={{ marginTop: 0 }}>
-            No playoff at all -- the champion is simply whoever leads points after the final race of the year.
+            No playoff at all — the champion is simply whoever leads points after the final race of the year.
           </p>
         )}
         {championshipFormat === 'playoffs' && (
           <p className="muted" style={{ marginTop: 0 }}>
             The real 2017-2025 NASCAR format: the playoff field is cut in three elimination rounds, then the
-            final four drivers race head-to-head in the last race of the season -- whoever finishes best among
+            final four drivers race head-to-head in the last race of the season — whoever finishes best among
             them wins the title outright, regardless of points.
           </p>
         )}
@@ -731,7 +731,7 @@ export default function CustomizeLeaguePage({ onStart, onCancel, starting, start
       }
       setImportMessage('Imported custom league file. Review the tabs, then start the league.');
     } catch (err) {
-      setImportMessage('Could not read that file -- make sure it\u2019s a league export from this game.');
+      setImportMessage('Could not read that file — make sure it\u2019s a league export from this game.');
     }
   };
 

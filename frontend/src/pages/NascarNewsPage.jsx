@@ -174,10 +174,10 @@ export default function NascarNewsPage() {
   const [tab, setTab] = useState('news');
   return (
     <div>
-      <div style={{ display: 'flex', gap: '0.375rem', marginBottom: '0.75rem' }}>
-        <button type="button" className={`opt-btn${tab === 'news' ? ' active' : ''}`} onClick={() => setTab('news')}>NEWS</button>
-        <button type="button" className={`opt-btn${tab === 'rumors' ? ' active' : ''}`} onClick={() => setTab('rumors')}>RUMOR TRACKER</button>
-        <button type="button" className={`opt-btn${tab === 'schemes' ? ' active' : ''}`} onClick={() => setTab('schemes')}>PAINT SCHEMES</button>
+      <div className="nav-row">
+        <button type="button" className={`nav-btn${tab === 'news' ? ' active' : ''}`} onClick={() => setTab('news')}>News</button>
+        <button type="button" className={`nav-btn${tab === 'rumors' ? ' active' : ''}`} onClick={() => setTab('rumors')}>Rumor Tracker</button>
+        <button type="button" className={`nav-btn${tab === 'schemes' ? ' active' : ''}`} onClick={() => setTab('schemes')}>Paint Schemes</button>
       </div>
       {tab === 'news' ? <NewsPaper /> : tab === 'rumors' ? <RumorTracker /> : <PaintSchemes />}
     </div>

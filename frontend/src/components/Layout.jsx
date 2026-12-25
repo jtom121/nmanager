@@ -47,7 +47,7 @@ export default function Layout({ children }) {
     <div className="frame">
       <div className={`header${scrolled ? ' scrolled' : ''}`}>
         <h1>NManager Cup Series</h1>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <div className="header-badges" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {teamStatus && (
             <div className="badge badge-team">
               #{teamStatus.number} {teamStatus.team_name} — {teamStatus.budget < 0 ? '-' : ''}${Math.abs(teamStatus.budget).toLocaleString()}

@@ -416,7 +416,7 @@ function TrackWalkGame({ view, onSubmit, busy }) {
   );
 }
 
-export default function WeekendChallenge({ weekKey }) {
+export default function WeekendChallenge({ weekKey, raceOver = false }) {
   const [view, setView] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -426,7 +426,7 @@ export default function WeekendChallenge({ weekKey }) {
     api.minigame().then((r) => { if (live) setView(r.minigame); }).catch(() => {});
     return () => { live = false; };
   }, [weekKey]);
-  if (!view) return null;
+  if (!view || (raceOver && !view.done)) return null;   // (too late to help once the race is run)
   // From the engine itself, so it's never a stale page value.
   const qualifyingDone = !!view.qualifying_done;
   const send = async (data) => {
