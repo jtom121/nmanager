@@ -34,7 +34,7 @@ VINTAGE_PACKS = 10
 MIN_STARTS = 10             # for a driver's own card in a finished season
 KINDS = ("base", "lower", "team", "pole", "win", "exh", "moment", "mile", "mpd", "champ", "lchamp", "hof", "paint") + card_sets.KINDS
 RARITY = {"paint": 1, "base": 0, "lower": 0, "team": 1, "pole": 2, "moment": 2, "exh": 3, "win": 3, "lchamp": 3, "mile": 4, "mpd": 4, "hof": 4, "champ": 5,
-          "maker": 1, "throw": 2, "prospect": 2, "home": 2, "fam": 3, "final": 3, "journey": 3, "rivals": 3, "upset": 3, "king": 4, "dynasty": 4, "record": 5, "jewels": 5}
+          "maker": 1, "throw": 2, "patriot": 1, "prospect": 2, "home": 2, "fam": 3, "final": 3, "journey": 3, "rivals": 3, "upset": 3, "king": 4, "dynasty": 4, "record": 5, "jewels": 5}
 LOWER_SERIES = ("national", "truck", "arca")   # every full-time driver gets a card; other series, their champion
 
 # Special versions: {finish: (chance a pulled card is one, how many exist, times its value, and plus)}.
@@ -110,6 +110,7 @@ def award_race_pack(race_index):
     """After a Cup race, run or skipped ahead: a pack (and a Legends pack after the last one)."""
     if not is_on():
         return
+    award_exhibition_packs()
     tc = case()
     race = engine.race_history[race_index] if race_index < len(engine.race_history) else None
     name = (race or {}).get("race_name") or f"Race {race_index + 1}"
@@ -123,7 +124,40 @@ def award_race_pack(race_index):
         tc["packs"].append({"y": LEGENDS, "r": 0, "label": f"{engine.current_year} season Legends pack"})
 
 
+def _exhibition_events(year):
+    """{key: name} of the season's exhibition events that have been run (the
+    two Duels are one, and so are the Open and the All-Star Race)."""
+    out = {}
+    for x in _exhibitions(year):
+        key = "duels" if x["m"].startswith("duel") else "six_hours" if x["m"].startswith("six_hours") else x["m"]
+        if key != "open":
+            out[key] = "Daytona Duels" if key == "duels" else engine.SPECIAL_EVENT_NAMES.get(key) or x["label"]
+    return out
+
+
+def award_exhibition_packs():
+    """A pack for every exhibition event, however it was run: worked out from
+    the results, so it's asked whenever the case is looked at."""
+    if not is_on():
+        return
+    tc = case()
+    given = tc.setdefault("exh_packs", {})
+    for year in (engine.current_year - 1, engine.current_year):
+        have = given.get(str(year))   # (text, so it survives a save)
+        if have is None:
+            if year < engine.current_year:   # (from before these packs)
+                continue
+            have = given[str(year)] = []
+        for key, name in _exhibition_events(year).items():
+            if key not in have:
+                have.append(key)
+                tc["packs"].append({"y": year, "r": 0, "x": key, "label": f"{year} {name}"})
+    for year in [y for y in given if int(y) < engine.current_year - 1]:
+        given.pop(year)
+
+
 def packs_waiting():
+    award_exhibition_packs()
     return len(case()["packs"])
 
 
@@ -744,7 +778,7 @@ def _extra_value(ref, year):
     if kind == "prospect":
         return 0.6 + 0.08 * max(0, 11 - about.get("rank", 11)) + mine * 2.4
     base, share = {"jewels": (20, 1.3), "record": (16, 0.9), "king": (5, 0.6), "final": (2, 0.8), "journey": (3, 0.9),
-                   "upset": (3, 0.8), "throw": (1, 0.45)}[kind]
+                   "upset": (3, 0.8), "throw": (1, 0.45), "patriot": (1, 0.45)}[kind]
     return base + mine * share
 
 
@@ -796,7 +830,7 @@ def card(ref, owned=None):
     """The front of a card, for the app to draw."""
     kind, year, name = ref["k"], ref["y"], ref.get("d") or ""
     out = {"id": card_id(ref), "kind": kind, "year": year, "name": name, "driver": name or None, "sub": "", "right": "",
-           "cars": [], "rookie": False, "rarity": RARITY[kind], "value": value(ref)}
+           "cars": [], "rookie": False, "rarity": RARITY[kind], "value": value(ref), "type": TYPE_OF[kind]}
     if is_legend(ref):
         out["legend"] = True
         out["cars"] = [_legend_car(ref)]
@@ -918,6 +952,9 @@ def _extra_card(ref, out):
                    sub=f"Most wins of {year}" if about["best"] else _plural(about["cars"], "car"))
     elif kind == "throw":
         out.update(cars=[about["car"]], sub=f"{about['was']}, {about['year']}", right=about["race"], team=about.get("team"), badge=str(about["year"]))
+    elif kind == "patriot":
+        out.update(cars=[about["car"]], sub=about["race"], team=about.get("team"),
+                   right="Won the race" if about.get("place") == 1 else f"Finished {_ordinal(about['place'])}" if about.get("place") else "")
     elif kind == "prospect":
         out.update(cars=[{"number": about.get("number"), "colors": about.get("colors") or engine.get_historical_number_colors(about.get("number"))}],
                    sub=engine.get_series_name(about["series"]), right=f"Age {about['age']}" if about.get("age") else "", badge=f"#{about['rank']}")
@@ -1002,6 +1039,12 @@ def _extra_back(ref):
         return [("Wins", f"{about['wins']} of {about['races']}"), ("Teams", about["teams"]), ("Cars", about["cars"])] + [(d, _plural(n, "win")) for d, n in top], ""
     if kind == "throw":
         return [("Race", about["race"]), ("Finished", _ordinal(about["place"]) if about.get("place") else "\u2014"), ("Scheme from", about["year"])], f"A tribute to {about['was']}'s {about['year']} car."
+    if kind == "patriot":
+        race = _race(year, ref["r"]) or {}
+        me = _race_car(race, name)[1] or {}
+        return [("Race", about["race"]), ("Track", race.get("track") or "\u2014"), ("Team", about.get("team") or "\u2014"),
+                ("Started", _ordinal(me["start"]) if me.get("start") else "\u2014"), ("Finished", _ordinal(about["place"]) if about.get("place") else "\u2014"),
+                ("Laps led", me.get("laps_led") or 0)], ""
     if kind == "prospect":
         row = _lower_row(name, about["series"], year)
         lines = [("Ranked", _ordinal(about["rank"])), ("Starts", row.get("starts") or 0), ("Wins", row.get("wins") or 0), ("Top 10s", row.get("top10") or 0)]
@@ -1033,6 +1076,38 @@ def _extra_back(ref):
     s = about["stats"]
     return [("Different cars", len(about["cars"])), ("Numbers", len({str(c["number"]) for c in about["cars"]})), ("Teams", len({c["team"] for c in about["cars"] if c["team"]})),
             ("Longest with one look", _plural(longest["seasons"], "season")), ("Career wins", s.get("wins") or 0)], ""
+
+
+# Every kind of card the user can look through or buy a pack of.
+TYPES = (("base", "Cup Drivers", ("base",)), ("lower", "National, Truck and ARCA Drivers", ("lower",)), ("team", "Teams", ("team",)),
+         ("win", "Race Winners", ("win",)), ("pole", "Pole Winners", ("pole",)), ("champ", "Champions", ("champ", "lchamp")),
+         ("exh", "Exhibitions", ("exh",)), ("moment", "Moments", ("moment",)), ("patriot", "Patriotic", ("patriot",)),
+         ("throw", "Throwbacks", ("throw",)), ("prospect", "Top Prospects", ("prospect",)), ("maker", "Manufacturers", ("maker",)),
+         ("mpd", "Most Popular Drivers", ("mpd",)), ("hof", "Hall of Fame", ("hof",)), ("mile", "Milestones", ("mile",)),
+         ("record", "Record Breakers", ("record",)), ("jewels", "Crown Jewels", ("jewels",)), ("king", "Track Kings", ("king",)),
+         ("dynasty", "Dynasties", ("dynasty",)), ("rivals", "Rivals", ("rivals",)), ("upset", "Upsets", ("upset",)),
+         ("home", "Hometowns", ("home",)), ("fam", "Family Ties", ("fam",)), ("journey", "Career Journeys", ("journey",)),
+         ("final", "Final Seasons", ("final",)), ("paint", "Paint Schemes", ("paint",)))
+TYPE_OF = {kind: key for key, _label, kinds in TYPES for kind in kinds}
+TYPE_LABELS = {key: label for key, label, _kinds in TYPES}
+
+
+def collection(ref):
+    """{name, number, total}: the card's place among its season's cards of
+    that type (a legend's, among all the legends of it)."""
+    legend = is_legend(ref)
+    key = TYPE_OF[ref["k"]]
+    label = TYPE_LABELS[key]
+    alike = [r for r in season_set(LEGENDS if legend else ref["y"]) if TYPE_OF[r["k"]] == key]
+    if legend:
+        label = "Legends: " + ("Rookies of the Year" if key == "base" else label)
+        alike.sort(key=lambda r: (r["y"], r["d"]))
+    elif key == "lower":   # (each series is a collection)
+        label = f"{engine.get_series_name(ref['m'])} Drivers"
+        alike = [r for r in alike if r["m"] == ref["m"]]
+    mine = _key(plain(ref))
+    number = next((i for i, r in enumerate(alike, 1) if _key(r) == mine), None)
+    return {"name": label, "number": number, "total": len(alike)}
 
 
 def card_detail(ref):
@@ -1126,7 +1201,7 @@ def card_detail(ref):
         lines = [("Championships", stats.get("championships") or 0), ("Starts", stats.get("starts") or 0), ("Wins", stats.get("wins") or 0),
                  ("Top 5s", stats.get("top5") or 0), ("Top 10s", stats.get("top10") or 0), ("Laps led", f"{stats.get('laps_led') or 0:,}")]
         text = engine.get_driver_home(ref["d"]) or ""
-    out["back"] = {"lines": [{"label": str(a), "value": str(b)} for a, b in lines], "text": text}
+    out["back"] = {"lines": [{"label": str(a), "value": str(b)} for a, b in lines], "text": text, "collection": collection(ref)}
     mine = owned_map().get(_key(ref))
     out["got"] = mine.get("got") if mine else None
     out["sell"] = sell_price(ref, mine["n"]) if mine else None
@@ -1137,6 +1212,7 @@ def card_detail(ref):
 # --- Packs ----------------------------------------------------------------------
 
 LEGEND_SLOTS = {"win": 0.40, "hof": 0.11, "mpd": 0.07, "base": 0.06, "champ": 0.10, "paint": 0.26}
+EXHIBITION_HIT = 0.4         # an exhibition race pack: its last card is that event's winner
 LEGEND_HIT = {"champ": 0.52, "base": 0.12, "hof": 0.26, "mpd": 0.10}
 
 
@@ -1153,6 +1229,8 @@ def _open_one(pack):
     """The cards in a pack, best last. A race pack has cards from that
     season and past ones; a season's own pack (vintage, or from the shop) is
     all from that season."""
+    if pack.get("shop"):
+        return _shop_pack(pack)
     if pack["y"] == LEGENDS:
         return _legends_pack()
     def by_kind(refs):
@@ -1162,7 +1240,7 @@ def _open_one(pack):
     if not this["base"]:
         return []
     slots = [this] * PACK_SIZE
-    past = [y for y in finished_seasons() if y != pack["y"]] if pack.get("r") else []
+    past = [y for y in finished_seasons() if y != pack["y"]] if pack.get("r") or pack.get("x") else []
     if past:
         for i in _rng.sample(range(PACK_SIZE - 1), PAST_CARDS):   # (the special last card is this season's)
             old = by_kind(season_set(_rng.choice(past)))
@@ -1195,6 +1273,11 @@ def _open_one(pack):
     # The last card is usually something special.
     if pack.get("r") and _rng.random() < LEGEND_PULL:
         return cards + [_rng.choice(_legend_refs())]
+    if pack.get("x") and _rng.random() < EXHIBITION_HIT:   # often that event's winner
+        won = {x["m"] for x in _exhibitions(pack["y"]) if x["m"].startswith(pack["x"].rstrip("s") if pack["x"] == "duels" else pack["x"])}
+        mine = [r for r in this["exh"] if r["m"] in won and _key(r) not in taken]
+        if mine:
+            return cards + [_rng.choice(mine)]
     odds = {k: p for k, p in (BIG_HIT_ODDS if pack.get("big") else HIT_ODDS).items() if this[k]}   # (of the kinds there are so far)
     if not take(_rng.choices(list(odds), list(odds.values()))[0]):
         take("win") or take("team") or take("base")
@@ -1262,12 +1345,12 @@ SELL_SHARE = 0.75           # the user's only copy; extras sell for all of it
 SHOP_MARKUP = 1.20
 SHOP_CARDS = 6
 SHOP_ODDS = {"base": 22, "lower": 10, "team": 6, "win": 11, "moment": 9, "champ": 5, "lchamp": 4, "hof": 5, "pole": 5, "exh": 4, "mile": 3, "mpd": 2,
-             "jewels": 1, "record": 1, "dynasty": 1, "king": 2, "final": 3, "journey": 3, "rivals": 2, "upset": 2, "home": 4, "fam": 3, "throw": 4, "prospect": 4, "maker": 2, "paint": 4}
+             "jewels": 1, "record": 1, "dynasty": 1, "king": 2, "final": 3, "journey": 3, "rivals": 2, "upset": 2, "home": 4, "fam": 3, "throw": 4, "patriot": 4, "prospect": 4, "maker": 2, "paint": 4}
 SHOP_FINISH = 0.12          # how many are a special version
 SHOP_RACES = 4              # new stock every this many races
 PACK_MARKUP = 1.05
 PACK_MIN_PRICE = 5.0
-SLOT_ODDS = {"win": 0.06, "pole": 0.06, "team": 0.10, "maker": 0.03, "throw": 0.04, "prospect": 0.05, "base": 0.66}
+SLOT_ODDS = {"win": 0.06, "pole": 0.06, "team": 0.10, "maker": 0.03, "throw": 0.04, "patriot": 0.03, "prospect": 0.05, "base": 0.63}
 HIT_ODDS = {"champ": 0.06, "hof": 0.05, "mile": 0.03, "mpd": 0.02, "lchamp": 0.07, "moment": 0.15, "win": 0.14, "exh": 0.05, "pole": 0.05, "base": 0.06,
             "jewels": 0.01, "record": 0.02, "dynasty": 0.02, "king": 0.03, "final": 0.03, "journey": 0.03, "rivals": 0.02, "upset": 0.03,
             "home": 0.05, "fam": 0.04, "throw": 0.02, "prospect": 0.02}
@@ -1287,7 +1370,7 @@ def sell_price(ref, owned=1):
     return max(0.05, round(value(ref) * (1 if owned > 1 else SELL_SHARE), 2))
 
 
-_price_cache = {"key": None, "prices": {}}
+_price_cache = {"key": None, "prices": {}, "sums": {}, "shop": None}
 
 
 def pack_price(year):
@@ -1295,9 +1378,9 @@ def pack_price(year):
     _stars("", engine.current_year)   # (brings the career numbers up to date)
     key = (_star_cache["key"], sum(1 for r in engine.race_history or [] if r))
     if _price_cache["key"] != key:
-        _price_cache.update(key=key, prices={})
+        _price_cache.update(key=key, prices={}, sums={}, shop=None)
     if year not in _price_cache["prices"]:
-        sums = {}
+        sums = _price_cache["sums"][year] = {}
         for ref in season_set(year):
             total = sums.setdefault(ref["k"], [0.0, 0])
             total[0] += value(ref)
@@ -1319,6 +1402,78 @@ def pack_price(year):
                                           + worth(HIT_ODDS, "win")) + plus)
         _price_cache["prices"][year] = float(round(max(PACK_MIN_PRICE, price)))
     return _price_cache["prices"][year]
+
+
+ANY_SEASON = "all"
+LEGENDS_SHARE = 0.1          # of the cards in an any-season pack
+
+
+def _season_odds(key, seasons):
+    """How likely each season is in an any-season pack: all the same, with a
+    legend now and then (always, for a type only the Legends have; never a
+    Cup driver's card, where theirs are the great ones' rookie cards)."""
+    others = sum(1 for y in seasons if y != LEGENDS)
+    legends = (0 if key == "base" else others * LEGENDS_SHARE / (1 - LEGENDS_SHARE)) if others else 1
+    return [legends if y == LEGENDS else 1 for y in seasons]
+
+
+def _pack_seasons():
+    return finished_seasons() + ([engine.current_year] if engine.current_year not in finished_seasons() else []) + [LEGENDS]
+
+
+def shop_packs():
+    """What the packs the user can put together cost: {"all" or season:
+    {type, or "" for a bit of everything: price}}. A type there aren't
+    enough different cards of isn't sold."""
+    seasons = _pack_seasons()
+    own = {y: pack_price(y) for y in seasons}   # (also adds up every season's cards)
+    if _price_cache["shop"] is not None:
+        return _price_cache["shop"]
+    special = 1 + sum(chance * (times - 1) for chance, _n, times, _plus in FINISHES.values())
+    plus = sum(chance * p for chance, _n, _times, p in FINISHES.values())
+    cost = lambda average: float(round(max(PACK_MIN_PRICE, PACK_MARKUP * PACK_SIZE * (average * special + plus))))
+    averages = {}   # {type: {season: (average value, how many)}}
+    for y in seasons:
+        for kind, (total, n) in (_price_cache["sums"].get(y) or {}).items():
+            by = averages.setdefault(TYPE_OF[kind], {})
+            old = by.get(y, (0.0, 0))
+            by[y] = (old[0] + total, old[1] + n)
+    out = {y: ({"": own[y]} if own[y] else {}) for y in seasons}
+    everywhere = {}
+    for key, by in averages.items():
+        for y, (total, n) in by.items():
+            if n >= PACK_SIZE:
+                out[y][key] = cost(total / n)
+        if sum(n for _t, n in by.values()) >= PACK_SIZE:
+            weights = _season_odds(key, list(by))
+            everywhere[key] = sum(w * t / n for w, (t, n) in zip(weights, by.values())) / sum(weights)
+    odds = {key: sum(SHOP_ODDS[k] for k in kinds) for key, _label, kinds in TYPES}
+    spread = {key: a for key, a in everywhere.items()}
+    all_of = {key: cost(a) for key, a in everywhere.items()}
+    if spread:
+        all_of[""] = cost(sum(odds[k] * a for k, a in spread.items()) / sum(odds[k] for k in spread))
+    out[ANY_SEASON] = all_of
+    _price_cache["shop"] = {"prices": out, "seasons": {key: list(by) for key, by in averages.items()}}
+    return _price_cache["shop"]
+
+
+def _shop_pack(pack):
+    """Six cards of the type (or anything), from the season (or any)."""
+    about = shop_packs()
+    odds = {key: sum(SHOP_ODDS[k] for k in kinds) for key, _label, kinds in TYPES if key in about["prices"][ANY_SEASON]}
+    cards, taken = [], set()
+    for _ in range(400):
+        if len(cards) >= PACK_SIZE:
+            break
+        key = pack.get("t") or _rng.choices(list(odds), list(odds.values()))[0]
+        seasons = about["seasons"].get(key) or [engine.current_year]
+        season = _rng.choices(seasons, _season_odds(key, seasons))[0] if pack.get("any") else pack["y"]
+        left = [r for r in season_set(season) if TYPE_OF[r["k"]] == key and _key(r) not in taken]
+        if left:
+            ref = _rng.choice(left)
+            taken.add(_key(ref))
+            cards.append(ref)
+    return sorted(cards, key=value)
 
 
 def shop_stock():
@@ -1397,14 +1552,22 @@ def sell_duplicates():
     return {"earned": round(earned, 2), "sold": sold, "money": money()}, None
 
 
-def buy_pack(year):
-    price = pack_price(year) if year in finished_seasons() + [engine.current_year, LEGENDS] else None
+def buy_pack(year, kind=""):
+    """A pack from the shop: any type (or all of them) from any season (None)
+    or one of them."""
+    any_season = year is None
+    price = shop_packs()["prices"].get(ANY_SEASON if any_season else year, {}).get(kind or "")
     if price is None:
-        return None, "There aren't any packs from that season."
+        return None, "The shop doesn't have a pack like that."
     if money() < price:
         return None, f"That pack costs ${price:,.0f}. You have ${money():,.2f}."
     _pay(-price)
-    case()["packs"].append({"y": year, "r": 0, "label": f"{year} pack" if year else "Legends pack"})
+    pack = {"y": year, "r": 0, "label": f"{year} pack" if year else "Legends pack"}
+    if any_season or kind:
+        season = "" if any_season else f"{year or 'Legends'} "
+        pack.update(y=engine.current_year if any_season else year, shop=True, label=f"{season}{TYPE_LABELS[kind]} pack" if kind else "Assortment pack")
+        pack.update({k: v for k, v in (("t", kind), ("any", any_season)) if v})
+    case()["packs"].append(pack)
     return {"money": money(), "index": len(case()["packs"]) - 1}, None
 
 
@@ -1431,6 +1594,7 @@ def status():
 def overview():
     """The Trading Cards page: packs waiting, every season's set and how
     much of it is owned."""
+    award_exhibition_packs()
     tc = case()
     owned = owned_map()
     years = finished_seasons() + ([engine.current_year] if engine.current_year not in finished_seasons() else [])
@@ -1441,12 +1605,13 @@ def overview():
         year = LEGENDS if key in legends else key[1]
         mine[year] = mine.get(year, 0) + 1
     sets = [{"year": y, "owned": mine.get(y, 0), "total": len(season_set(y))} for y in sorted(set(years) | set(mine) | {LEGENDS}, reverse=True)]
-    packs = [{"label": p.get("label") or f"{p['y']} pack", "year": p["y"], "big": bool(p.get("big"))} for p in tc["packs"]]
+    packs = [{"label": p.get("label") or f"{p['y']} pack", "year": p["y"], "big": bool(p.get("big")), "any": bool(p.get("any"))} for p in tc["packs"]]
     year = pick_year()
     return {"on": bool(is_on()), "packs": packs, "sets": sets, "cards": len(owned), "copies": sum(c["n"] for c in tc["cards"]),
             "duplicates": duplicates(), "money": money(),
             "duplicates_worth": round(sum(sell_price(c, 2) * (c["n"] - 1) for c in tc["cards"] if c["n"] > 1), 2),
-            "shop": {"packs": [{"year": s["year"], "price": pack_price(s["year"])} for s in sets if pack_price(s["year"])],
+            "types": [{"key": key, "label": label} for key, label, _kinds in TYPES],
+            "shop": {"prices": shop_packs()["prices"], "seasons": sorted(_pack_seasons(), reverse=True),
                      "cards": [{**c, "price": shop_price(from_id(c["id"]))} for c in _render(shop_stock())]},
             "value": round(sum(value(c) * c["n"] for c in tc["cards"]), 2),
             "pick": {"year": year, "options": pick_options(year)} if year else None}

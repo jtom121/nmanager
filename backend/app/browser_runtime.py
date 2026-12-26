@@ -192,7 +192,7 @@ class _Quiet:
 # Start-up and requests
 # ---------------------------------------------------------------------------
 
-def start(data_dir, quiet=True):
+def start(data_dir, quiet=True, restore=True):
     """Load the game. data_dir is a folder in the browser's permanent
     storage (saves, settings and the league in progress live there)."""
     global _main, _data_dir
@@ -222,7 +222,7 @@ def start(data_dir, quiet=True):
             path,
         ) + "$"
         _routes.append((method, re.compile(pattern), fn, inspect.signature(fn)))
-    return {"restored": restore_current()}
+    return {"restored": restore_current() if restore else False}
 
 
 def _json_default(obj):
@@ -291,6 +291,11 @@ _LEAVES_LEAGUE_ALONE = re.compile(
     r"^/api/(save|load|saves/.*|new-league|app-settings|season-preview|race-weekend/entry-list|upgrade-driver/quote|skip-ahead/st(art|op))$")
 
 
+# Requests that only ever add to the past (anything else, like the Editor,
+# might rename a driver all through it: every piece is checked again).
+_LEAVES_PAST_ALONE = re.compile(r"^/api/(race-weekend|allstar|speedweeks|skip-ahead|silly-season|trophy-case|save|app-settings|special-event)(/.*)?$")
+
+
 def _handle(method, path, body_text=None):
     from app.simulation import state
     url = urlparse(path)
@@ -301,6 +306,7 @@ def _handle(method, path, body_text=None):
         match = pattern.match(url.path)
         if not match:
             continue
+        unsaved_before = _main.UNSAVED_CHANGES
         try:
             body = json.loads(body_text) if body_text else None
             kwargs = {}
@@ -319,11 +325,12 @@ def _handle(method, path, body_text=None):
                 elif param.default is inspect.Parameter.empty:
                     kwargs[name] = None
             # (Set first: a request that autosaves clears it again.)
-            unsaved_before = _main.UNSAVED_CHANGES
             if method != "GET" and not _LEAVES_LEAGUE_ALONE.match(url.path):
                 _main.UNSAVED_CHANGES = True
             if method != "GET":
                 state.forget_live_check()
+                if not _LEAVES_PAST_ALONE.match(url.path):
+                    _digests.clear()
             result = fn(**kwargs)
             return _reply(200, result)
         except HTTPException as exc:
@@ -354,11 +361,9 @@ def persist_current():
     Streamed straight to the file (db.write_state_file), so it needs little
     memory however long the league has run.
 
-    Past seasons (most of a long league) go in files of their own, 25
-    seasons in each, rewritten only when they change: a quick check of the
-    contents decides, so a small change (an Editor edit) writes and stores
-    just the rest. (Browsers won't store one item over about 127 MB, which
-    a single file of every past season got to.)"""
+    Finished seasons (most of a long league) never change, so they're kept
+    in pieces, each stored once and shared with the league's saves (see
+    split_state). The worker has stored the new ones already (persist_plan)."""
     global _keep_current_file
     from app import db
     path = _current_path()
@@ -369,38 +374,95 @@ def persist_current():
             if os.path.exists(p):
                 os.remove(p)
         return False
-    current, archive = _split_archive(_main.CURRENT_STATE)
-    digests = []
-    for part in _archive_parts(archive):
-        digest = _archive_digest(part)
-        if not os.path.exists(_archive_path(digest)):   # (written whole or not at all)
-            db.write_state_file(_archive_path(digest), {"format": "nmanager-archive", "version": 1, "state": part})
-        digests.append(digest)
+    current, pieces = split_state(_main.CURRENT_STATE)
     db.write_state_file(path, {"format": "nmanager-current", "version": 3, "state": current,
                                "slot_name": _main.CURRENT_SLOT_NAME, "last_saved": _main.LAST_SAVED,
-                               "unsaved": _main.UNSAVED_CHANGES, "archive": digests,
-                               "archive_order": {name: list(past) for name, past in archive.items()}})
-    keep = {os.path.basename(_archive_path(d)) for d in digests}
-    for p in _archive_files():
-        if os.path.basename(p) not in keep:
-            os.remove(p)
+                               "unsaved": _main.UNSAVED_CHANGES, **pieces})
+    if _stored is None:
+        keep = {os.path.basename(_archive_path(d)) for d in pieces["archive"]}
+        for p in _archive_files():
+            if os.path.basename(p) not in keep:
+                os.remove(p)
     _keep_current_file = False
     if os.path.exists(_legacy_current_path()):
         os.remove(_legacy_current_path())
     return True
 
 
+# --- Finished seasons, in pieces -------------------------------------------------
+# 25 seasons to a piece once all 25 are over, five to a piece until then, so
+# the end of a season only ever writes a small one. A piece is named after
+# what's in it. The browser keeps them in its own storage and the engine only
+# sees one while it's being read or written: a century of seasons is over
+# 100 MB even packed, and a phone can't hold that several times over.
+
 ARCHIVE_PREFIX = "current-archive-"
 ARCHIVE_PART_SEASONS = 25
+ARCHIVE_SMALL_PART = 5
+# What the browser has stored (the worker says). None: there's no worker
+# (tests), so pieces are files next to current.nms.
+_stored = None
+_ready_pieces = {}      # {name: its seasons}, handed over before a league is opened
+_digests = {}           # {(first season, how many): (what was in it, its name)}
+_restore_later = False  # a request failed: the worker has to put the league back
 
 
-def _archive_parts(archive):
-    """The past seasons in files of 25 seasons, oldest first."""
+class MissingSeasons(Exception):
+    """A piece of the league isn't in storage."""
+
+
+def _pieces_dir():
+    path = os.path.join(SAVE_BLOB_DIR, "parts")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _archive_parts(archive, before=None):
+    """[((first season, how many), seasons)], oldest first."""
+    before = 10 ** 6 if before is None else before
     parts = {}
     for name, past in archive.items():
         for key, item in past.items():
-            parts.setdefault(int(key) // ARCHIVE_PART_SEASONS, {}).setdefault(name, {})[key] = item
-    return [parts[k] for k in sorted(parts)]
+            first = int(key) // ARCHIVE_PART_SEASONS * ARCHIVE_PART_SEASONS
+            span = (first, ARCHIVE_PART_SEASONS)
+            if first + ARCHIVE_PART_SEASONS > before:
+                span = (int(key) // ARCHIVE_SMALL_PART * ARCHIVE_SMALL_PART, ARCHIVE_SMALL_PART)
+            parts.setdefault(span, {}).setdefault(name, {})[key] = item
+    return [(span, parts[span]) for span in sorted(parts)]
+
+
+def _named_parts(state_dict):
+    """(the rest of the state, [(name, seasons)], the order of each table)."""
+    current, archive = _split_archive(state_dict)
+    named = []
+    for span, part in _archive_parts(archive, int(state_dict["current_year"]) - 1 if archive else None):
+        inside = [(name, key, item) for name in sorted(part) for key, item in part[name].items()]
+        known = _digests.get(span)
+        # The very same seasons as last time (they're held on to, so nothing
+        # new can take their place in memory): no need to look inside again.
+        if not (known and len(known[0]) == len(inside)
+                and all(a[0] == b[0] and a[1] == b[1] and a[2] is b[2] for a, b in zip(known[0], inside))):
+            known = _digests[span] = (inside, _archive_digest(part))
+        named.append((known[1], part))
+    return current, named, {name: list(past) for name, past in archive.items()}
+
+
+def _write_piece(digest, part):
+    from app import db
+    path = _archive_path(digest) if _stored is None else os.path.join(_pieces_dir(), f"{digest}.bin")
+    if not os.path.exists(path):   # (written whole or not at all)
+        db.write_state_file(path, {"format": "nmanager-archive", "version": 1, "state": part})
+    return path
+
+
+def split_state(state_dict):
+    """(what to write, {"archive": names of the pieces with the rest, ...}).
+    Pieces the browser doesn't have yet are written for the worker to store."""
+    current, named, order = _named_parts(state_dict)
+    for digest, part in named:
+        if _stored is None or digest not in _stored:
+            _write_piece(digest, part)
+    return current, {"archive": [d for d, _p in named], "archive_order": order}
 
 
 def _archive_path(digest):
@@ -412,6 +474,189 @@ def _archive_files():
         return [os.path.join(_data_dir, n) for n in os.listdir(_data_dir) if n.startswith(ARCHIVE_PREFIX)]
     except OSError:
         return []
+
+
+# What the worker calls (names go back and forth as JSON):
+
+def set_stored(names):
+    """The pieces in the browser's storage right now."""
+    global _stored
+    from app import db
+    _stored = set(json.loads(names))
+    db.SPLIT_STATE, db.JOIN_STATE = split_state, _merge_archive
+
+
+def persist_plan():
+    """Before persist_current(): {"parts": every piece the league in progress
+    has (null: leave storage alone), "missing": the ones to store first}."""
+    if _main.CURRENT_STATE is None:
+        return json.dumps({"parts": None if _keep_current_file else [], "missing": []})
+    _current, named, _order = _named_parts(_main.CURRENT_STATE)
+    return json.dumps({"parts": [d for d, _p in named], "missing": [d for d, _p in named if d not in _stored]})
+
+
+def write_missing_part(digest):
+    """The file of one piece persist_plan() said is missing."""
+    _current, named, _order = _named_parts(_main.CURRENT_STATE)
+    return _write_piece(digest, dict(named)[digest])
+
+
+def file_parts(path):
+    """The pieces a save file (or current.nms) needs besides itself."""
+    from app import db
+    try:
+        names = db.read_state_head(path).get("archive") or []
+    except Exception:
+        names = []
+    return json.dumps([names] if isinstance(names, str) else list(names))
+
+
+def current_parts():
+    return file_parts(_current_path())
+
+
+def give_part(digest, path):
+    """A piece the league about to be opened needs: read and kept until then."""
+    from app import db
+    _ready_pieces[digest] = db.read_state_file(path)["state"]
+
+
+def forget_given_parts():
+    _ready_pieces.clear()
+
+
+def release_league():
+    """Let go of the league in progress before another one is read."""
+    import gc
+    from app.simulation import state
+    _main.CURRENT_STATE = None
+    _digests.clear()
+    _ready_pieces.clear()
+    state.release_state()
+    gc.collect()
+
+
+def needs_restore():
+    global _restore_later
+    now, _restore_later = _restore_later, False
+    return now
+
+
+def part_ok(path):
+    """Whether a piece from someone's file is whole (without opening it)."""
+    from app import db
+    try:
+        with open(path, "rb") as f:
+            if f.read(len(db.SAVE_MAGIC)) != db.SAVE_MAGIC:
+                return False
+            d = zlib.decompressobj()
+            while chunk := f.read(1 << 18):
+                d.decompress(chunk)
+            return d.eof
+    except (OSError, zlib.error):
+        return False
+
+
+def add_imported_save(slot_name):
+    """An exported league whose pieces the worker has stored: list it."""
+    from app import db
+    try:
+        head = db.read_state_head(db._state_file(slot_name))
+    except Exception:
+        head = {}
+    if not isinstance(head.get("current_year"), int):
+        return _reply(400, {"detail": "That file isn't an NManager save, or it couldn't be read."})
+    db.list_save(slot_name, head["current_year"], head.get("current_race") or 0)
+    return _reply(200, {"imported": True, "slot_name": slot_name})
+
+
+def split_full_save(slot_name, path):
+    """A save file with everything in it (every version before 0.0.22.0 made
+    those) becomes pieces and the rest, an entry at a time: importing a long
+    league doesn't mean opening it next to the one in progress. False if
+    it's older still and has to be opened after all."""
+    from app import db
+    head = db.read_state_head(path)
+    if not isinstance(head.get("current_year"), int) or head.get("archive"):
+        return False
+    before = head["current_year"] - 1
+    token = os.urandom(8).hex()
+    outs, order = {}, {}
+
+    class Out:
+        def __init__(self, target, about):
+            self.target, self.about = target, about
+            self.f = open(target + ".tmp", "wb")
+            self.f.write(db.SAVE_MAGIC)
+            self.writer = db._ZlibWriter(self.f)
+            self.pickler = pickle.Pickler(self.writer, pickle.HIGHEST_PROTOCOL)
+            self.table = None
+            self.put(("head", about))
+
+        def put(self, entry):
+            self.pickler.dump(entry)
+            self.pickler.clear_memo()
+
+        def item(self, name, key, value):
+            if self.table != name:
+                self.put(("dict", name))
+                self.table = name
+            self.put(("item", name, key, value))
+
+        def close(self):
+            self.put(("end",))
+            self.writer.finish()
+            self.f.close()
+            os.replace(self.target + ".tmp", self.target)
+
+    rest = os.path.join(SAVE_BLOB_DIR, "import-rest.tmp")
+    main = Out(rest, {})
+    names = {}
+    with open(path, "rb") as f:
+        f.read(len(db.SAVE_MAGIC))
+        reader = db._ZlibReader(f)
+        table, is_dict = None, False
+        while True:
+            entry = db._PlainDataUnpickler(reader).load()
+            kind = entry[0]
+            if kind == "end":
+                break
+            if kind == "head":
+                continue
+            if kind in ("dict", "list"):
+                table, is_dict = entry[1], kind == "dict"
+                main.put(entry)
+                main.table = table
+            elif kind == "item" and is_dict and _past_year(entry[2], before):
+                _kind, name, key, value = entry
+                if name in db._PACKED_ON_READ and isinstance(key, int):
+                    season = {key: value}
+                    db._pack_season_events(season, before + 1)
+                    value = season[key]
+                first = int(key) // ARCHIVE_PART_SEASONS * ARCHIVE_PART_SEASONS
+                span = (first, 25) if first + ARCHIVE_PART_SEASONS <= before else (int(key) // ARCHIVE_SMALL_PART * ARCHIVE_SMALL_PART, 5)
+                if span not in outs:
+                    names[span] = f"i{token}{span[0]}"
+                    outs[span] = Out(os.path.join(_pieces_dir(), f"{names[span]}.bin"), {"format": "nmanager-archive", "version": 1})
+                outs[span].item(name, key, value)
+                order.setdefault(name, []).append(key)
+            else:
+                main.put(entry)
+    for out in outs.values():
+        out.close()
+    main.close()
+    # The rest again, now that what it needs is known (it goes first).
+    final = Out(db._state_file(slot_name), {**head, "slot_name": slot_name, "archive": [names[s] for s in sorted(names)], "archive_order": order})
+    with open(rest, "rb") as f:
+        f.read(len(db.SAVE_MAGIC))
+        reader = db._ZlibReader(f)
+        while (entry := db._PlainDataUnpickler(reader).load())[0] != "end":
+            if entry[0] != "head":
+                final.put(entry)
+    final.close()
+    os.remove(rest)
+    db.list_save(slot_name, head["current_year"], head.get("current_race") or 0)
+    return True
 
 
 def _past_year(key, before):
@@ -449,7 +694,7 @@ def _archive_digest(archive):
 
 
 def _merge_archive(payload):
-    """Put a current file's past seasons (its archive files) back in."""
+    """Put a file's finished seasons (its pieces) back in."""
     from app import db
     digests = payload.get("archive")
     if not digests:
@@ -458,22 +703,24 @@ def _merge_archive(payload):
         digests = [digests]
     archive = {}
     for digest in digests:
-        for name, past in db.read_state_file(_archive_path(digest))["state"].items():
+        part = _ready_pieces.get(digest)
+        if part is None:
+            if not os.path.exists(_archive_path(digest)):
+                raise MissingSeasons(digest)
+            part = db.read_state_file(_archive_path(digest))["state"]
+        for name, past in part.items():
             archive.setdefault(name, {}).update(past)
-    live = payload["state"]
-    order = payload.get("archive_order") or {}
-    for name, past in archive.items():
-        merged = {k: past[k] for k in order.get(name) or () if k in past}
-        merged.update(past)
-        merged.update(live.get(name) or {})
-        live[name] = merged
-    return payload
+    return db.join_seasons(payload, archive)
 
 
 def _restore_after_failure():
     """A request failed partway: go back to the league as last stored (the
     worker stores it right after each change; see engine-worker.js)."""
+    global _restore_later
     from app.simulation import state
+    if _stored is not None:   # (its pieces have to be fetched first: the worker sees to it)
+        _restore_later = True
+        return
     if restore_current():
         return
     if _main.CURRENT_STATE is not None:
@@ -503,7 +750,13 @@ def restore_current(_retry=True):
         _main.CURRENT_SLOT_NAME = payload.get("slot_name")
         _main.LAST_SAVED = payload.get("last_saved")
         _main.UNSAVED_CHANGES = payload.get("unsaved", True)
+        _ready_pieces.clear()
         return True
+    except MissingSeasons:
+        # Not opened, and not thrown away either.
+        _ready_pieces.clear()
+        _keep_current_file = True
+        return False
     except MemoryError:
         # The file is fine; there just wasn't room. Free whatever league is
         # still in memory and try once more, else leave the file where it
@@ -515,6 +768,7 @@ def restore_current(_retry=True):
         gc.collect()
         if _retry:
             return restore_current(_retry=False)
+        _ready_pieces.clear()
         _keep_current_file = True
         return False
     except Exception:
@@ -545,6 +799,8 @@ def import_save_file(slot_name, path):
     try:
         if not slot_name:
             return _reply(400, {"detail": "Save name cannot be empty."})
+        if _stored is not None and split_full_save(slot_name, path):
+            return _reply(200, {"imported": True, "slot_name": slot_name})
         return _reply(200, db.import_save_file(slot_name, path))
     except Exception as exc:
         import traceback

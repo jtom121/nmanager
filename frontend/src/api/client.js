@@ -544,11 +544,11 @@ export const api = {
   listSaves: () => get('/api/saves'),
   loadGame: (slotName) => post('/api/load', { slot_name: slotName }),
   deleteSave: (slotName) => del(`/api/saves/${encodeURIComponent(slotName)}`),
-  // exportSave resolves to the save file's bytes (Uint8Array); importSave
-  // takes a file's bytes (ArrayBuffer).
+  // exportSave resolves to the save file (a Blob, or its bytes); importSave
+  // takes the File.
   exportSave: (slotName) => engineFileCall({ type: 'export', slot: slotName }),
   saveStatus: () => get('/api/save-status'),
-  importSave: (slotName, bytes) => engineFileCall({ type: 'import', slot: slotName, bytes }, [bytes]),
+  importSave: (slotName, file) => engineFileCall({ type: 'import', slot: slotName, file }),
 
   // App-wide settings (autosave)
   appSettings: () => get('/api/app-settings'),
@@ -566,7 +566,7 @@ export const api = {
   sellCard: (id, count = 1) => post('/api/trophy-case/sell', { id, count }),
   sellCards: (cards) => post('/api/trophy-case/sell-many', { cards }),
   sellDuplicateCards: () => post('/api/trophy-case/sell-duplicates', {}),
-  buyCardPack: (year) => post('/api/trophy-case/buy-pack', { year }),
+  buyCardPack: (year, type) => post('/api/trophy-case/buy-pack', { year, type }),
   buyCard: (id) => post('/api/trophy-case/buy-card', { id }),
   updateAppSettings: (payload) => post('/api/app-settings', payload),
 };

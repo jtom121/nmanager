@@ -46,13 +46,15 @@ function FreePick({ pick, onPicked }) {
 const cents = (n) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function Shop({ data, onChanged, onOpenPack }) {
-  const [year, setYear] = useState(null);
+  const [season, setSeason] = useState('all');
+  const [type, setType] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [look, setLook] = useState(null);
   const { openDriver, openTeam, openManufacturer, Modals } = useNameCardModals();
-  const packs = data.shop.packs;
-  const pack = packs.find((p) => p.year === year) || packs[0];
+  const { prices, seasons } = data.shop;
+  const price = prices[season]?.[type];
+  const seasonName = (y) => (y === 'all' ? 'Any season' : Number(y) === 0 ? 'Legends' : y);
   const run = async (fn, done) => {
     setBusy(true);
     setError(null);
@@ -78,15 +80,21 @@ function Shop({ data, onChanged, onOpenPack }) {
           </button>
         </p>
       )}
-      {pack && (
-        <div className="tcase-filter">
-          <select value={pack.year} onChange={(e) => setYear(Number(e.target.value))} aria-label="Pack season">
-            {packs.map((p) => <option key={p.year} value={p.year}>{p.year || 'Legends'} pack, ${p.price.toLocaleString()}</option>)}
-          </select>
-          <button type="button" className="cta" disabled={busy || data.money < pack.price} onClick={() => run(() => api.buyCardPack(pack.year), (r) => onOpenPack(r.index))}>BUY AND OPEN</button>
-          {data.money < pack.price && <span className="muted">You need {cents(pack.price - data.money)} more. Sell a card from your binder to earn some.</span>}
-        </div>
-      )}
+      <div className="tcase-filter">
+        <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Type of pack">
+          <option value="">{season === 'all' ? 'Assortment (could be anything)' : 'All types'}</option>
+          {data.types.filter((t) => Object.values(prices).some((p) => p[t.key])).map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
+        </select>
+        <select value={season} onChange={(e) => setSeason(e.target.value)} aria-label="Season">
+          {['all', ...seasons].map((y) => <option key={y} value={y}>{seasonName(y)}</option>)}
+        </select>
+        <button type="button" className="cta" disabled={busy || !price || data.money < price}
+          onClick={() => run(() => api.buyCardPack(season === 'all' ? null : Number(season), type || null), (r) => onOpenPack(r.index))}>
+          {price ? `BUY AND OPEN FOR $${price.toLocaleString()}` : 'BUY AND OPEN'}
+        </button>
+        {!price && <span className="muted">There aren't enough of those cards for a pack{season === 'all' ? ' yet' : ` from ${Number(season) === 0 ? 'the Legends' : season}`}. Try {season === 'all' ? 'another type' : 'any season'}.</span>}
+        {price && data.money < price && <span className="muted">You need {cents(price - data.money)} more. Sell a card from your binder to earn some.</span>}
+      </div>
       <ErrorBox error={error} />
       <p className="muted" style={{ marginBottom: 0 }}>{data.shop.cards.length ? 'Cards for sale. The stock changes every few races.' : 'Sold out. New cards come in every few races.'}</p>
       <div className="tcard-grid tcase-shop">
@@ -105,11 +113,39 @@ function Shop({ data, onChanged, onOpenPack }) {
   );
 }
 
-function SeasonSet({ year, tick, onChanged }) {
+// What the binder can be narrowed to besides a card's type.
+const VERSIONS = {
+  gold: ['Gold', (c) => c.finish === 'gold'],
+  holo: ['Holographic', (c) => c.finish === 'holo'],
+  auto: ['Autographs', (c) => c.finish === 'auto'],
+  rookie: ['Rookies', (c) => c.rookie],
+  legend: ['Legends', (c) => c.legend],
+};
+const ofType = (card, type) => !type || (VERSIONS[type] ? VERSIONS[type][1](card) : card.type === type);
+
+function TypeFilter({ cards, types, value, onChange }) {
+  const count = (key) => cards.filter((c) => ofType(c, key)).length;
+  const option = (key, label) => { const n = count(key); return n || key === value ? <option key={key} value={key}>{label} ({n})</option> : null; };
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Type of card">
+      <option value="">All types</option>
+      <optgroup label="Types">{types.map((t) => option(t.key, t.label))}</optgroup>
+      <optgroup label="Special">{Object.entries(VERSIONS).map(([k, [label]]) => option(k, label))}</optgroup>
+    </select>
+  );
+}
+
+function SeasonSet({ year, tick, types, onChanged }) {
   const { data, error, loading, refetch } = useApiData(() => api.tradingCardSet(year), [year, tick]);
+  const [type, setType] = useState('');
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
-  return <SelectableCards cards={[...data.cards].sort((a, b) => (b.owned > 0) - (a.owned > 0))} onChanged={() => onChanged()} onSold={onChanged} />;
+  return (
+    <>
+      <div className="tcase-filter"><TypeFilter cards={data.cards} types={types} value={type} onChange={setType} /></div>
+      <SelectableCards gridKey={type} cards={data.cards.filter((c) => ofType(c, type)).sort((a, b) => (b.owned > 0) - (a.owned > 0))} onChanged={() => onChanged()} onSold={onChanged} />
+    </>
+  );
 }
 
 const SORTS = {
@@ -119,26 +155,28 @@ const SORTS = {
   name: ['Name', (a, b) => a.name.localeCompare(b.name) || a.year - b.year],
 };
 
-function MyCards({ tick, onChanged }) {
+function MyCards({ tick, types, onChanged }) {
   const { data, error, loading, refetch } = useApiData(() => api.myTradingCards({}), [tick]);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('value');
+  const [type, setType] = useState('');
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data.length) return <EmptyState>No cards yet. Open a pack to get started.</EmptyState>;
   const q = query.trim().toLowerCase();
-  const cards = data.filter((c) => !q || [c.name, c.sub, c.driver, c.team, c.series, String(c.year), { gold: 'gold', holo: 'holographic', auto: 'autograph signed' }[c.finish], ...(c.drivers || [])].some((t) => (t || '').toLowerCase().includes(q)))
+  const cards = data.filter((c) => ofType(c, type) && (!q || [c.name, c.sub, c.driver, c.team, c.series, String(c.year), { gold: 'gold', holo: 'holographic', auto: 'autograph signed' }[c.finish], ...(c.drivers || [])].some((t) => (t || '').toLowerCase().includes(q))))
     .sort(SORTS[sort][1]);
   return (
     <>
       <div className="tcase-filter">
         <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Driver, team, race, year, gold..." aria-label="Search your cards" />
+        <TypeFilter cards={data} types={types} value={type} onChange={setType} />
         <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort by">
           {Object.entries(SORTS).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
         </select>
       </div>
       {cards.length ? null : <EmptyState>None of your cards match.</EmptyState>}
-      <SelectableCards gridKey={`${q}-${sort}`} cards={cards} onChanged={() => onChanged()} onSold={onChanged} />
+      <SelectableCards gridKey={`${q}-${sort}-${type}`} cards={cards} onChanged={() => onChanged()} onSold={onChanged} />
     </>
   );
 }
@@ -167,7 +205,7 @@ function TradingCardsPage() {
         {next ? (
           <div className="tcase-packs">
             <button type="button" className="tcase-pack" onClick={() => setOpening({ index: null })} aria-label={`Open the ${next.label}`}>
-              <b>{next.year || 'Legends'}</b><span>{data.packs.length > 1 ? `${data.packs.length} PACKS` : '1 PACK'}</span>
+              <b>{next.any ? 'Any year' : next.year || 'Legends'}</b><span>{data.packs.length > 1 ? `${data.packs.length} PACKS` : '1 PACK'}</span>
             </button>
             <div>
               <p style={{ marginTop: 0 }}><strong>{next.label}</strong>{next.big ? <span className="muted">, with better odds of something special</span> : null}</p>
@@ -177,7 +215,7 @@ function TradingCardsPage() {
               </div>
             </div>
           </div>
-        ) : <p className="muted">No packs waiting. You get one after every race, including the ones you skip ahead through. Every season ends with a Legends pack.</p>}
+        ) : <p className="muted">No packs waiting. You get one after every race and exhibition, including the ones you skip ahead through. Every season ends with a Legends pack.</p>}
         {data.pick && <FreePick pick={data.pick} onPicked={refresh} />}
         {note && <p className="gold">{note}</p>}
       </div>
@@ -194,7 +232,7 @@ function TradingCardsPage() {
           {data.cards.toLocaleString()} different card{data.cards === 1 ? '' : 's'}, worth {cardPrice(data.value)}
           {note && <span className="gold"> · {note}</span>}
         </p>
-        {view === 'mine' ? <MyCards tick={tick} onChanged={(message) => refresh(message)} /> : (
+        {view === 'mine' ? <MyCards tick={tick} types={data.types} onChanged={(message) => refresh(message)} /> : (
           <>
             <div className="tcase-filter">
               <select value={shownYear} onChange={(e) => setYear(Number(e.target.value))} aria-label="Season">
@@ -202,7 +240,7 @@ function TradingCardsPage() {
               </select>
               {set && <progress max={set.total} value={Math.min(set.owned, set.total)} aria-label={`${set.owned} of ${set.total} cards`} />}
             </div>
-            <SeasonSet key={shownYear} year={shownYear} tick={tick} onChanged={(message) => refresh(message)} />
+            <SeasonSet key={shownYear} year={shownYear} tick={tick} types={data.types} onChanged={(message) => refresh(message)} />
           </>
         )}
       </div>

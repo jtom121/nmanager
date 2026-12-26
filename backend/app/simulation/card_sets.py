@@ -9,9 +9,10 @@ card says. Whether a card exists is settled the moment it happens, so one
 the user has never goes away later in the season.
 """
 
+
 from . import engine
 
-KINDS = ("jewels", "maker", "throw", "prospect", "home", "fam", "final", "king", "record", "rivals", "upset", "dynasty", "journey")
+KINDS = ("jewels", "maker", "throw", "prospect", "home", "fam", "final", "king", "record", "rivals", "upset", "dynasty", "journey", "patriot")
 END = 999
 KING_WINS = 4               # at one track, and more than anyone else
 RIVAL_MEETINGS = 3          # fights, photo finishes, last-lap passes and title races between two drivers
@@ -101,6 +102,7 @@ def _build(tc):
     _careers(tc, add)
     _jewels(tc, add, races)
     _throwbacks(add, races)
+    _patriotic(add, races)
     for y in years:
         for rank, p in enumerate(prospects(y), 1):
             add(y, 1, "prospect", {**p, "rank": rank}, d=p["name"])
@@ -462,6 +464,25 @@ def _throwbacks(add, races):
                 if was and was.get("driver") and was.get("year"):
                     add(y, i + 1, "throw", {"car": {"number": r["number"], "colors": r.get("number_colors")}, "was": was["driver"], "year": was["year"],
                                             "race": race["race_name"], "place": r.get("position"), "team": r.get("team")}, d=r["driver"], r=i + 1)
+
+
+# --- Patriotic paint schemes -----------------------------------------------------
+
+PATRIOTIC_CARS = 6            # this many red, white and blue cars make it a patriotic race
+
+
+def _patriotic(add, races):
+    palette = {tuple(sorted(c.items())) for c in engine.PATRIOTIC_NUMBER_PALETTE}
+    for y, rows in races.items():
+        for i, race in enumerate(rows):
+            cars = [r for r in (race or {}).get("results") or [] if r.get("driver") and r.get("number") not in (None, "")
+                    and r.get("number_colors_alt") and not r.get("number_colors_throwback")
+                    and tuple(sorted((k, (r.get("number_colors") or {}).get(k)) for k in ("bg", "border", "text"))) in palette]
+            if len(cars) < PATRIOTIC_CARS:
+                continue
+            for r in cars:
+                add(y, i + 1, "patriot", {"car": {"number": r["number"], "colors": r["number_colors"]}, "race": race.get("race_name") or race.get("track"),
+                                          "place": r.get("position"), "team": r.get("team")}, d=r["driver"], r=i + 1)
 
 
 # --- Top prospects -------------------------------------------------------------

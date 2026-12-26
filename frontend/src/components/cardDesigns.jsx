@@ -140,17 +140,42 @@ const PATTERNS = [slashes, checks, rings, beltline, shards, dots, chevrons, upri
   speed, diamonds, bricks, flames, frame, triangles, sunset, bubbles, halves, tread, swoosh, blocks, wings, peaks, mesh, cross, steps];
 // Every race winner's card has confetti and every manufacturer's the road
 // (its two versions take turns); no season uses either.
-const OWN = { win: confetti, maker: (year) => road(year % 2) };
+// A patriotic car's card has camouflage or stars, by driver and year.
+const camo = (n) => list(26, (i) => {
+  // Jagged, branching patches in two shades, laid out differently on every card.
+  const roll = (k) => noise(n * 3.7 + i * 13.1 + k * 41.3);
+  const dark = i >= 14;
+  const [cols, wide, tall] = dark ? [3, 76, 70] : [3, 78, 60];
+  const j = dark ? i - 14 : i;
+  const cx = (j % cols) * wide + (Math.floor(j / cols) % 2 ? 4 : 38) + roll(1) * 26 - 12;
+  const cy = Math.floor(j / cols) * tall + roll(2) * 30 + (dark ? 26 : 0);
+  const r = dark ? 27 : 36;
+  const tilt = roll(4) * 2;
+  const at = list(12, (k) => {
+    const a = (k / 12) * 2 * Math.PI + tilt;
+    const reach = r * (k % 2 ? 0.3 + roll(k + 5) * 0.4 : 0.75 + roll(k + 5) * 0.6);
+    return [cx + reach * 1.35 * Math.cos(a), cy + reach * 0.85 * Math.sin(a)];
+  });
+  const mid = (a, b) => `${((a[0] + b[0]) / 2).toFixed(1)} ${((a[1] + b[1]) / 2).toFixed(1)}`;
+  const d = at.map((p, k) => `${k ? '' : `M${mid(at[11], p)}`}Q${p[0].toFixed(1)} ${p[1].toFixed(1)} ${mid(p, at[(k + 1) % 12])}`).join('');
+  return P(`${d}z`, i, { opacity: dark ? 0.6 : 0.3 });
+});
+const letters = (text) => [...String(text || '')].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) % 9973, 7);
+const patriot = (year, name) => {
+  const n = letters(name) + year;
+  return n % 2 ? camo(n % 997) : stars(0);
+};
+const OWN = { win: confetti, maker: (year) => road(year % 2), patriot };
 const COUNT = PATTERNS.length * 2;
 const FLIPS = [undefined, `matrix(-1 0 0 1 ${W} 0)`, `matrix(1 0 0 -1 0 ${H})`, `matrix(-1 0 0 -1 ${W} ${H})`];
 
 /** The background for a season's cards, in the car's second color. */
-export function SetDesign({ year, color, kind }) {
+export function SetDesign({ year, color, kind, name, faint }) {
   const n = ((year % (COUNT * 4)) + COUNT * 4) % (COUNT * 4);
   const i = n % COUNT;
   return (
-    <svg className="tcard-design" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" fill={color} stroke={color} strokeWidth="0" aria-hidden="true">
-      {OWN[kind] ? OWN[kind](year) : <g transform={FLIPS[Math.floor(n / COUNT)]}>{PATTERNS[i % PATTERNS.length](Math.floor(i / PATTERNS.length))}</g>}
+    <svg className="tcard-design" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" fill={color} stroke={color} strokeWidth="0" opacity={faint ? 0.42 : undefined} aria-hidden="true">
+      {OWN[kind] ? OWN[kind](year, name) : <g transform={FLIPS[Math.floor(n / COUNT)]}>{PATTERNS[i % PATTERNS.length](Math.floor(i / PATTERNS.length))}</g>}
     </svg>
   );
 }

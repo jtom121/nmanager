@@ -986,6 +986,7 @@ def _load_state(state: dict):
     engine.migrate_placeholder_arca_schedule()
     engine.apply_late_cup_career_seeds()
     engine.fix_real_career_wins()
+    engine.fix_senior_retiree_stats()
     # Every driver's home state/country (added later; same value each load).
     engine.ensure_driver_homes()
     engine.normalize_family_links()

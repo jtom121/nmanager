@@ -108,6 +108,16 @@ SAVE_MAGIC_V2 = b"NMSAVE2\n"
 # a long league), which phones couldn't spare.
 SAVE_MAGIC = b"NMSAVE3\n"
 SAVE_FORMAT = "nmanager-save"
+# An exported league whose finished seasons are kept in pieces: a line of
+# JSON saying how long each piece is, then the pieces (see engine-worker.js).
+BUNDLE_MAGIC = b"NMSAVE4\n"
+
+# (Browser version, set by browser_runtime) Finished seasons never change, so
+# they're stored once, in pieces every save of the league shares.
+# SPLIT_STATE(state) -> (the rest of the state, {"archive": [...], ...});
+# JOIN_STATE(payload) puts the pieces back in payload["state"].
+SPLIT_STATE = None
+JOIN_STATE = None
 
 
 class _ZlibWriter:
@@ -266,6 +276,52 @@ def read_state_file(path) -> dict:
             raise ValueError("Not an NManager save file.")
     if not isinstance(payload, dict) or not isinstance(payload.get("state"), dict):
         raise ValueError("Not an NManager save file.")
+    return payload
+
+
+def read_state_head(path) -> dict:
+    """What a save file says about itself, without reading the league."""
+    with open(path, "rb") as f:
+        if f.read(len(SAVE_MAGIC)) != SAVE_MAGIC:
+            return {}
+        entry = _PlainDataUnpickler(_ZlibReader(f)).load()
+    return entry[1] if isinstance(entry, tuple) and entry[0] == "head" else {}
+
+
+def read_bundle(path) -> dict:
+    """A NMSAVE4 export, put back together (its payload, like
+    read_state_file()'s)."""
+    import tempfile
+    with open(path, "rb") as f:
+        if f.read(len(BUNDLE_MAGIC)) != BUNDLE_MAGIC:
+            raise ValueError("Not an NManager save file.")
+        about = json.loads(f.readline())
+
+        def piece(size):
+            with tempfile.NamedTemporaryFile(delete=False) as t:
+                t.write(f.read(size))
+            try:
+                return read_state_file(t.name)
+            finally:
+                os.remove(t.name)
+        payload = piece(about["main"])
+        seasons = {}
+        for _digest, size in about["parts"]:
+            for name, past in piece(size)["state"].items():
+                seasons.setdefault(name, {}).update(past)
+    return join_seasons(payload, seasons)
+
+
+def join_seasons(payload, seasons):
+    """Put finished seasons ({var: {year: ...}}) back in a payload's state,
+    in the order they were in."""
+    live = payload["state"]
+    order = payload.get("archive_order") or {}
+    for name, past in seasons.items():
+        merged = {k: past[k] for k in order.get(name) or () if k in past}
+        merged.update(past)
+        merged.update(live.get(name) or {})
+        live[name] = merged
     return payload
 
 
@@ -465,14 +521,20 @@ def save_game_state(slot_name: str, live_state: dict, current_year: int, current
         save_game(slot_name, state_module.serialize_for_json(live_state), current_year, current_race)
         return
     os.makedirs(_saves_dir(), exist_ok=True)
-    write_state_file(_state_file(slot_name), {
-        "format": SAVE_FORMAT, "version": 2, "slot_name": slot_name,
-        "current_year": current_year, "current_race": current_race, "state": live_state,
-    })
+    about = {"format": SAVE_FORMAT, "version": 2, "slot_name": slot_name, "current_year": current_year, "current_race": current_race}
+    if SPLIT_STATE is not None:
+        live_state, pieces = SPLIT_STATE(live_state)
+        about.update(pieces)
+    write_state_file(_state_file(slot_name), {**about, "state": live_state})
     try:
         os.remove(_save_file(slot_name))  # an older JSON save under this name
     except OSError:
         pass
+    list_save(slot_name, current_year, current_race)
+
+
+def list_save(slot_name: str, current_year, current_race):
+    """(Browser version) Put a save on the Load list."""
     index = _read_index()
     index[slot_name] = {"current_year": current_year, "current_race": current_race,
                         "updated_at": datetime.now(timezone.utc).isoformat()}
@@ -490,7 +552,8 @@ def load_game_state(slot_name: str) -> Optional[dict]:
     save). Reads older JSON saves too."""
     from app.simulation import state as state_module
     if _files_on() and os.path.exists(_state_file(slot_name)):
-        return read_state_file(_state_file(slot_name))["state"]
+        payload = read_state_file(_state_file(slot_name))
+        return (JOIN_STATE(payload) if payload.get("archive") else payload)["state"]
     loaded = load_game(slot_name)
     if loaded is None:
         return None
@@ -530,7 +593,9 @@ def import_save_file(slot_name: str, path: str) -> dict:
     from app.simulation import state as state_module
     with open(path, "rb") as f:
         head = f.read(len(SAVE_MAGIC))
-    if head in (SAVE_MAGIC, SAVE_MAGIC_V2):
+    if head == BUNDLE_MAGIC:
+        live = read_bundle(path)["state"]
+    elif head in (SAVE_MAGIC, SAVE_MAGIC_V2):
         payload = read_state_file(path)  # checks it's a readable save
         live = payload["state"]
     elif head[:1] == b"{":

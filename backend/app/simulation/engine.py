@@ -24259,6 +24259,48 @@ def top_up_lower_series_full_time_fields():
 DRIVER_CHILD_MIN_BIRTH_YEAR = 2028
 
 
+# Drivers' kids: as a group no better than any other prospect. A parent who
+# was good in Cup helps a little; one who never got there, the other way.
+CHILD_RATING_AT_16 = (12, 20)      # how far below his potential he starts
+CHILD_HOME_SERIES_CHANCE = 80      # %: an international driver's kid starts in their series there
+
+
+def child_potential_nudge(parent_name):
+    """What a driver's own career adds to (or takes off) his kid's potential."""
+    stats = career_stats.get(parent_name) or (retired_record_of(parent_name) or {}).get("stats") or {}
+    if stats.get("championships"):
+        return 2
+    wins, starts = stats.get("wins") or 0, stats.get("starts") or 0
+    if wins >= 10:
+        return 1
+    if wins:
+        return 0
+    return -1 if starts >= 100 else -2
+
+
+def roll_child_ratings(parent_name):
+    """(rating at 16, potential): the potential a new prospect would have,
+    nudged by the parent's career."""
+    roll = random.randint(1, 100)
+    skill = random.randint(80, 86) if roll <= 5 else random.randint(75, 81) if roll <= 25 else random.randint(68, 76)
+    age = random.randint(18, 22)
+    headroom = (24 - age) * random.uniform(0.6, 3.0) + random.uniform(-1, 4)
+    potential = int(max(60, min(97, round(skill + headroom + child_potential_nudge(parent_name)))))
+    return max(50, min(74, potential - random.randint(*CHILD_RATING_AT_16))), potential
+
+
+def child_home_series(father):
+    """The International Series an international driver's kid would start in:
+    his parent's, or the one for their country. None if it isn't running."""
+    country = get_driver_home(father.get("name", "")).split(", ")[-1] if get_driver_home(father.get("name", "")) else "USA"
+    if country == "USA":
+        return None
+    running = [k for k in INTL_SERIES_KEYS if is_series_enabled(k) and series_enabled_next_season(k)]
+    if father.get("series_only") in running:
+        return father["series_only"]
+    return next((k for k in running if country in extra_series_countries(k) or ("Europe" in extra_series_countries(k) and country in EUROPEAN_COUNTRY_WEIGHTS)), None)
+
+
 def maybe_generate_driver_sons(chance=6, jr_chance=5, min_year=None):
     """Each offseason (from min_year onward: 2044, so every son is born
     2028 or later), any active driver age 37+
@@ -24308,7 +24350,10 @@ def maybe_generate_driver_sons(chance=6, jr_chance=5, min_year=None):
             # name (e.g. "Smith") could otherwise go years without ever
             # successfully generating a son, purely from bad luck on a
             # single roll.
-            alt_options = [n for n in PROSPECT_FIRST_NAMES if n != first_name] or PROSPECT_FIRST_NAMES
+            home = get_driver_home(father_name) or ""
+            country = home.split(", ")[-1] if ", " in home else "USA"
+            names = PROSPECT_FIRST_NAMES if country == "USA" else nationality_name_pool(country, home.split(", ")[0])[0]
+            alt_options = [n for n in names if n != first_name] or list(names)
             random.shuffle(alt_options)
             for alt_first in alt_options:
                 candidate = f"{alt_first} {last_name}".strip()
@@ -24319,25 +24364,33 @@ def maybe_generate_driver_sons(chance=6, jr_chance=5, min_year=None):
         if not son_name:
             continue  # every plausible name for this last name is already taken
 
-        skill = random.randint(58, 78)
+        skill, potential = roll_child_ratings(father_name)
         son = {
             "name": son_name,
             "age": 16,
             "skill": skill,
+            "potential": potential,
             "consistency": random.randint(60, 90),
             "aggression": random.randint(60, 95),
-            "intermediate": max(60, skill + random.randint(-5, 8)),
-            "short_track": max(60, skill + random.randint(-5, 8)),
-            "superspeedway": max(60, skill + random.randint(-5, 8)),
-            "road_course": max(60, skill + random.randint(-10, 15)),
+            "intermediate": max(50, skill + random.randint(-5, 8)),
+            "short_track": max(50, skill + random.randint(-5, 8)),
+            "superspeedway": max(50, skill + random.randint(-5, 8)),
+            "road_course": max(50, skill + random.randint(-10, 15)),
             "manufacturer": father.get("manufacturer", "Chevrolet"),
             "team": "None",
             "contract_years": random.randint(1, 3),
             "father": father_name,
             "home": get_driver_home(father_name),
         }
-        assign_generated_prospect_team(son)
-        sign_child_with_parent_owned_team(son, father_name)
+        nationality = father.get("nationality")
+        if nationality:
+            son["nationality"] = nationality
+        home_series = child_home_series(father)
+        if home_series and not get_driver_owned_active_team(father_name) and random.randint(1, 100) <= CHILD_HOME_SERIES_CHANCE:
+            son["series_only"] = home_series   # (has to earn his way to the U.S.)
+        else:
+            assign_generated_prospect_team(son)
+            sign_child_with_parent_owned_team(son, father_name)
         prospects.append(son)
         all_names.add(son_name)
         existing_sons.add(father_name)
@@ -43524,15 +43577,41 @@ _senior_cache = {"key": None, "pool": {}}
 # (name, retired, born, number, wins, starts, titles, skill, home state).
 SENIOR_SERIES_REAL_RETIREES = [
     ("Kevin Harvick", 2023, 1975, "4", 60, 826, 1, 82, "California"),
-    ("Martin Truex Jr.", 2024, 1980, "19", 34, 700, 1, 84, "New Jersey"),
+    ("Martin Truex Jr.", 2024, 1980, "19", 34, 694, 1, 84, "New Jersey"),
     ("Kurt Busch", 2022, 1978, "45", 34, 776, 1, 80, "Nevada"),
-    ("Ryan Newman", 2021, 1977, "6", 18, 725, 0, 76, "Indiana"),
-    ("Aric Almirola", 2023, 1984, "10", 3, 470, 0, 74, "Florida"),
-    ("David Ragan", 2021, 1985, "38", 2, 547, 0, 70, "Georgia"),
-    ("Matt DiBenedetto", 2022, 1991, "21", 0, 260, 0, 71, "California"),
-    ("Landon Cassill", 2021, 1989, "89", 0, 370, 0, 66, "Iowa"),
-    ("BJ McLeod", 2024, 1983, "78", 0, 130, 0, 62, "Florida"),
+    ("Ryan Newman", 2021, 1977, "6", 18, 733, 0, 76, "Indiana"),
+    ("Aric Almirola", 2023, 1984, "10", 3, 460, 0, 74, "Florida"),
+    ("David Ragan", 2021, 1985, "38", 2, 477, 0, 70, "Georgia"),
+    ("Matt DiBenedetto", 2022, 1991, "21", 0, 248, 0, 71, "California"),
+    ("Landon Cassill", 2021, 1989, "89", 0, 343, 0, 66, "Iowa"),
+    ("BJ McLeod", 2024, 1983, "78", 0, 152, 0, 62, "Florida"),
 ]
+# The rest of their real Cup careers (Wikipedia and Racing-Reference), and
+# the start counts older versions had for them.
+SENIOR_RETIREE_STATS = {
+    "Kevin Harvick": {"top5": 251, "top10": 444, "laps_led": 16058},
+    "Martin Truex Jr.": {"top5": 147, "top10": 291, "laps_led": 12747},
+    "Kurt Busch": {"top5": 161, "top10": 339, "laps_led": 10292},
+    "Ryan Newman": {"top10": 268},
+    "Aric Almirola": {"top5": 30, "top10": 96, "laps_led": 1147},
+    "David Ragan": {"top5": 16, "top10": 43, "laps_led": 171},
+    "Matt DiBenedetto": {"top5": 9, "top10": 31, "laps_led": 334},
+    "Landon Cassill": {"top5": 2, "top10": 2, "laps_led": 68},
+    "BJ McLeod": {"top10": 2},
+}
+
+
+def fix_senior_retiree_stats():
+    """Leagues from before those were in: until then these drivers had no top
+    10s to their name (and led the Razzies' list of drivers without one)."""
+    if not any(r.get("senior_seed") for r in retired_drivers_history):
+        return
+    starts = {row[0]: row[5] for row in SENIOR_SERIES_REAL_RETIREES}
+    for record in retired_drivers_history:
+        name = record.get("name")
+        stats = record.get("stats")
+        if record.get("senior_seed") and name in SENIOR_RETIREE_STATS and isinstance(stats, dict) and "top10" not in stats:
+            stats.update(SENIOR_RETIREE_STATS[name], starts=starts[name])
 
 
 def ensure_senior_real_retirees():
@@ -43548,7 +43627,7 @@ def ensure_senior_real_retirees():
             "age": retired - born, "last_number": number, "home": f"{state_name}, USA", "gender": "male",
             "skill": skill, "consistency": 80, "aggression": 75, "intermediate": skill, "short_track": skill,
             "superspeedway": skill - 2, "road_course": skill - 4, "manufacturer": "Chevrolet",
-            "stats": {"starts": starts, "wins": wins, "championships": titles},
+            "stats": {"starts": starts, "wins": wins, "championships": titles, **SENIOR_RETIREE_STATS.get(name, {})},
             "senior_seed": True,
         })
 

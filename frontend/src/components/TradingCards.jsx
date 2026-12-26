@@ -12,18 +12,33 @@ import flags from '../flags/flags.webp';
 
 const KIND_LABELS = { base: 'CUP SERIES', team: 'TEAM', win: 'RACE WINNER', pole: 'POLE WINNER', exh: 'EXHIBITION', mile: 'MILESTONE', mpd: 'MOST POPULAR', moment: 'MOMENT', champ: 'CHAMPION', hof: 'HALL OF FAME',
   jewels: 'CROWN JEWELS', maker: 'MANUFACTURER', throw: 'THROWBACK', prospect: 'TOP PROSPECT', home: 'HOMETOWN', fam: 'FAMILY TIES', final: 'FINAL SEASON',
-  king: 'TRACK KING', record: 'RECORD BREAKER', rivals: 'RIVALS', upset: 'UPSET', dynasty: 'DYNASTY', journey: 'CAREER JOURNEY', paint: 'PAINT SCHEME' };
+  king: 'TRACK KING', record: 'RECORD BREAKER', rivals: 'RIVALS', upset: 'UPSET', dynasty: 'DYNASTY', journey: 'CAREER JOURNEY', paint: 'PAINT SCHEME', patriot: 'PATRIOTIC' };
 const kindLabel = (card) => (card.series ? card.series.toUpperCase() : KIND_LABELS[card.kind]);
 
 export const cardPrice = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : `$${Number(v || 0).toFixed(2)}`);
 
 const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
 
+// Where each digit's ink sits in Inter Tight's extra bold italic, in em:
+// [width, left edge, right edge]. A 1 or a 7 leans well to one side of its
+// own space, so a number is centered by its ink instead.
+const DIGITS = [[0.681, 0.038, 0.671], [0.417, 0.065, 0.452], [0.61, -0.006, 0.613], [0.639, 0.02, 0.625], [0.662, 0.005, 0.634],
+  [0.633, 0.03, 0.633], [0.649, 0.038, 0.648], [0.563, 0.024, 0.621], [0.654, 0.018, 0.64], [0.649, 0.031, 0.642]];
+const TRACKING = -0.05;   // (.tcard-number's letter-spacing)
+function inkShift(number) {
+  const digits = String(number).split('').map((d) => DIGITS[d]);
+  if (!digits.length || digits.some((d) => !d)) return 0;
+  const width = digits.reduce((w, d) => w + d[0] + TRACKING, 0);
+  const last = digits[digits.length - 1];
+  const right = width - TRACKING - last[0] + last[2];
+  return width / 2 - (digits[0][1] + right) / 2;
+}
+
 function CarNumber({ car, size }) {
   const c = cleanColors(car.colors) || {};
   // A number the color of its own outline gets the background's instead.
   const outline = same(c.border, c.text) ? c.bg : c.border;
-  return <span className="tcard-number" style={{ color: c.text, WebkitTextStrokeColor: outline, fontSize: size }}>{car.number ?? '?'}</span>;
+  return <span className="tcard-number" style={{ color: c.text, WebkitTextStrokeColor: outline, fontSize: size, transform: `translateX(${inkShift(car.number ?? '').toFixed(3)}em)` }}>{car.number ?? '?'}</span>;
 }
 
 // Marker ink: rough edges and a few dry streaks.
@@ -133,7 +148,7 @@ function LabeledCars({ card }) {
   const rows = Math.ceil(n / columns);
   const spare = columns * rows - n;
   return (
-    <div className="tcard-art tcard-labeled" style={{ gridTemplateColumns: `repeat(${columns}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)` }}>
+    <div className="tcard-art tcard-labeled" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
       {card.cars.map((car, i) => (
         <div key={i} style={{ background: car.colors?.bg, gridColumn: i === n - 1 && spare ? `span ${spare + 1}` : undefined }}>
           <CarNumber car={car} size={`${columns === 3 ? Math.min(20, 70 / rows) : columns === 2 ? 32 : 40}cqw`} />
@@ -176,7 +191,7 @@ function CardArt({ card }) {
   const digits = String(cars[0].number ?? '').length;
   return (
     <div className="tcard-art" style={{ background: c.bg }}>
-      <SetDesign year={card.year} kind={card.kind} color={alike(c.border, c.bg, 20) ? c.text : c.border} />
+      <SetDesign year={card.year} kind={card.kind} name={card.name} faint={card.kind === 'patriot' && same(c.text, c.border)} color={alike(c.border, c.bg, 20) ? c.text : c.border} />
       <CarNumber car={cars[0]} size={card.signature ? (digits > 2 ? '40cqw' : '56cqw') : digits > 2 ? '46cqw' : digits > 1 ? '64cqw' : '80cqw'} />
       {card.rookie && <span className="tcard-rookie">ROOKIE</span>}
       {card.badge && <span className="tcard-badge">{card.badge}</span>}
@@ -206,6 +221,18 @@ const FINISH_NAMES = { gold: 'GOLD', holo: 'HOLOGRAPHIC', auto: 'AUTOGRAPH' };
 /** What's printed at the top right: the kind of card, or its number out of how many. */
 const topLabel = (card) => (card.finish === 'auto' ? 'AUTOGRAPH' : card.serial ? <>{kindLabel(card)} <i>{card.serial}</i></> : kindLabel(card));
 
+/** The bottom of the back: the year, the collection, and which of its cards this is. */
+function CollectionMark({ year, place }) {
+  if (!place) return null;
+  return (
+    <div className="tcard-mark">
+      <span>{year}</span>
+      <span>{place.name}</span>
+      {place.number != null && <span>{place.number.toLocaleString()} of {place.total.toLocaleString()}</span>}
+    </div>
+  );
+}
+
 function CardBack({ card }) {
   return (
     <div className={cardClass(card)}>
@@ -217,13 +244,14 @@ function CardBack({ card }) {
           {card.back.lines.map((l) => <div key={l.label}><dt>{l.label}</dt><dd>{l.value}</dd></div>)}
         </dl>
         {card.back.text && <p className="tcard-text">{card.back.text}</p>}
+        <CollectionMark year={card.year} place={card.back.collection} />
       </div>
     </div>
   );
 }
 
 // The side of a card you see before it's turned over.
-function CardCover({ year }) {
+function CardCover({ year }) {   // (a pack can mix seasons)
   return (
     <div className="tcard cover">
       <div className="tcard-stock"><div className="tcard-art"><SetDesign year={year} color="#3a3427" /><span>{year}</span></div></div>

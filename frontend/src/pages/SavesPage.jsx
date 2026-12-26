@@ -187,12 +187,11 @@ export default function SavesPage() {
     setImportError(null);
     setImportDone(null);
     try {
-      const bytes = await file.arrayBuffer();
       const base = (file.name.replace(/(\.nmsave)?(\.json)?$/i, '') || 'Imported League').trim();
       const taken = new Set((saves || []).map((x) => x.slot_name));
       let name = base;
       for (let n = 2; taken.has(name); n += 1) name = `${base} (${n})`;
-      await api.importSave(name, bytes);
+      await api.importSave(name, file);
       setImportDone(name);
       refetch();
     } catch (err) {
