@@ -624,7 +624,7 @@ def _prospect_series_label(p):
     key = p.get("series_only")
     if key:
         return engine.get_series_name(key)
-    return engine.get_lower_series_name(p.get("skill", 0))
+    return engine.get_driver_lower_series(p.get("name")) or "No ride"
 
 
 def api_view_free_agents():
@@ -6130,7 +6130,7 @@ def _team_prospect_rows(team_data):
         elif series_key in engine.LOWER_SERIES_KEYS:
             series = engine.LOWER_SERIES_LABELS[series_key]
         else:
-            series = engine.get_lower_series_name(p.get("skill", 0))
+            series = engine.get_driver_lower_series(name) or "No ride"
         has_number = engine.has_car_number(number)
         rows.append({
             "name": name,
@@ -9349,11 +9349,67 @@ COMMISSIONER_RULE_KEYS = {
 }
 
 
+def defunct_series_keys():
+    """Series the player switched off after they'd crowned a champion in this
+    league (the Olympics' medals have a page of their own)."""
+    off = [k for k in engine.ALL_LOWER_SERIES_KEYS if not engine.is_series_enabled(k) and not engine.is_olympics(k)]
+    return [k for k in off if any(isinstance(y, int) and rows and engine._lower_series_season_done(k, y)
+                                  for y, rows in (engine.lower_series_standings_dict(k) or {}).items())]
+
+
+def api_misc_defunct_series():
+    """The champions of every defunct series, newest first: the league's own
+    seasons, then (National, Truck, ARCA) the real-life ones before it."""
+    out = []
+    for key in defunct_series_keys():
+        by_year = {}
+        real = {}
+        if key in ("national", "truck"):
+            real = {y: [data[key]] for y, data in engine.REAL_LIFE_CHAMPIONS.items() if data.get(key)}
+        elif key == "arca":
+            real = engine.REAL_LIFE_ARCA_CHAMPIONS
+        for year, champs in real.items():
+            if not engine.is_real_life_history_year(year):
+                continue
+            number, name = champs[0][0], champs[0][1]
+            by_year[year] = {"year": year, "driver": name, "number": number,
+                             "number_colors": engine.real_life_champion_number_colors(year, name, number, key),
+                             "wins": champs[0][2] if len(champs[0]) > 2 and isinstance(champs[0][2], int) else None,
+                             "points": None, "real_life": True}
+        seasons = 0
+        titles = {name: by.get(key) or [] for name, by in engine.series_champions_by_driver().items()}
+        champion_of = {y: name for name, ys in titles.items() for y in ys}
+        for year, rows in (engine.lower_series_standings_dict(key) or {}).items():
+            if not isinstance(year, int) or not rows or not engine._lower_series_season_done(key, year):
+                continue
+            name = champion_of.get(year) or engine.get_lower_series_champion(key, year=year)
+            if not name or name == "N/A":
+                continue
+            seasons += 1
+            row = rows.get(name) or {}
+            by_year[year] = {"year": year, "driver": name, "number": row.get("number"),
+                             "number_colors": row.get("number_colors"), "wins": row.get("wins"),
+                             "points": row.get("points"), "real_life": False}
+        champions = [by_year[y] for y in sorted(by_year, reverse=True)]
+        if not seasons:
+            continue
+        count = {}
+        for c in champions:
+            count[c["driver"]] = count.get(c["driver"], 0) + 1
+        most = max(count.values())
+        ran = [c["year"] for c in champions if not c["real_life"]]
+        out.append({"key": key, "name": engine.get_series_name(key), "first": min(by_year), "last": max(ran), "seasons": seasons,
+                    "most_titles": {"titles": most, "drivers": sorted(n for n, k in count.items() if k == most)} if most > 1 else None,
+                    "champions": champions})
+    return out
+
+
 def api_series_info():
     """Every series' name and whether it runs this season (and any change
     waiting for next season)."""
     rows = []
     editor_keys = {o["key"] for o in engine.editor_series_options()}
+    defunct = set(defunct_series_keys())
     for key in engine.SERIES_KEYS:
         extra = engine.extra_series_defs.get(key) or {}
         has_history = key == "cup" or any((engine.lower_series_standings_dict(key) or {}).values())
@@ -9376,6 +9432,8 @@ def api_series_info():
             "can_disable": key != "cup",
             # Has it ever raced in this save (its stats stay on driver pages).
             "has_history": has_history,
+            # Switched off after crowning a champion here (Misc. Stats).
+            "defunct": key in defunct,
             "can_delete": bool(extra) and not extra.get("builtin") and not engine.extra_series_has_raced(key),
             "roster_editable": bool(extra) and engine.extra_series_roster_editable(key),
             # A driver can be put in it from the Editor.

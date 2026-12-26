@@ -260,11 +260,17 @@ async function storeSaveFiles() {
 }
 
 const OUT_OF_MEMORY_NOTE = 'The game ran out of memory. Close and reopen the app: your saves are safe.';
+// Silly Season changes the whole league at once: it's stored before the
+// recap goes to the page, so a phone that gives out while showing it still
+// reopens in the new season. Each step is noted for the page (client.js).
+const STORE_BEFORE_REPLY = new Set(['/api/silly-season/run']);
+const step = (name) => post({ type: 'step', step: name });
+
 function crashed(err) {
   broken = true;
   clearTimeout(persistTimer);
   console.warn('The engine stopped:', err);
-  status('error', OUT_OF_MEMORY_NOTE);
+  status('error', `${OUT_OF_MEMORY_NOTE}\n\n(${String((err && err.message) || err).slice(0, 300)})`);
 }
 
 // One request at a time, in order (some need a save file fetched first).
@@ -298,6 +304,22 @@ async function dispatch(msg) {
         let slot = '';
         try { slot = JSON.parse(msg.body || '{}').slot_name || ''; } catch (err) { slot = ''; }
         await replyOnceStored(msg.id, handleRequest(msg, true), slot);
+        return;
+      }
+      if (msg.method === 'POST' && STORE_BEFORE_REPLY.has(path)) {
+        step('running');
+        const text = handleRequest(msg, true);
+        if (text === null) return; // (already answered)
+        step('storing');
+        try {
+          await storeSaveFiles(); // the autosave first, so both aren't in memory at once
+          while (syncing) await new Promise((done) => setTimeout(done, 50));
+          await persistNow();
+        } catch (err) {
+          console.warn(err);
+        }
+        step('showing');
+        post({ type: 'response', id: msg.id, text });
         return;
       }
       handleRequest(msg);

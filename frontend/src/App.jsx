@@ -23,7 +23,7 @@ import HistoryPage from './pages/HistoryPage';
 import TrophyCasePage from './pages/TrophyCasePage';
 import SavesPage from './pages/SavesPage';
 import SettingsPage from './pages/SettingsPage';
-import { getEngineStatus, onEngineStatus, onAppUpdate, applyAppUpdate } from './api/client';
+import { getEngineStatus, onEngineStatus, onAppUpdate, applyAppUpdate, lastStop, clearLastStop } from './api/client';
 
 function RequireLeague({ children }) {
   const { hasActiveLeague, checking } = useGame();
@@ -146,12 +146,30 @@ function UpdateBanner() {
   );
 }
 
+// The app closed during Silly Season last time: say where, and what to do.
+const STOPPED = {
+  running: ['while Silly Season was running', "Your league is safe. It's back before Silly Season, so you can run it again."],
+  storing: ['while the new season was being stored', 'Your league is safe. If it\'s still last season, run Silly Season again.'],
+  showing: ['while showing the recap', 'Silly Season is done and your league is safe. The recap is under History > Silly Seasons.'],
+};
+function StoppedBanner() {
+  const [stop, setStop] = React.useState(lastStop());
+  if (!STOPPED[stop]) return null;
+  return (
+    <div className="update-banner">
+      <span>NManager closed {STOPPED[stop][0]}. {STOPPED[stop][1]}</span>
+      <button className="cta secondary" onClick={() => { clearLastStop(); setStop(null); }}>OK</button>
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <EngineGate>
       <GameProvider>
         <HashRouter>
           <UpdateBanner />
+          <StoppedBanner />
           <AppRoutes />
           <ManufacturerModalHost />
         </HashRouter>

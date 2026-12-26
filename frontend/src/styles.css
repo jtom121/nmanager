@@ -1264,7 +1264,7 @@ tr.event-new td{ animation: event-reveal 0.6s ease-out; }
 @media (max-width: 900px){
   .recap-board{ padding: 1rem; }
   .recap-title{ font-size: 2.2rem; }
-  .recap-columns{ column-count: 1; }
+  .recap-columns{ columns: auto; column-rule: none; }
   .recap-section-title{ font-size: 1.5rem; }
   .recap-champion{ grid-template-columns: minmax(6.5rem, 9rem) auto 1fr; font-size: 1.1rem; }
   .recap-card-headline{ font-size: 1.1rem; }

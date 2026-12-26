@@ -63,6 +63,8 @@ const MISC_TABS = [
   'Olympic Medals',
   // Last
   'Razzies',
+  // Always at the very bottom, and only when there is one
+  'Defunct Series',
 ];
 
 // The Olympics (NMBeta 0.0.5.5): the medal table by country, each Games'
@@ -2013,6 +2015,51 @@ function DuelWinners() {
   );
 }
 
+// Series switched off in the Commissioner after they'd crowned a champion.
+function DefunctSeries() {
+  const { data, error, loading, refetch } = useApiData(() => api.historyMiscDefunctSeries(), []);
+  const [dir, setDir] = useYearSort();
+  const { openDriver, Modals } = useNameCardModals();
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data || data.length === 0) return <EmptyState>No series have been shut down.</EmptyState>;
+  return (
+    <div>
+      <YearSortToggle dir={dir} onChange={setDir} />
+      {data.map((s) => (
+        <div key={s.key} style={{ marginBottom: '1.75rem' }}>
+          <div className="section-heading" style={{ fontSize: '1.1rem' }}>{s.name.toUpperCase()}</div>
+          <p className="muted" style={{ marginTop: 0, fontSize: '0.9rem' }}>
+            {s.first === s.last ? s.first : `${s.first}–${s.last}`}
+            {s.most_titles && (
+              <> · Most titles: {s.most_titles.drivers.map((n, i) => (
+                <React.Fragment key={n}>{i > 0 && ', '}<DriverNameLink name={n} onOpen={openDriver} /></React.Fragment>
+              ))} ({s.most_titles.titles})</>
+            )}
+          </p>
+          <div className="table-scroll">
+            <SortTable className="freeze-year">
+              <thead><tr><th>Year</th><th>#</th><th>Champion</th><th>Wins</th><th>Points</th></tr></thead>
+              <tbody>
+                {sortByYear(s.champions, dir).map((c) => (
+                  <tr key={c.year}>
+                    <td>{c.year}</td>
+                    <NumberCell number={c.number} colors={c.number_colors} driver={c.driver} />
+                    <td><DriverNameLink name={c.driver} onOpen={openDriver} /></td>
+                    <td>{c.wins ?? '—'}</td>
+                    <td>{c.points != null ? c.points.toLocaleString() : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </SortTable>
+          </div>
+        </div>
+      ))}
+      <Modals />
+    </div>
+  );
+}
+
 const MISC_COMPONENTS = {
   'Flips': Flips,
   'Photo Finishes': PhotoFinishes,
@@ -2046,6 +2093,7 @@ const MISC_COMPONENTS = {
   'Rookie Classes': RookieClasses,
   'Crown Jewels': CrownJewels,
   'Razzies': Razzies,
+  'Defunct Series': DefunctSeries,
   'Schedule Changes': ScheduleChanges,
   'All-Star Winners': AllStarWinners,
   'Clash Winners': ClashWinners,
@@ -2191,7 +2239,7 @@ export default function MiscStats() {
     }).catch(() => {});
   }, []);
   const series = useSeriesInfo();
-  const tabs = MISC_TABS.filter((t) => (t !== 'Colleges' || (series.ready && series.enabled('college'))) && (!SPECIAL_TABS[t] || t === 'Manufacturers Challenge' || shownSpecial[SPECIAL_TABS[t]]));
+  const tabs = MISC_TABS.filter((t) => (t !== 'Colleges' || (series.ready && series.enabled('college'))) && (t !== 'Defunct Series' || (series.info?.series || []).some((s) => s.defunct)) && (!SPECIAL_TABS[t] || t === 'Manufacturers Challenge' || shownSpecial[SPECIAL_TABS[t]]));
   const [tab, setTab] = useState(MISC_TABS[0]);
   const [allSeries, setAllSeries] = useState(false);
   const Component = MISC_COMPONENTS[tab];

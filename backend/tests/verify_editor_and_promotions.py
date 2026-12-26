@@ -935,6 +935,7 @@ def check_seated_free_agents_are_repaired():
     if not any(r["driver"] == name for r in engine.get_lower_series_standings_rows("national")):
         print("FAILED: setup -- the corrupted state should have produced a National Series row.")
         return False
+    state.forget_live_check()   # (a real load is never the league already open)
     state.load_state(state.dump_state())
     if name in engine.free_agents or any(r["driver"] == name for r in engine.get_lower_series_standings_rows("national")):
         print("FAILED: loading a save with a seated free agent should remove them and their lower-series row.")

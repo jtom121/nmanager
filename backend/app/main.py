@@ -2247,6 +2247,14 @@ def history_misc_colleges():
         return api.api_misc_colleges()
 
 
+@app.get("/api/history/misc/defunct-series")
+def history_misc_defunct_series():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_misc_defunct_series()
+
+
 @app.get("/api/history/misc/most-popular-driver")
 def history_misc_most_popular_driver():
     require_active_game()

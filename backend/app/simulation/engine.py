@@ -344,7 +344,9 @@ def set_series_enabled(key, enabled):
     if series_toggle_applies_now():
         series_enabled[key] = enabled
         series_enabled_next.pop(key, None)
-        if enabled:
+        if current_race <= 0:
+            resettle_preseason(key if enabled else None)
+        elif enabled:
             prepare_enabled_series(key)
         return True
     if enabled == is_series_enabled(key):
@@ -367,6 +369,7 @@ def apply_pending_series_settings():
     for key, enabled in list((series_enabled_next or {}).items()):
         series_enabled[key] = bool(enabled)
     series_enabled_next.clear()
+    settle_drivers_without_series()
     for key in ALL_LOWER_SERIES_KEYS:
         if is_series_enabled(key):
             prepare_enabled_series(key)
@@ -4318,7 +4321,7 @@ def is_lower_series_only_driver(driver):
     team_data, seat = find_team_and_seat(name)
     if team_data and seat:
         return False
-    return get_driver_lower_series(name) is not None
+    return _rated_lower_series(name) is not None
 
 
 def had_strong_recent_lower_series_season(driver_name):
@@ -4815,7 +4818,377 @@ def ai_prospects():
     return [p for p in prospects if p.get("name") not in mine] if mine else list(prospects)
 
 
+# --- The ladder below ARCA, and series that aren't running (NMBeta 0.0.21.7) --
+# National, Truck, ARCA, then one rung of everything else: the ARCA regionals,
+# CARS, Modified, Dirt, W, EV, International and the player's own series.
+# Nobody belongs to a series that isn't running: its drivers look for a ride
+# in another one, and only get it if they're good enough. The rest are free
+# agents who race now and then, and are likelier to quit each year without a
+# ride. (College, Junior and Senior are age-based and not part of it.)
+NO_RIDE_MAX_RATING = 70            # this good, he's never without a series
+TRUCK_WITHOUT_ARCA_RATING = 57     # with ARCA off: good enough for Trucks
+NATIONAL_WITHOUT_TRUCK_RATING = 69 # with Trucks off: good enough for National
+NO_RIDE_QUIT_CHANCE = (30, 50, 70) # % by years without a ride
+NO_RIDE_ENTRIES_PER_RACE = (0, 2)
+LADDER_SWITCH_CHANCE = {True: 4, False: 15}   # % a year to try another series of the rung (full-timer, part-timer)
+
+
+def running_top_series(key, skill, running=None):
+    """Where a driver rated for National, Trucks or ARCA races: there, or
+    (it isn't running) the nearest one he's good enough for. None if none."""
+    running = running or is_series_enabled
+    if running(key):
+        return key
+    skill = skill or 0
+    if key == "national":
+        return "truck" if running("truck") else "arca" if running("arca") else None
+    if key == "truck":
+        if skill >= NATIONAL_WITHOUT_TRUCK_RATING and running("national"):
+            return "national"
+        return "arca" if running("arca") else None
+    if skill >= TRUCK_WITHOUT_ARCA_RATING and running("truck"):
+        return "truck"
+    return None
+
+
 def get_driver_lower_series(name):
+    """The series a prospect or free agent races in now (its label), or None:
+    not one of them, or without a ride in any series that's running."""
+    label = _rated_lower_series(name)
+    if label is None:
+        return None
+    key = LOWER_SERIES_KEY_BY_LABEL.get(label)
+    if key in LOWER_SERIES_KEYS:
+        source = get_lower_series_source(name) or {}
+        skill = source.get("skill", 0) or 0
+        if source.get("no_ride") and skill < NO_RIDE_MAX_RATING:
+            return None
+        if is_series_enabled(key):
+            return label
+        key = running_top_series(key, skill)
+        return LOWER_SERIES_LABELS[key] if key else None
+    if key and not is_series_enabled(key):
+        return None
+    return label
+
+
+def is_ladder_series(key):
+    """One of the rung below ARCA (not the age-based series, or the ones
+    you're invited to)."""
+    if key == "ev":
+        return True
+    return (key in (extra_series_defs or {}) and not is_tournament(key)
+            and extra_series_roster(key) not in ("senior", "iroc", "college"))
+
+
+def ladder_series_open(next_year=False):
+    """The U.S. series of that rung that take drivers from elsewhere."""
+    running = series_enabled_next_season if next_year else is_series_enabled
+    return [k for k in EXTRA_SERIES_KEYS if is_ladder_series(k) and running(k) and not is_international_series(k)]
+
+
+class _LadderRides:
+    """Who's good enough for what, while drivers look for rides."""
+
+    def __init__(self, keys, year):
+        self.keys, self.year = keys, year
+        self.levels, self.mixes, self.top = {}, {}, {}
+        for k in keys:
+            self.levels[k] = sorted((s.get("skill", 0) for s in get_extra_series_pool(k).values()
+                                     if isinstance(s, dict) and s.get("age", 99) >= EXTRA_SERIES_MIN_AGE), reverse=True)
+            self.mixes[k] = extra_series_track_mix(k)
+
+    def top_ride(self, src, sign=True):
+        """'national'/'truck'/'arca' if he'd race there full-time."""
+        rated = LOWER_SERIES_KEY_BY_LABEL.get(classify_lower_series_driver(src), "arca")
+        first = running_top_series(rated, src.get("skill", 0))
+        if not first:
+            return None
+        for key in LOWER_SERIES_KEYS[LOWER_SERIES_KEYS.index(first):]:
+            if not is_series_enabled(key):
+                continue
+            if key not in self.top:
+                self.top[key] = sorted((s.get("skill", 0) for s in _lower_series_candidate_entries(key).values()
+                                        if s.get("age", 99) >= 18), reverse=True)
+            if self._fits(self.top[key], season_full_time_slots(key, self.year), src, sign):
+                return key
+        return None
+
+    @staticmethod
+    def _fits(levels, rides, src, sign=True):
+        skill = src.get("skill", 0)
+        if len(levels) >= rides and skill <= levels[rides - 1]:
+            return False
+        if sign:
+            levels.append(skill)
+            levels.sort(reverse=True)
+        return True
+
+    def ladder_ride(self, name, src, rng, leaving=None, must=False):
+        """The series of the rung that suits him best and would have him:
+        by his ratings at its tracks, his home region and its open rides."""
+        best = None
+        for k in self.keys:
+            if k == leaving or not series_driver_allowed(k, src, EXTRA_SERIES_MIN_AGE):
+                continue
+            rides = extra_series_full_time_target(k, self.year)
+            if not must and not self._fits(self.levels[k], rides, src, sign=False):
+                continue
+            skill = src.get("skill", 50)
+            if k == "dirt":
+                at_home = get_lower_series_track_skill(src, DIRT_TRACK_TYPE)
+            else:
+                at_home = sum(share * (src.get(t) or skill) for t, share in self.mixes[k].items())
+            score = (at_home - skill) * 0.5 + rng.uniform(0, 8) + 6 * max(0, rides - len(self.levels[k])) / max(1, rides)
+            if _regional_home_keys(name, src, [k]):
+                score += 6
+            if best is None or score > best[0]:
+                best = (score, k)
+        if not best:
+            return None
+        self.levels[best[1]].append(src.get("skill", 0))
+        self.levels[best[1]].sort(reverse=True)
+        return best[1]
+
+
+def _to_open_market(src):
+    """A driver leaving a series of the rung at 25+ is a free agent."""
+    name = src["name"]
+    if src.get("is_player") or src.get("age", 0) < 25:
+        return
+    if any(p is src for p in prospects):
+        prospects[:] = [p for p in prospects if p is not src]
+        src.update(contract_years=0, former_prospect=True, team=None)
+        if not get_driver_data(name):
+            drivers.append(src)
+            ensure_driver_records(name)
+    if name not in free_agents:
+        free_agents.append(name)
+
+
+_CLOSED_FROM_FLAGS = ("series_only", "ev_only", "series_pin", "series_full_time")
+
+
+def _bring_drivers_back(seated):
+    """A series that's running again gets back its drivers who never found
+    another ride -- or, switched off and on in one preseason, all of them."""
+    for src in list(prospects) + [d for d in (get_driver_data(n) for n in list(free_agents)) if d]:
+        was = src.get("closed_from")
+        if not was or src["name"] in seated:
+            continue
+        key = was.get("key")
+        if not (key == "ev" or key in (extra_series_defs or {})):
+            if key in LOWER_SERIES_KEYS and is_series_enabled(key):
+                for flag in _CLOSED_FROM_FLAGS + ("no_ride", "signed_ride"):
+                    src.pop(flag, None)
+                src.update(was.get("flags") or {})
+                src.pop("closed_from", None)
+            continue
+        if not is_series_enabled(key):
+            continue
+        same = was.get("year") == current_year
+        if not same and not src.get("no_ride"):
+            continue
+        for flag in _CLOSED_FROM_FLAGS + ("no_ride", "signed_ride"):
+            src.pop(flag, None)
+        src.update(was.get("flags") or {})
+        src.pop("closed_from", None)
+        if not any(p is src for p in prospects):
+            # Back where the series keeps its drivers.
+            prospects.append(src)
+            drivers[:] = [d for d in drivers if d is not src]
+            while src["name"] in free_agents:
+                free_agents.remove(src["name"])
+            free_agent_unsigned_years.pop(src["name"], None)
+        if not same:
+            src["signed_ride"] = current_year
+
+
+def settle_drivers_without_series():
+    """Before a season (and when a series is switched on or off in the
+    preseason): everyone whose series isn't running, best first, looks for a
+    ride elsewhere. Returns {name: series key or None}."""
+    seated = get_cup_seat_holder_names()
+    _bring_drivers_back(seated)
+    looking = []
+    for src in list(prospects) + [d for d in (get_driver_data(n) for n in list(free_agents)) if d]:
+        name = src.get("name")
+        if not name or name in seated or src.get("road_ringer"):
+            continue
+        key = src.get("series_only") or ("ev" if src.get("ev_only") else None)
+        if key:
+            if is_ladder_series(key) and not is_series_enabled(key):
+                looking.append((src, key))
+        elif src.get("no_ride") or get_driver_lower_series(name) is None:
+            looking.append((src, None))
+    if not looking:
+        record_series_exits()
+        return {}
+    mine = set(player_dev_prospect_names())
+    rng = random.Random(f"ladder:{league_rng_key()}:{current_year}:{len(looking)}")
+    for src, key in looking:
+        if key or not src.get("no_ride"):
+            rated = None if key else LOWER_SERIES_KEY_BY_LABEL.get(_rated_lower_series(src["name"]))
+            if (src.get("closed_from") or {}).get("year") != current_year:
+                src["closed_from"] = {"key": key or rated, "year": current_year,
+                                      "flags": {f: src[f] for f in _CLOSED_FROM_FLAGS if f in src}}
+        if key:
+            src["former_series"] = key
+            for flag in ("series_only", "ev_only", "series_full_time"):
+                src.pop(flag, None)
+    # Counted without them: nobody's in anyone's way yet.
+    for src, _key in looking:
+        src["no_ride"] = src.get("no_ride") or current_year
+    rides = _LadderRides(ladder_series_open(), current_year)
+    placed = {}
+    for src, key in sorted(looking, key=lambda x: (-(x[0].get("skill", 0) or 0), x[0]["name"])):
+        name = src["name"]
+        must = name in mine or bool(src.get("is_player"))
+        if src.get("age", 0) < EXTRA_SERIES_MIN_AGE and not must:
+            src.pop("no_ride", None)   # too young for a full-time ride anyway: races part-time by his region
+            continue
+        top = rides.top_ride(src)
+        if not top and must and running_top_series(
+                LOWER_SERIES_KEY_BY_LABEL.get(classify_lower_series_driver(src), "arca"), src.get("skill", 0)):
+            top = "any"
+        if top:
+            src.pop("no_ride", None)
+            rated = running_top_series(LOWER_SERIES_KEY_BY_LABEL.get(_rated_lower_series(name) or "ARCA Series", "arca"), src.get("skill", 0))
+            if top == "any":
+                top = rated or "arca"
+            elif top != rated:
+                src["series_pin"] = top   # signed a rung below his rating
+            _to_open_market(src)
+        else:
+            top = rides.ladder_ride(name, src, rng) or (rides.ladder_ride(name, src, rng, must=True) if must else None)
+            if top:
+                src.pop("no_ride", None)
+                src.pop("series_pin", None)
+                src["series_only"] = top
+                src["signed_ride"] = current_year
+            elif must:
+                src.pop("no_ride", None)
+            else:
+                _to_open_market(src)
+        placed[name] = top
+    record_series_exits()
+    return placed
+
+
+def record_series_exits():
+    """The season's recap says where a closed series' drivers went (worked
+    out again whenever a series is switched on or off in the preseason)."""
+    season = silly_season_history.get(current_year - 1)
+    if season is None:
+        return
+    mark = f"isn't running in {current_year}."
+    season[:] = [ev for ev in season if not (isinstance(ev, dict) and ev.get("category") == "series_closed" and mark in str(ev.get("text")))]
+    closed = {}
+    for src in sorted(list(prospects) + [d for d in (get_driver_data(n) for n in free_agents) if d], key=lambda s: -(s.get("skill") or 0)):
+        was = src.get("closed_from") or {}
+        if was.get("year") == current_year and was.get("key") and not is_series_enabled(was["key"]):
+            dest = LOWER_SERIES_KEY_BY_LABEL.get(get_driver_lower_series(src["name"]) or "")
+            closed.setdefault(was["key"], {}).setdefault(dest, []).append(src["name"])
+    for key in [k for k in SERIES_KEYS if k in closed]:
+        went = closed[key]
+        parts = []
+        for dest in [k for k in SERIES_KEYS if k in went]:
+            names = went[dest]
+            shown = _join_list(names) if len(names) <= 4 else f"{', '.join(names[:3])} and {len(names) - 3} others"
+            parts.append(f"{shown} move{'s' if len(names) == 1 else ''} to the {get_series_name(dest)}")
+        alone = len(went.get(None) or [])
+        if alone:
+            parts.append(f"{alone} driver{'s are' if alone > 1 else ' is'} without a ride")
+        season.append({"category": "series_closed", "series": key, "text": f"The {get_series_name(key)} {mark} {'; '.join(parts)}."})
+
+
+def resettle_preseason(opened=None):
+    """A series was switched on or off before the season's first race: its
+    drivers come or go now, and the season's rides are handed out again."""
+    settle_drivers_without_series()
+    if opened in LOWER_SERIES_KEYS and count_lower_series_full_time_drivers(opened) < 0.7 * season_full_time_slots(opened):
+        top_up_lower_series_full_time_fields()   # (its regulars may be long gone)
+    for key in ladder_series_open():
+        _extra_state(key)["full_time"].pop(current_year, None)
+    for key in PART_TIME_SERIES:
+        _part_time_assignments_store(key).pop(current_year, None)
+        (lower_series_sidelined_drivers.get(current_year) or {}).pop(key, None)
+    for key in ALL_LOWER_SERIES_KEYS:
+        if is_series_enabled(key):
+            prepare_enabled_series(key)
+    assign_lower_series_season_numbers()
+
+
+def drivers_without_ride():
+    """{name: source} of the free agents and prospects no series took."""
+    out = {}
+    if not any(s.get("no_ride") for s in prospects) and not any(d.get("no_ride") for d in drivers):
+        return out
+    for src in list(prospects) + [d for d in (get_driver_data(n) for n in free_agents) if d]:
+        if src.get("no_ride") and not src.get("is_player") and get_driver_lower_series(src["name"]) is None:
+            out[src["name"]] = src
+    return out
+
+
+def one_off_entries(key, taken, min_age):
+    """Now and then a driver without a ride gets a one-off start."""
+    count = random.randint(*NO_RIDE_ENTRIES_PER_RACE)
+    if not count:
+        return {}
+    seated = get_cup_seat_holder_names()
+    pool = [(n, s) for n, s in sorted(drivers_without_ride().items())
+            if n not in taken and n not in seated and series_driver_allowed(key, s, min_age) and _driver_free_to_race(n)]
+    return dict(random.sample(pool, min(count, len(pool))))
+
+
+def retire_drivers_without_ride():
+    """Offseason: each year without a ride, more of them step away."""
+    mine, seated, quit = set(player_dev_prospect_names()), get_cup_seat_holder_names(), []
+    for name, src in sorted(drivers_without_ride().items()):
+        if name in mine or name in seated or src.get("age", 0) < 19:
+            continue
+        years = max(0, current_year - int(src.get("no_ride") or current_year))
+        if random.randint(1, 100) > NO_RIDE_QUIT_CHANCE[min(years, len(NO_RIDE_QUIT_CHANCE) - 1)]:
+            continue
+        if any(p is src for p in prospects):
+            prospects[:] = [p for p in prospects if p is not src]
+            add_retired_driver_record(src, reason="Stepped away from racing")
+        else:
+            retire_driver_from_free_agent_market(src)
+        quit.append(name)
+    return quit
+
+
+def switch_ladder_series():
+    """Offseason: a few drivers of the rung below ARCA try another of its
+    series, if it would have them. Most stay where they are."""
+    keys = ladder_series_open(next_year=True)
+    if len(keys) < 2:
+        return []
+    rng = random.Random(f"ladder-switch:{league_rng_key()}:{current_year}")
+    rides = _LadderRides(keys, current_year + 1)
+    mine, seated, moved = set(player_dev_prospect_names()), get_cup_seat_holder_names(), []
+    for key in keys:
+        if extra_series_roster(key) or not is_series_enabled(key):
+            continue
+        full_time = set(_extra_state(key)["full_time"].get(current_year) or [])
+        for name, src in sorted(get_extra_series_pool(key).items()):
+            if (name in mine or name in seated or src.get("is_player") or src.get("road_ringer") or src.get("series_only") != key
+                    or rng.randint(1, 100) > LADDER_SWITCH_CHANCE[name in full_time]):
+                continue
+            dest = rides.ladder_ride(name, src, rng, leaving=key)
+            if not dest:
+                continue
+            src["former_series"], src["series_only"], src["signed_ride"] = key, dest, current_year + 1
+            src.pop("series_full_time", None)
+            moved.append(name)
+            if name in full_time:
+                record_offseason_event("regional_move", f"{name} leaves the {get_series_name(key)} for the {get_series_name(dest)}.",
+                                       driver=name, series=key)
+    return moved
+
+
+def _rated_lower_series(name):
     """Rating-based lower series for a prospect OR free agent, looked up by
     name. Returns None if the name isn't a currently-known prospect or
     free agent (e.g. a full-time Cup driver, or nobody by that name).
@@ -5885,9 +6258,10 @@ def regional_teen_part_timers(key):
 def move_arca_surplus_to_regionals():
     """ARCA drivers (19+) without a full-time ride move to the regional
     series for their home region (else the one with the most room)."""
-    keys = _regional_series_open()
-    if not keys:
-        return []
+    regionals = _regional_series_open()
+    keys = regionals + [k for k in ladder_series_open(next_year=True) if k not in regionals and extra_series_roster(k) != "women"]
+    if not keys or not series_enabled_next_season("arca"):
+        return []   # (ARCA closing: settle_drivers_without_series() finds them rides)
     overflow = get_arca_overflow_part_timers()
     protected = set(opening_lower_series_tags()) | set(get_active_driver_names())
     # The Junior Series champion who just aged out gets his ARCA season.
@@ -5901,12 +6275,13 @@ def move_arca_surplus_to_regionals():
     for name in sorted(overflow, key=lambda n: ((overflow[n] or {}).get("skill", 0), n)):
         src = overflow[name] or {}
         if (name in protected or name in mine or src.get("is_player") or src.get("age", 0) < 18
-                or extra_series_of(src) or is_ev_specialist(src) or src.get("road_ringer")):
+                or (src.get("skill") or 0) >= NO_RIDE_MAX_RATING or extra_series_of(src) or is_ev_specialist(src) or src.get("road_ringer")):
             continue
         if random.randint(1, 100) > ARCA_TO_REGIONAL_CHANCE:
             continue
-        home_keys = _regional_home_keys(name, src, keys)
-        options = [k for k in (home_keys or keys) if sizes[k] < _regional_capacity(k)]
+        near = regionals if regionals and random.randint(1, 100) <= 75 else keys
+        home_keys = _regional_home_keys(name, src, near)
+        options = [k for k in (home_keys or near) if sizes[k] < _regional_capacity(k)]
         if not options:
             continue
         key = min(options, key=lambda k: (sizes[k] / _regional_capacity(k), k))
@@ -5970,6 +6345,9 @@ def promote_regional_drivers():
             moving.append(max(others, key=lambda n: (young[n].get("skill", 0), n)))
         for name in moving:
             src = pool[name]
+            if not running_top_series(LOWER_SERIES_KEY_BY_LABEL.get(classify_lower_series_driver(src), "arca"),
+                                      src.get("skill", 0), series_enabled_next_season):
+                continue   # nothing above is running
             src.pop("series_only", None)
             src.pop("series_full_time", None)
             src["former_series"] = key
@@ -6042,6 +6420,15 @@ def retire_sidelined_lower_series_prospects():
 
 
 def _lower_series_candidate_entries(series):
+    """_find_lower_series_candidates(), with the prospects looked up from one
+    index (this runs hundreds of times a season, over every driver)."""
+    if series in ("ev", "junior") or series in EXTRA_SERIES_KEYS:
+        return _find_lower_series_candidates(series)
+    with frozen_prospect_index():
+        return _find_lower_series_candidates(series)
+
+
+def _find_lower_series_candidates(series):
     """series: 'national', 'truck' or 'arca'. Everyone who races that series
     full-time (before guests, suspensions, injuries, age minimums, or the
     field-size cap are applied): prospects/free agents whose series
@@ -6102,7 +6489,9 @@ def _lower_series_candidate_entries(series):
         # Trucks), not every part-time Cup driver the way National works.
         for name in get_part_time_cup_drivers():
             d = get_driver_data(name)
-            if d and name not in entries and get_driver_lower_series(name) == "Truck Series":
+            if d and name not in entries and (
+                    get_driver_lower_series(name) == "Truck Series"
+                    or (not is_series_enabled("national") and _rated_lower_series(name) is None)):
                 entries[name] = d
     elif series == "arca":
         for name in get_part_time_cup_drivers():
@@ -6636,9 +7025,13 @@ def maybe_ev_standout_moves_on():
     if not picks or random.Random(f"{league_salt()}ev-standout:{year}").randint(1, 100) > 30:
         return None
     _pos, name, src = min(picks, key=lambda x: (x[0], x[1]))
+    dest = running_top_series(LOWER_SERIES_KEY_BY_LABEL[get_lower_series_name(src.get("skill", 60))], src.get("skill", 60),
+                              series_enabled_next_season)
+    if not dest:
+        return None
     src.pop("ev_only", None)
     src["former_series"] = "ev"
-    dest = get_lower_series_name(src.get("skill", 60))
+    dest = LOWER_SERIES_LABELS[dest]
     record_offseason_event("lower_series_promotion", f"{name} leaves the EV Series to race the {dest}.", driver=name, series="ev")
     return name
 
@@ -7349,6 +7742,15 @@ def build_lower_series_field(series):
             if name not in entries and random.randint(1, 100) <= chance and arca_part_timer_can_start(name):
                 entries[name] = source
                 points_part_timers.add(name)
+        for name, source in one_off_entries("arca", entries, 18).items():
+            entries[name] = source
+            points_part_timers.add(name)
+
+    if series == "truck" and not is_series_enabled("arca"):
+        # ARCA's not there to give the drivers without a ride their starts.
+        for name, source in one_off_entries("truck", entries, 18).items():
+            entries[name] = source
+            points_part_timers.add(name)
 
     # EV-only drivers sometimes race a road course in the series their
     # overall rating fits, part-time for points.
@@ -9194,7 +9596,7 @@ def update_lower_series_advancement():
             if source and get_driver_lower_series(row["driver"]) is not None:
                 source["national_series_since"] = next_year
 
-    for row in get_lower_series_standings_rows("truck", year=current_year):
+    for row in get_lower_series_standings_rows("truck", year=current_year) if series_enabled_next_season("national") else []:
         name = row["driver"]
         if not row.get("full_time", True):
             continue
@@ -9234,7 +9636,7 @@ def update_lower_series_advancement():
 
     # ARCA prospects (under 25) who win the title, finish top 3 in points or
     # win 3+ races move up to the Truck Series.
-    for row in get_lower_series_standings_rows("arca", year=current_year):
+    for row in get_lower_series_standings_rows("arca", year=current_year) if series_enabled_next_season("truck") else []:
         name = row["driver"]
         if not row.get("full_time", True):
             continue
@@ -38312,6 +38714,8 @@ def offseason():
     promote_regional_drivers()
     maybe_ev_standout_moves_on()
     move_arca_surplus_to_regionals()
+    switch_ladder_series()
+    retire_drivers_without_ride()
     retire_surplus_arca_prospects()
     retire_sidelined_lower_series_prospects()
     process_college_offseason()
@@ -41275,6 +41679,7 @@ def _pick_extra_full_timers(key, pool):
     the best of the rest."""
     target = extra_series_full_time_target(key)
     last = set((_extra_state(key)["full_time"].get(current_year - 1)) or [])
+    last |= {n for n in pool if (pool[n] or {}).get("signed_ride") == current_year}   # (signed for this season)
     if extra_series_roster(key) == "senior":
         # The biggest names first.
         def fame(n):
@@ -41792,6 +42197,8 @@ def build_extra_series_field(key):
                 continue
             if _extra_part_timer_can_start(key, name) and random.randint(1, 100) <= EXTRA_SERIES_PART_TIMER_ENTRY_CHANCE:
                 part_timers[name] = source
+    if not roster and not is_international_series(key):
+        part_timers.update(one_off_entries(key, set(regulars) | set(part_timers), EXTRA_SERIES_MIN_AGE))
     if roster == "women":
         # Women from the other series race part-time (Cup drivers: guests).
         guests = {}
@@ -41880,9 +42287,12 @@ def process_extra_series_drivers_offseason():
         if not candidates or rng.randint(1, 100) > INTL_MOVE_TO_US_CHANCE:
             continue
         best = max(candidates, key=lambda p: (p.get("skill", 0), p.get("name", "")))
+        target = running_top_series(LOWER_SERIES_KEY_BY_LABEL.get(get_lower_series_name(best.get("skill", 0)), "arca"),
+                                    best.get("skill", 0), series_enabled_next_season)
+        if not target:
+            continue
         best.pop("series_only", None)
         best["former_series"] = key
-        target = LOWER_SERIES_KEY_BY_LABEL.get(get_lower_series_name(best.get("skill", 0)), "arca")
         record_offseason_event(
             "international_move",
             f"{best.get('name')} leaves the {get_series_name(key)} to race the {get_series_name(target)}.",
@@ -47424,7 +47834,7 @@ def set_driver_series(name, key):
         if not any(p is source for p in prospects) and name not in free_agents:
             free_agents.append(name)
     old_extra = extra_series_of(source)
-    for flag in ("series_only", "ev_only", "series_pin"):
+    for flag in ("series_only", "ev_only", "series_pin", "no_ride", "closed_from"):
         source.pop(flag, None)
     if key == "ev":
         source["ev_only"] = True
@@ -47623,6 +48033,9 @@ def promote_from_feeder_series(next_year=None):
         if target == "arca" and tier == "champion" and not intl and source.get("skill", 0) >= 64 \
                 and random.Random(f"{league_salt()}feeder-jump:{current_year}:{key}").randint(1, 100) <= 15:
             target = "truck"
+        target = running_top_series(target, source.get("skill", 0), series_enabled_next_season)
+        if not target:
+            continue   # nothing above is running
         source.pop("series_only", None)
         source["feeder_promoted"] = True
         source["feeder_from"] = key
@@ -52530,7 +52943,7 @@ def process_college_offseason():
     for p in list(college_drivers()):
         name = p["name"]
         row = rows.get(name) or {}
-        if row.get("starts"):
+        if row.get("starts") or not is_series_enabled(COLLEGE_KEY):
             p["college_seasons"] = int(p.get("college_seasons") or 0) + 1
         seasons = int(p.get("college_seasons") or 0)
         wins = int(row.get("wins") or 0)
@@ -52584,6 +52997,8 @@ def _college_signs_development_deal(p, seasons, rng):
     # Only the very best go straight to Trucks (a weaker Truck newcomer
     # would sit the season out without a ride); the rest race ARCA.
     target = "truck" if p.get("skill", 0) >= COLLEGE_TRUCK_SKILL else "arca"
+    above = running_top_series(target, p.get("skill", 0), series_enabled_next_season)
+    target = above or target
     p["series_pin"] = target
     p["college_pin_until"] = current_year + 1   # his first season out; then as anyone
     if target == "truck":
@@ -52591,7 +53006,7 @@ def _college_signs_development_deal(p, seasons, rng):
     after = f"after {seasons} season{'s' if seasons != 1 else ''} at {college}" if college else "out of the College Series"
     record_offseason_event(
         "college_move",
-        f"{p.get('name')} signs a development deal with {team} {after} and moves up to the {get_series_name(target)}.",
+        f"{p.get('name')} signs a development deal with {team} {after}" + (f" and moves up to the {get_series_name(target)}." if above else "."),
         driver=p.get("name"), series=COLLEGE_KEY, team=team)
 
 

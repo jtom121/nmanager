@@ -33,6 +33,8 @@ function startEngine() {
     if (msg.type === 'memory') {
       const entry = pending.get(msg.id);
       if (entry) { pending.delete(msg.id); entry.resolve(msg.bytes); }
+    } else if (msg.type === 'step') {
+      noteStep(msg.step);
     } else if (msg.type === 'file') {
       const entry = pending.get(msg.id);
       if (!entry) return;
@@ -67,6 +69,24 @@ function startEngine() {
   window.addEventListener('pagehide', flush);
   return worker;
 }
+
+// If the app closes in the middle of Silly Season (a phone can shut it down),
+// the last step it got to is kept, and shown the next time it opens.
+const STEP_KEY = 'nmanager-silly-season-step';
+function noteStep(step) {
+  try {
+    if (step) localStorage.setItem(STEP_KEY, step);
+    else localStorage.removeItem(STEP_KEY);
+  } catch (err) { /* no storage: no note */ }
+}
+let stoppedAt = null;
+try {
+  stoppedAt = localStorage.getItem(STEP_KEY);
+  localStorage.removeItem(STEP_KEY);
+} catch (err) { stoppedAt = null; }
+/** The Silly Season step the app closed on last time, or null. */
+export const lastStop = () => stoppedAt;
+export const clearLastStop = () => { stoppedAt = null; };
 
 /** Memory the engine has claimed, in bytes (for diagnosing big leagues). */
 export function engineMemory() {
@@ -406,7 +426,14 @@ export const api = {
 
   // Offseason / Silly Season
   offseasonStatus: () => get('/api/offseason-status'),
-  runSillySeason: () => post('/api/silly-season/run'),
+  runSillySeason: async () => {
+    try {
+      return await post('/api/silly-season/run');
+    } finally {
+      // (the recap has been on screen a while: all's well)
+      setTimeout(() => noteStep(null), 6000);
+    }
+  },
 
   // Skip Ahead
   // Skip Ahead runs in short steps (each a fraction of a second), so the
@@ -433,6 +460,7 @@ export const api = {
   throwbackLabImport: (data) => post('/api/throwback-lab/import', { data }),
   historyMiscPointsLeaders: () => get('/api/history/misc/points-leaders'),
   historyMiscOtherFormatChampions: () => get('/api/history/misc/other-format-champions'),
+  historyMiscDefunctSeries: () => get('/api/history/misc/defunct-series'),
   historyMiscColleges: () => get('/api/history/misc/colleges'),
   historyMiscMostPopularDriver: () => get('/api/history/misc/most-popular-driver'),
   historyMiscCarGenerations: () => get('/api/history/misc/car-generations'),
