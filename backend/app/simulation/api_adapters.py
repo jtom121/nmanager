@@ -7503,7 +7503,7 @@ def api_misc_families():
         last_names = [engine.get_driver_last_name(name) for name in members]
         common_last_name = max(set(last_names), key=last_names.count)
         result.append({
-            "family_name": f"{common_last_name} Family",
+            "family_name": f"{common_last_name[:1].upper()}{common_last_name[1:]} Family",
             "members": member_rows,
             "total_wins": totals["wins"],
             "total_top5": totals["top5"],
@@ -12069,7 +12069,7 @@ def api_editor_set_track_pool(track_name, include):
 
 def api_editor_get_track_catalog():
     """The Tracks tab: every track in the game with its races."""
-    return {"tracks": _track_catalog_rows(), "types": sorted(TRACK_TYPES),
+    return {"tracks": [{**row, "outline": engine.track_outline(row["name"])} for row in _track_catalog_rows()], "types": sorted(TRACK_TYPES),
             # International Series (for a new track that only they race).
             "intl_series": [{"key": k, "name": engine.get_series_name(k)} for k in engine.INTL_SERIES_KEYS],
             "intl_tracks": [{"series": k, "series_name": engine.get_series_name(k), "name": n,
@@ -12089,6 +12089,11 @@ def api_editor_update_track_info(track_name, updates):
     """Track info edits, plus its location (any track; NMBeta 0.0.14.3)."""
     updates = dict(updates or {})
     location = updates.pop("location", None)
+    outline = updates.pop("outline", None)   # (a PNG, or "" to go back to the game's own)
+    if outline is not None:
+        error = engine.set_track_outline(track_name, outline)
+        if error:
+            return None, error
     if location is not None:
         location = ", ".join(p.strip() for p in str(location).split(",") if p.strip())[:60]
         if not location:
@@ -12334,6 +12339,14 @@ def api_editor_add_catalog_race(track_name, race):
     track_length/street). It joins the reserve pool -- or the street-course
     rotation for a street course -- and the Schedule tab can then put it on
     any week."""
+    result, error = _api_editor_add_catalog_race(track_name, race)
+    if not error and (race or {}).get("outline"):
+        error = engine.set_track_outline(" ".join(str(track_name or "").split()), race["outline"])
+        result = api_editor_get_track_catalog()
+    return result, error
+
+
+def _api_editor_add_catalog_race(track_name, race):
     race_name = " ".join(str((race or {}).get("race_name") or "").split())
     track_name = " ".join(str(track_name or "").split())
     intl_key = (race or {}).get("intl_series")
@@ -13685,6 +13698,7 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
         "location": place,
         "type": shown.get("type"),
         "track_length": shown.get("track_length"),
+        "outline": engine.track_outline_for(shown),
         "date": engine.race_week_date(week).isoformat(),
         "forecast": forecast,
         "is_speedweeks": engine.is_daytona_500(week),
@@ -13822,6 +13836,7 @@ def api_allstar_overview(pending_allstar):
         "location": place,
         "type": track.get("type"),
         "track_length": track.get("track_length"),
+        "outline": engine.track_outline(track.get("name")),
         "forecast": engine.allstar_weekend_forecast(),
         "history": {
             "most_recent": recent,

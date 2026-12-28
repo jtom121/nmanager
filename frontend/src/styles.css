@@ -1797,10 +1797,10 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .tcard.cover .tcard-stock{ background: #c9a04e; }
 .tcard.cover .tcard-art{ background: #1d1a14; }
 .tcard.cover .tcard-art > span{ position: relative; font: 700 27cqw/1 var(--font-pixel); color: #c9a04e; }
-.tcard-lines{ margin: 2.5cqw 1.2cqw 0; flex: 1; min-height: 0; overflow: hidden; font-size: 4.8cqw; font-weight: 600; font-variant-numeric: tabular-nums; }
-.tcard-lines > div{ display: flex; justify-content: space-between; gap: 3cqw; padding: 1.7cqw 0; border-bottom: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
-.tcard-lines dt{ white-space: nowrap; }
-.tcard-lines dd{ margin: 0; text-align: right; }
+.tcard-lines{ margin: 1.6cqw 1.2cqw 0; flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; font-size: 4.5cqw; line-height: 1.15; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tcard-lines > div{ display: flex; justify-content: space-between; gap: 3cqw; align-items: center; flex: 1; max-height: 12.5cqw; min-height: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+.tcard-lines dt{ white-space: nowrap; flex: none; }
+.tcard-lines dd{ margin: 0; text-align: right; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
 .tcard-text{ margin: 2cqw 1.2cqw 0.6cqw; font-size: 4.3cqw; line-height: 1.35; color: var(--soft); }
 
 .tcard-grid{ display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 1.1rem 0.9rem; margin-top: 0.75rem; }
@@ -2065,7 +2065,27 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .trophy.tinted.locked .art{ filter: none; }
 @media (max-width: 600px){ .stat-strip > div{ min-width: 4rem; padding: 0.8rem 0.4rem; } }
 .tcard.patriot .tcard-stock{ color: #f3efdf; --soft: #c9cba9; background: #434a30; }
-.tcard-mark{ margin: auto 1.2cqw 0.4cqw; padding-top: 1.6cqw; text-align: center; font: 600 4.9cqw/1.22 var(--font-pixel); letter-spacing: 0.03em; }
-.tcard-mark span{ display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tcard-mark span:not(:nth-child(2)){ color: var(--soft); }
+.tcard-top:has(small){ position: relative; }
+.tcard-top small{ position: absolute; top: 6.7cqw; right: 1.2cqw; font-size: 0.92em; line-height: 1.1; }   /* (beside the name, so it takes no line of its own) */
+.tcard.track .tcard-stock{ color: #f2f5fb; --soft: #b4c3dd; background: #17315c; --ground: #2a5698; }
+.tcard.track.on-road .tcard-stock{ color: #f1f8ef; --soft: #b5d0b0; background: #1f4426; --ground: #397442; }
+.tcard.track.on-street .tcard-stock{ color: #f4f3f8; --soft: #c0bdd0; background: #35334a; --ground: #5d5a7c; }
+.tcard.track.on-dirt .tcard-stock{ color: #fbf3ea; --soft: #dbbd9f; background: #573418; --ground: #96602f; }
+.tcard-track{ background: var(--ground); }
+.tcard-track .track-outline{ width: 94%; height: 94%; min-height: 0; object-fit: contain; }
+.track-outline.icon{ width: 4rem; height: 4rem; flex-shrink: 0; color: var(--gold); object-fit: contain; }
+.track-outline.png{ display: inline-block; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; }
+.rw-track{ display: flex; flex-direction: row-reverse; align-items: center; gap: 1rem; margin-top: 0.75rem; }
+.rw-track .rw-row{ grid-template-columns: 4.6rem minmax(0, 1fr); }
+.rw-track > div{ flex: 1; min-width: 0; }
+.outline-field{ font-size: 0.9rem; margin-bottom: 0.5rem; }
+.outline-field > div{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 0.25rem; }
+.outline-field label.cta{ cursor: pointer; display: inline-flex; }
+.tcard.trophy .tcard-stock{ color: #fbf3df; --soft: #d8c394; background: linear-gradient(150deg, #33270f, #6e5420 48%, #3b2d12); }
+.tcard.college .tcard-stock{ color: #1d2440; --soft: #59617f; background: #e9e4d3; }
+.tcard.breakout .tcard-stock{ color: #f3fff0; --soft: #b7e0ae; background: #14532d; }
+.tcard.comeback .tcard-stock{ color: #fdf0ff; --soft: #d6b5e4; background: #4c1d5f; }
+.tcard.breakout .tcard-badge{ background: #0a2a16; color: #a5f08f; }
+.tcard.comeback .tcard-badge{ background: #260c31; color: #eebcff; }
+.tcard-trophy .trophy{ position: relative; height: 84%; width: auto; max-width: 92%; min-height: 0; }
 .tcard.paint .tcard-stock{ color: #ece9f6; --soft: #b3add0; background: #2f2a4a; }

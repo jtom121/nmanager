@@ -29,7 +29,7 @@ SCHEDULE_2026 = [
     {"name": "Nashville", "type": "intermediate", "track_length": 1.333, "laps": 300, "race_name": "Nashville 400"},
     {"name": "Michigan", "type": "intermediate", "track_length": 2.0, "laps": 200, "race_name": "Michigan 400"},
     {"name": "Pocono", "type": "intermediate", "track_length": 2.5, "laps": 160, "race_name": "Pocono 400"},
-    {"name": "San Diego", "type": "road_course", "track_length": 2.2, "laps": 100, "race_name": "San Diego Street Race"},
+    {"name": "San Diego", "type": "road_course", "track_length": 3.4, "laps": 100, "race_name": "San Diego Street Race"},
     {"name": "Sonoma", "type": "road_course", "track_length": 1.99, "laps": 110, "race_name": "Sonoma 199"},
     {"name": "Chicagoland", "type": "intermediate", "track_length": 1.5, "laps": 267, "race_name": "Chicagoland 400"},
     {"name": "Atlanta", "type": "superspeedway", "track_length": 1.54, "laps": 260, "race_name": "Georgia 400"},
@@ -136,7 +136,7 @@ SCHEDULE_2027 = [
     {"name": "Sonoma", "type": "road_course", "track_length": 1.99, "laps": 110, "race_name": "Sonoma 350", "national": {"race_name": "Sonoma 250", "laps": 79}, "truck": {"race_name": "Sonoma 200", "laps": 57}},
     {"name": "Atlanta", "type": "superspeedway", "track_length": 1.54, "laps": 260, "race_name": "Georgia 400", "national": {"race_name": "Atlanta 300", "laps": 195}, "truck": {"race_name": "Georgia 200", "laps": 130}},
     {"name": "Indianapolis", "type": "intermediate", "track_length": 2.5, "laps": 160, "race_name": "Brickyard 400", "national": {"race_name": "Brickyard 250", "laps": 100}, "truck": {"race_name": "Brickyard 200", "laps": 80}},
-    {"name": "San Diego", "type": "road_course", "track_length": 2.2, "laps": 75, "race_name": "San Diego Street Race", "national": {"race_name": "San Diego Street Race", "laps": 60}, "truck": None},
+    {"name": "San Diego", "type": "road_course", "track_length": 3.4, "laps": 75, "race_name": "San Diego Street Race", "national": {"race_name": "San Diego Street Race", "laps": 60}, "truck": None},
     {"name": "Bristol", "type": "short_track", "track_length": 0.533, "laps": 500, "race_name": "Bristol Night Race", "national": {"race_name": "Bristol 300", "laps": 300}, "truck": {"race_name": "Tennessee 200", "laps": 200}},
     {"name": "Gateway", "type": "short_track", "track_length": 1.25, "laps": 240, "race_name": "Gateway 300", "national": {"race_name": "St. Louis 225", "laps": 180}, "truck": {"race_name": "Illinois 200", "laps": 160}},
     {"name": "Daytona", "type": "superspeedway", "track_length": 2.5, "laps": 160, "race_name": "Firecracker 400", "national": {"race_name": "Daytona 250", "laps": 100}, "truck": None},
@@ -3204,6 +3204,78 @@ def _load_base_throwbacks():
 
 
 BASE_THROWBACKS = _load_base_throwbacks()
+
+
+def _load_track_outlines():
+    """The tracks the game has an outline of (the drawings themselves are in
+    the frontend's trackOutlines.json)."""
+    import json as _json
+    from pathlib import Path as _Path
+    try:
+        return set(_json.loads((_Path(__file__).resolve().parent / "track_outlines.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return set()
+
+
+TRACK_OUTLINES = _load_track_outlines()
+# What the Editor changed: {track: {"png": a picture} or {"name": the track it
+# was before a rename}}.
+track_outline_overrides = {}
+
+
+def track_outline(name):
+    """A track's outline for the app to draw: {"name"} of one of the game's, {"png"}, or None."""
+    own = (track_outline_overrides or {}).get(name)
+    if own:
+        return own
+    return {"name": name} if name in TRACK_OUTLINES else None
+
+
+def infield_course_name(name):
+    """What an oval's infield road course goes by ("Atlanta RC"), if the game has its outline."""
+    was = ((track_outline_overrides or {}).get(name) or {}).get("name") or name   # (a renamed track)
+    return next((n for n in (f"{was} RC", f"{was} ROVAL") if n in TRACK_OUTLINES), None)
+
+
+def track_outline_for(track):
+    """track_outline for a race's track: at an oval, the EV Series runs the infield road course."""
+    name = (track or {}).get("name")
+    if (track or {}).get("type") == "road_course" and get_track_road_course(name).get("has_road_course"):
+        course = infield_course_name(name)
+        if course:
+            return {"name": course}
+    return track_outline(name)
+
+
+def rename_track_outline(old_name, new_name):
+    if old_name and new_name and old_name != new_name and new_name not in track_outline_overrides:
+        outline = track_outline(old_name)
+        track_outline_overrides.pop(old_name, None)
+        if outline:
+            track_outline_overrides[new_name] = outline
+
+
+def set_track_outline(name, png):
+    """An uploaded picture, or (with none) back to the game's own. Returns an error or None."""
+    if png:
+        png = str(png)
+        if not png.startswith("data:image/png;base64,iVBOR") or len(png) > 200_000:
+            return "The outline has to be a PNG image."
+        track_outline_overrides[name] = {"png": png}
+    elif "png" in (track_outline_overrides.get(name) or {}):
+        del track_outline_overrides[name]
+    return None
+
+
+REAL_SAN_DIEGO_LENGTH = 3.4
+
+
+def fix_san_diego_length():
+    """The San Diego course is 3.4 miles; it was 2.2 here until 0.0.22.2."""
+    for pool in (schedule, potential_races, street_courses):
+        for race in pool:
+            if race.get("name") == "San Diego" and race.get("track_length") == 2.2:
+                race["track_length"] = REAL_SAN_DIEGO_LENGTH
 
 
 def get_custom_throwbacks(number=None):
@@ -14152,7 +14224,7 @@ def get_team_short_name(team_data):
     if name in TEAM_SHORT_NAMES:
         return TEAM_SHORT_NAMES[name]
     if team_data.get("founder"):
-        return str(team_data.get("founder")).split()[-1]
+        return _team_last_name(team_data.get("founder"))
     return name.replace(" Racing", "").replace(" Motorsports", "")
 
 def ensure_team_short_names():
@@ -15362,7 +15434,7 @@ def get_owner_team_name_options(driver_name):
     Motorsports, Logano Motorsports, JTL Racing, JTL Motorsports, Team
     Logano, Logano Racing Team, Logano Family Racing, JL Racing, JL
     Motorsports."""
-    last_name = get_driver_last_name(driver_name)
+    last_name = _team_last_name(driver_name)
     parts = str(driver_name).split()
     # The name without a duplicate-name tag ("Robby Rubio 2").
     while len(parts) > 1 and parts[-1].isdigit():
@@ -15413,7 +15485,7 @@ def get_owner_team_short_name(team_name, driver_name):
     first_word = str(team_name).split()[0] if team_name else ""
     if first_word.isupper() and 2 <= len(first_word) <= 4 and first_word.isalpha():
         return first_word
-    return get_driver_last_name(driver_name)
+    return _team_last_name(driver_name)
 
 
 def get_driver_last_name(driver_name):
@@ -15427,7 +15499,29 @@ def get_driver_last_name(driver_name):
     # one either.
     while len(parts) > 1 and (parts[-1].lower().rstrip(".") in suffixes or parts[-1].isdigit()):
         parts.pop()
-    return parts[-1].replace(".", "") if parts else str(driver_name)
+    if not parts:
+        return str(driver_name)
+    # "Shane van Gisbergen" is van Gisbergen (never the first word, though).
+    start = len(parts) - 1
+    while start > 1 and parts[start - 1].lower() in SURNAME_PARTICLES:
+        start -= 1
+    return " ".join(parts[start:-1] + [parts[-1].replace(".", "")])
+
+
+SURNAME_PARTICLES = {"van", "von", "de", "der", "den", "del", "della", "di", "du", "da", "la", "ter", "ten"}
+_PARTICLE_START = re.compile(r"(^|[.!?][\"\u201d']?\s+|\n\s*|[\"\u201c])((?:van|von|de|del|della|di|du|da|la|ter|ten) (?:der |den |la )?[A-Z])")
+
+
+def cap_sentence_names(text):
+    """"van Gisbergen won" starts a sentence as "Van Gisbergen won"."""
+    return _PARTICLE_START.sub(lambda m: m[1] + m[2][0].upper() + m[2][1:], text) if text else text
+
+
+def _team_last_name(driver_name):
+    """His last name as the start of a team's: "Van Gisbergen Racing"."""
+    name = get_driver_last_name(driver_name)
+    return name[:1].upper() + name[1:]
+
 
 # Bumped by rename_driver_everywhere() so caches built from past seasons
 # (which a rename edits in place) are rebuilt.
@@ -16301,7 +16395,7 @@ def get_family_team_name(founder, siblings):
     if there's no sibling or the names are taken."""
     if not siblings:
         return None
-    last_name = get_driver_last_name(founder)
+    last_name = _team_last_name(founder)
     genders = {get_driver_gender(name) for name in [founder] + list(siblings)}
     if genders == {"male"}:
         options = [f"{last_name} Bros. Racing", f"{last_name} Family Racing"]
@@ -16517,7 +16611,7 @@ def maybe_hof_driver_starts_team():
     founder = random.choice(willing)
     retired_record = next((r for r in retired_drivers_history if r.get("name") == founder), {})
     manufacturer = resolve_active_manufacturer(retired_record.get("manufacturer"))
-    last_name = get_driver_last_name(founder)
+    last_name = _team_last_name(founder)
     siblings = get_founding_siblings(founder)
     team_name = get_family_team_name(founder, siblings) or get_unique_owner_team_name(founder)
     preferred_number = get_driver_best_win_number(founder)
@@ -16656,7 +16750,7 @@ def maybe_retired_driver_starts_team():
     seller_seat["charter_market_open"] = True
     seller_seat["charter_sale_year"] = current_year
     set_seat_status(seller_seat, "open")
-    last_name = get_driver_last_name(founder)
+    last_name = _team_last_name(founder)
     siblings = get_founding_siblings(founder)
     team_name = get_family_team_name(founder, siblings) or get_unique_owner_team_name(founder)
     new_team = {
@@ -17989,7 +18083,7 @@ def _news_story(headline, article_paragraphs=None):
     article = None
     if article_paragraphs:
         article = "\n\n".join(p for p in article_paragraphs if p)
-    return {"headline": headline, "article": article}
+    return {"headline": cap_sentence_names(headline), "article": cap_sentence_names(article)}
 
 
 def _ln(driver_name):
@@ -18774,7 +18868,7 @@ def build_family_legacy_news():
         f"Like {parent_label.lower()}, like {child_label.lower()}: {son_name} is making a name for {child_reflexive} in the {series_name}, following in {father_full}'s tire tracks.",
         f"{father_full}'s {child_label.lower()} {son_name} is drawing comparisons after a strong run in the {series_name}.",
         f"Keeping it in the family: {son_name} continues to impress in the {series_name}, with dreams of one day racing alongside {child_poss} {parent_label.lower()} {father_first}.",
-        f"All eyes are on {son_name} as NASCAR's next potential {father_full.split(' ')[-1]} continues to climb the {series_name} ranks.",
+        f"All eyes are on {son_name} as NASCAR's next potential {_ln(father_full)} continues to climb the {series_name} ranks.",
     ]
     _series, _series_name, ls_row = news_lower_series_row(son_name)
     good_season = bool(ls_row) and (ls_row.get("wins", 0) > 0 or (ls_row.get("full_time") and ls_row.get("position", 99) <= 10))
@@ -50541,6 +50635,8 @@ def rename_victory_celebration_keys(kind, old_name, new_name):
     """Keep a race's or track's celebration (and street teams) through a rename."""
     if not old_name or not new_name or old_name == new_name:
         return
+    if kind == "track":
+        rename_track_outline(old_name, new_name)
     stores = [race_victory_celebrations] if kind == "race" else [track_victory_celebrations, street_course_teams]
     for store in stores:
         if old_name in store and new_name not in store:

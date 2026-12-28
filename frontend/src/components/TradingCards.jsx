@@ -7,12 +7,16 @@ import { Loading, ErrorBox, EmptyState } from './Common';
 import { useNameCardModals } from './useNameCardModals';
 import { alike, cleanColors } from '../carColors';
 import { SetDesign } from './cardDesigns';
+import { Trophy } from './TrophyDrawing';
+import { TrackOutline } from './TrackOutline';
+import { dressTrophies } from './trophyArt';
 import HOME_SHAPES from './homeShapes.json';
 import flags from '../flags/flags.webp';
 
 const KIND_LABELS = { base: 'CUP SERIES', team: 'TEAM', win: 'RACE WINNER', pole: 'POLE WINNER', exh: 'EXHIBITION', mile: 'MILESTONE', mpd: 'MOST POPULAR', moment: 'MOMENT', champ: 'CHAMPION', hof: 'HALL OF FAME',
   jewels: 'CROWN JEWELS', maker: 'MANUFACTURER', throw: 'THROWBACK', prospect: 'TOP PROSPECT', home: 'HOMETOWN', fam: 'FAMILY TIES', final: 'FINAL SEASON',
-  king: 'TRACK KING', record: 'RECORD BREAKER', rivals: 'RIVALS', upset: 'UPSET', dynasty: 'DYNASTY', journey: 'CAREER JOURNEY', paint: 'PAINT SCHEME', patriot: 'PATRIOTIC' };
+  king: 'TRACK KING', record: 'RECORD BREAKER', rivals: 'RIVALS', upset: 'UPSET', dynasty: 'DYNASTY', journey: 'CAREER JOURNEY', paint: 'PAINT SCHEME', patriot: 'PATRIOTIC',
+  trophy: 'TROPHY', college: 'COLLEGE STAR', breakout: 'BREAKOUT SEASON', comeback: 'COMEBACK SEASON', track: 'TRACK' };
 const kindLabel = (card) => (card.series ? card.series.toUpperCase() : KIND_LABELS[card.kind]);
 
 export const cardPrice = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : `$${Number(v || 0).toFixed(2)}`);
@@ -165,7 +169,23 @@ function LabeledCars({ card }) {
   );
 }
 
+// A race's trophy, the same one it has in the Trophy Case, over its winner's car.
+function TrophyArt({ card }) {
+  const { others, ...mine } = card.trophy;
+  const race = { id: mine.race, ...mine };
+  dressTrophies([race, ...others.map((name) => ({ id: name, race: name, track: mine.track }))]);
+  const c = cleanColors(card.cars[0].colors) || {};
+  return (
+    <div className="tcard-art tcard-trophy" style={{ background: c.bg }}>
+      <SetDesign year={card.year} kind={card.kind} name={card.name} faint color={alike(c.border, c.bg, 20) ? c.text : c.border} />
+      <Trophy race={race} />
+    </div>
+  );
+}
+
 function CardArt({ card }) {
+  if (card.trophy) return <TrophyArt card={card} />;
+  if (card.track) return <div className="tcard-art tcard-track"><TrackOutline outline={card.track.outline} /></div>;
   if (card.maker) return <MakerArt card={card} />;
   if (card.rows) return <HomeArt card={card} />;
   if (card.cars?.some((c) => c.label)) return <LabeledCars card={card} />;
@@ -215,36 +235,24 @@ export function CardFront({ card }) {
   );
 }
 
-const cardClass = (card) => `tcard ${card.kind}${card.finish ? ` finish-${card.finish}` : ''}`;
+const cardClass = (card) => `tcard ${card.kind}${card.track ? ` on-${card.track.type}` : ''}${card.finish ? ` finish-${card.finish}` : ''}`;
 const FINISH_NAMES = { gold: 'GOLD', holo: 'HOLOGRAPHIC', auto: 'AUTOGRAPH' };
 
 /** What's printed at the top right: the kind of card, or its number out of how many. */
 const topLabel = (card) => (card.finish === 'auto' ? 'AUTOGRAPH' : card.serial ? <>{kindLabel(card)} <i>{card.serial}</i></> : kindLabel(card));
 
-/** The bottom of the back: the year, the collection, and which of its cards this is. */
-function CollectionMark({ year, place }) {
-  if (!place) return null;
-  return (
-    <div className="tcard-mark">
-      <span>{year}</span>
-      <span>{place.name}</span>
-      {place.number != null && <span>{place.number.toLocaleString()} of {place.total.toLocaleString()}</span>}
-    </div>
-  );
-}
-
 function CardBack({ card }) {
+  const place = card.back.collection;   // (which of its collection's cards this is)
   return (
     <div className={cardClass(card)}>
       <div className="tcard-stock">
-        <div className="tcard-top"><span>{card.year}</span><span>{topLabel(card)}</span></div>
+        <div className="tcard-top"><span>{card.year}</span><span>{topLabel(card)}{place && place.number && <small>{place.number} of {place.total}</small>}</span></div>
         <div className="tcard-name" style={fitName(card.name, 10)}>{card.name}</div>
         <div className="tcard-sub"><span>{card.sub}</span></div>
         <dl className="tcard-lines">
           {card.back.lines.map((l) => <div key={l.label}><dt>{l.label}</dt><dd>{l.value}</dd></div>)}
         </dl>
         {card.back.text && <p className="tcard-text">{card.back.text}</p>}
-        <CollectionMark year={card.year} place={card.back.collection} />
       </div>
     </div>
   );

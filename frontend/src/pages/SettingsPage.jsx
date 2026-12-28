@@ -423,6 +423,9 @@ export default function SettingsPage() {
       <ReplayMemoryPanel />
 
       <ExportLeaguePanel />
+      <p className="muted" style={{ fontSize: '0.85rem' }}>
+        Track outlines are drawn from map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, available under the Open Database License.
+      </p>
     </div>
   );
 }

@@ -3,21 +3,11 @@ import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox, EmptyState } from './Common';
 import { Overlay } from './TradingCards';
-import { ART, BASE, NO_BASE, RIM, dressTrophies } from './trophyArt';
+import { dressTrophies } from './trophyArt';
+import { Trophy } from './TrophyDrawing';
 
 export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const place = (n) => `${n}${n % 100 > 10 && n % 100 < 14 ? 'th' : { 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'}`;
-
-function Trophy({ race, locked }) {
-  const { shape, tint } = race.look;
-  const base = NO_BASE.includes(shape) ? '' : BASE;
-  return (
-    <svg className={`trophy${locked ? ' locked' : ''}${tint !== null ? ' tinted' : ''}`} style={tint !== null ? { '--tint': `${tint}deg` } : undefined} viewBox="-6 -4 132 156" aria-hidden="true">
-      <g className="rim" dangerouslySetInnerHTML={{ __html: RIM[shape] + base }} />
-      <g className="art" dangerouslySetInnerHTML={{ __html: ART[shape] + base }} />
-    </svg>
-  );
-}
 
 // Everything in a case, each with its look (see dressTrophies).
 const fetchCase = (holder) => api.trophies(holder).then((data) => {

@@ -1,3 +1,4 @@
+import { TrackOutline, outlineFromFile } from '../components/TrackOutline';
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo } from '../api/useApiData';
@@ -1426,8 +1427,31 @@ function CatalogRaceRow({ race, onSaved, street }) {
   );
 }
 
+// A track's outline: the game's own, or a PNG of someone's own (optional).
+function OutlineField({ outline, onChange }) {
+  const [error, setError] = useState(null);
+  const pick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try { setError(null); onChange(await outlineFromFile(file)); }
+    catch (err) { setError(err.message); }
+  };
+  return (
+    <div className="outline-field">
+      <span>Track outline (optional PNG):</span>
+      <div>
+        {outline ? <TrackOutline outline={outline} icon /> : <span className="muted">None yet</span>}
+        <label className="cta secondary">{outline ? 'UPLOAD A DIFFERENT ONE' : 'UPLOAD A PNG'}<input type="file" accept="image/png" className="sr-only" onChange={pick} /></label>
+        {outline?.png && <button type="button" className="cta secondary" onClick={() => onChange('')}>REMOVE</button>}
+      </div>
+      {error && <p style={{ color: 'var(--red)', margin: '4px 0' }}>{error}</p>}
+    </div>
+  );
+}
+
 function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
-  const blank = { track: '', type: 'intermediate', track_length: 1.5, street: false, race_name: '', laps: 300, intl: '', addToSchedule: true, street_teams: '' };
+  const blank = { track: '', type: 'intermediate', track_length: 1.5, street: false, race_name: '', laps: 300, intl: '', addToSchedule: true, street_teams: '', outline: '' };
   const [form, setForm] = useState(blank);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -1438,8 +1462,8 @@ function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
     try {
       onSaved(await api.editorAddCatalogRace(trackName, form.intl
         // A track for one International Series only.
-        ? { intl_series: form.intl, race_name: form.race_name, type: form.type, track_length: form.track_length, add_to_schedule: form.addToSchedule }
-        : { race_name: form.race_name, laps: form.laps, type: form.type, track_length: form.track_length, street: form.street,
+        ? { intl_series: form.intl, race_name: form.race_name, type: form.type, track_length: form.track_length, add_to_schedule: form.addToSchedule, outline: form.outline }
+        : { race_name: form.race_name, laps: form.laps, type: form.type, track_length: form.track_length, street: form.street, ...(isNewTrack ? { outline: form.outline } : {}),
             ...(isNewTrack && form.street ? { street_teams: form.street_teams } : {}) }));
       setForm(blank);
     } catch (err) { setError(errText(err)); }
@@ -1491,6 +1515,7 @@ function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
       {isNewTrack && !form.intl && form.type === 'road_course' && form.street && (
         <StreetTeamsField value={form.street_teams} onChange={(v) => set({ street_teams: v })} />
       )}
+      {isNewTrack && <OutlineField outline={form.outline ? { png: form.outline } : null} onChange={(v) => set({ outline: v })} />}
       <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 0.375rem' }}>
         {form.intl
           ? 'Only that series races here (150 miles, or 150 laps on a short track) — never the Cup or U.S. series. Manage its schedule under Commissioner.'
@@ -1578,6 +1603,8 @@ function TrackCard({ track, onSaved }) {
           <div style={{ fontSize: '0.9rem', maxWidth: '22rem' }}>Location:</div>
           <HomeField key={`${track.name}:${track.location}`} initialValue={track.location} setEdits={setEdits} field="location" title={null}
             placeholder="Region, country (e.g. Ontario, Canada)" />
+          <OutlineField outline={edits.outline === '' ? (track.outline?.png ? null : track.outline) : edits.outline ? { png: edits.outline } : track.outline}
+            onChange={(v) => setEdits((p) => ({ ...p, outline: v }))} />
           {merged.type === 'road_course' && !track.series_only && (
             <label style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.375rem' }}>
               <input type="checkbox" checked={!!merged.street} onChange={(e) => setEdits((p) => ({ ...p, street: e.target.checked }))} />

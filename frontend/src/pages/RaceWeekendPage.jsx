@@ -1,3 +1,4 @@
+import { TrackOutline } from '../components/TrackOutline';
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
@@ -629,12 +630,17 @@ export function WeekendInfoBoard({ data, historySeries, setHistorySeries, openDr
             </select>
           )}
         </div>
-        {data.cup_track && data.track !== data.cup_track && (
-          <div className="rw-row"><span className="rw-row-label">Track</span><span className="rw-row-value">{data.track}</span></div>
-        )}
-        <div className="rw-row"><span className="rw-row-label">Location</span><span className="rw-row-value">{data.location || '—'}</span></div>
-        <div className="rw-row"><span className="rw-row-label">Type</span><span className="rw-row-value">{type}</span></div>
-        <div className="rw-row"><span className="rw-row-label">Length</span><span className="rw-row-value">{data.track_length} miles</span></div>
+        <div className="rw-track">
+          <TrackOutline outline={data.outline} icon />
+          <div>
+            {data.cup_track && data.track !== data.cup_track && (
+              <div className="rw-row"><span className="rw-row-label">Track</span><span className="rw-row-value">{data.track}</span></div>
+            )}
+            <div className="rw-row"><span className="rw-row-label">Location</span><span className="rw-row-value">{data.location || '—'}</span></div>
+            <div className="rw-row"><span className="rw-row-label">Type</span><span className="rw-row-value">{type}</span></div>
+            <div className="rw-row"><span className="rw-row-label">Length</span><span className="rw-row-value">{data.track_length} miles</span></div>
+          </div>
+        </div>
       </section>
       <section className="rw-info-col">
         <h3 className="rw-col-title">FORECAST</h3>

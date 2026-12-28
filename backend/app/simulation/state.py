@@ -125,6 +125,7 @@ STATE_VARS = [
     "real_mpd_names",
     "most_popular_driver_history",
     "track_location_overrides",
+    "track_outline_overrides",
     "manufacturers_challenge_tracks",
     "manufacturer_color_overrides",
     "manufacturer_records",
@@ -984,6 +985,7 @@ def _load_state(state: dict):
     # a save keeps the weekends each series already races.
     engine.ensure_lower_series_entries(engine.schedule, (engine.potential_races, engine.street_courses))
     engine.migrate_placeholder_arca_schedule()
+    engine.fix_san_diego_length()
     engine.apply_late_cup_career_seeds()
     engine.fix_real_career_wins()
     engine.fix_senior_retiree_stats()
