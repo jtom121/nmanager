@@ -4,18 +4,10 @@ import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from './Common';
 import { Overlay } from './TradingCards';
 import { Search, plural } from './Trophies';
-import { COLLECTIBLE_ART } from './collectibleArt';
+import { Model } from './TrophyDrawing';
 
 // (The secret one's a plain box until it's collected.)
-function Keepsake({ id, locked }) {
-  const art = { __html: COLLECTIBLE_ART[locked && id === 'gnome' ? 'secret' : id] || '' };
-  return (
-    <svg className={`trophy keepsake${locked ? ' locked' : ''}`} viewBox="-6 -4 132 158" aria-hidden="true">
-      <g className="rim" dangerouslySetInnerHTML={art} />
-      <g className="art" dangerouslySetInnerHTML={art} />
-    </svg>
-  );
-}
+const Keepsake = ({ id, locked }) => <Model name={`collectible-${locked && id === 'gnome' ? 'secret' : id}`} locked={locked} />;
 
 function Spot({ item, onOpen }) {
   const got = item.count > 0;

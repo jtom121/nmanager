@@ -16,7 +16,7 @@ import flags from '../flags/flags.webp';
 const KIND_LABELS = { base: 'CUP SERIES', team: 'TEAM', win: 'RACE WINNER', pole: 'POLE WINNER', exh: 'EXHIBITION', mile: 'MILESTONE', mpd: 'MOST POPULAR', moment: 'MOMENT', champ: 'CHAMPION', hof: 'HALL OF FAME',
   jewels: 'CROWN JEWELS', maker: 'MANUFACTURER', throw: 'THROWBACK', prospect: 'TOP PROSPECT', home: 'HOMETOWN', fam: 'FAMILY TIES', final: 'FINAL SEASON',
   king: 'TRACK KING', record: 'RECORD BREAKER', rivals: 'RIVALS', upset: 'UPSET', dynasty: 'DYNASTY', journey: 'CAREER JOURNEY', paint: 'PAINT SCHEME', patriot: 'PATRIOTIC',
-  trophy: 'TROPHY', college: 'COLLEGE STAR', breakout: 'BREAKOUT SEASON', comeback: 'COMEBACK SEASON', track: 'TRACK' };
+  college: 'COLLEGE STAR', breakout: 'BREAKOUT SEASON', comeback: 'COMEBACK SEASON', track: 'TRACK' };
 const kindLabel = (card) => (card.series ? card.series.toUpperCase() : KIND_LABELS[card.kind]);
 
 export const cardPrice = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : `$${Number(v || 0).toFixed(2)}`);
@@ -169,22 +169,15 @@ function LabeledCars({ card }) {
   );
 }
 
-// A race's trophy, the same one it has in the Trophy Case, over its winner's car.
-function TrophyArt({ card }) {
+// The trophy he won, the same one it has in the Trophy Case, beside his name.
+function WonTrophy({ card }) {
   const { others, ...mine } = card.trophy;
   const race = { id: mine.race, ...mine };
   dressTrophies([race, ...others.map((name) => ({ id: name, race: name, track: mine.track }))]);
-  const c = cleanColors(card.cars[0].colors) || {};
-  return (
-    <div className="tcard-art tcard-trophy" style={{ background: c.bg }}>
-      <SetDesign year={card.year} kind={card.kind} name={card.name} faint color={alike(c.border, c.bg, 20) ? c.text : c.border} />
-      <Trophy race={race} />
-    </div>
-  );
+  return <span className="tcard-won"><Trophy race={race} /></span>;
 }
 
 function CardArt({ card }) {
-  if (card.trophy) return <TrophyArt card={card} />;
   if (card.track) return <div className="tcard-art tcard-track"><TrackOutline outline={card.track.outline} /></div>;
   if (card.maker) return <MakerArt card={card} />;
   if (card.rows) return <HomeArt card={card} />;
@@ -226,10 +219,13 @@ export function CardFront({ card }) {
   return (
     <div className={cardClass(card)}>
       <div className="tcard-stock">
-        <div className="tcard-top"><span>{card.year}</span><span>{topLabel(card)}</span></div>
+        <div className="tcard-top"><span>{topLeft(card)}</span><span>{topLabel(card)}</span></div>
         <CardArt card={card} />
-        <div className="tcard-name" style={fitName(card.name, card.place ? 8 : 10)}>{card.name}{card.place && <Flag place={card.place} />}</div>
-        <div className="tcard-sub"><span>{card.sub}</span>{card.right && <span>{card.right}</span>}</div>
+        <div className={card.trophy ? 'tcard-foot' : undefined}>
+          <div className="tcard-name" style={fitName(card.name, card.place ? 8 : 10)}>{card.name}{card.place && <Flag place={card.place} />}</div>
+          <div className="tcard-sub"><span>{card.sub}</span>{card.right && <span>{card.right}</span>}</div>
+          {card.trophy && <WonTrophy card={card} />}
+        </div>
       </div>
     </div>
   );
@@ -241,12 +237,16 @@ const FINISH_NAMES = { gold: 'GOLD', holo: 'HOLOGRAPHIC', auto: 'AUTOGRAPH' };
 /** What's printed at the top right: the kind of card, or its number out of how many. */
 const topLabel = (card) => (card.finish === 'auto' ? 'AUTOGRAPH' : card.serial ? <>{kindLabel(card)} <i>{card.serial}</i></> : kindLabel(card));
 
+// (a track's card isn't from any year)
+const topLeft = (card) => card.year ?? card.track?.label?.toUpperCase();
+export const cardTitle = (card) => (card.year ? `${card.year} ${card.name}` : card.name);
+
 function CardBack({ card }) {
   const place = card.back.collection;   // (which of its collection's cards this is)
   return (
     <div className={cardClass(card)}>
       <div className="tcard-stock">
-        <div className="tcard-top"><span>{card.year}</span><span>{topLabel(card)}{place && place.number && <small>{place.number} of {place.total}</small>}</span></div>
+        <div className="tcard-top"><span>{topLeft(card)}</span><span>{topLabel(card)}{place && place.number && <small>{place.number} of {place.total}</small>}</span></div>
         <div className="tcard-name" style={fitName(card.name, 10)}>{card.name}</div>
         <div className="tcard-sub"><span>{card.sub}</span></div>
         <dl className="tcard-lines">
@@ -262,7 +262,7 @@ function CardBack({ card }) {
 function CardCover({ year }) {   // (a pack can mix seasons)
   return (
     <div className="tcard cover">
-      <div className="tcard-stock"><div className="tcard-art"><SetDesign year={year} color="#3a3427" /><span>{year}</span></div></div>
+      <div className="tcard-stock"><div className="tcard-art"><SetDesign year={year || 0} color="#3a3427" /><span>{year || 'NM'}</span></div></div>
     </div>
   );
 }
@@ -332,7 +332,7 @@ export function CardModal({ id, onClose, onChanged }) {
             <h2 className="tcard-price">{cardPrice(card.value)}</h2>
             <p className="muted">
               {card.finish === 'auto' ? 'Signed. ' : card.serial ? `Number ${card.serial.replace('/', ' of ')} ${card.finish === 'gold' ? 'gold' : 'holographic'} copies. ` : ''}
-              {card.legend ? 'A real NASCAR legend, from before your league began.' : first && first.year !== card.history[card.history.length - 1].year ? `Worth ${cardPrice(first.value)} when it came out in ${first.year}.` : 'Just out this season.'}
+              {card.legend ? 'A real NASCAR legend, from before your league began.' : first && first.year !== card.history[card.history.length - 1].year ? `Worth ${cardPrice(first.value)} when it came out in ${first.year}.` : card.kind === 'track' ? '' : 'Just out this season.'}
             </p>
             {!card.legend && <ValueChart history={card.history} />}
             <p>{card.owned ? `You have ${card.owned === 1 ? 'one' : card.owned}${card.got ? `, first pulled in ${card.got}` : ''}.` : sold ? "You don't have one anymore." : "You don't have this one yet."}</p>
@@ -368,24 +368,30 @@ export function CardLinks({ card, onDriver, onTeam, onManufacturer }) {
   );
 }
 
-/** A wall of cards; tapping one opens it. Missing ones are blank spots. */
+/** A wall of cards; tapping one opens it. Missing ones are blank spots.
+ *  With `picking` ({id: copies}) each has a bubble to pick it, and once one
+ *  is picked, tapping anywhere on a card picks it too. */
 export function CardGrid({ cards, onChanged, small, picking = null, onPick }) {
   const [open, setOpen] = useState(null);
   const [changed, setChanged] = useState(false);
   const [shown, setShown] = useState(PAGE);
   const { openDriver, openTeam, openManufacturer, Modals } = useNameCardModals();
+  const some = picking && Object.keys(picking).length > 0;
+  const tag = (c) => <><b>{cardPrice(c.value)}</b>{c.owned > 1 && <span className="muted"> ×{c.owned}</span>}</>;
+  const toggle = (c) => onPick(c, picking[c.id] ? 0 : 1);
   return (
     <>
       <div className={`tcard-grid${small ? ' small' : ''}`}>
         {cards.slice(0, shown).map((c) => (c.owned === 0 ? (
           <div key={c.id} className="tcard-missing"><strong>{c.name}</strong><span>{kindLabel(c)}{c.kind === 'lchamp' ? ' CHAMPION' : ''}{c.rookie ? ' ROOKIE' : ''}</span></div>
         ) : (
-          <div key={c.id} className={picking ? `tcard-choice${picking[c.id] ? ' picked' : ''}` : undefined}>
-            <button type="button" className="tcard-pick" onClick={() => (picking ? onPick(c, picking[c.id] ? 0 : 1) : setOpen(c.id))}
-              aria-pressed={picking ? !!picking[c.id] : undefined} aria-label={`${c.year} ${c.name}, ${cardPrice(c.value)}`}>
-              <span className="tcard-face"><CardFront card={c} />{picking && <span className="tcard-check" aria-hidden="true">{picking[c.id] ? '✓' : ''}</span>}</span>
-              <span className="tcard-tag"><b>{cardPrice(c.value)}</b>{c.owned > 1 && <span className="muted"> ×{c.owned}</span>}</span>
+          <div key={c.id} className={picking ? `tcard-choice${some ? ' some' : ''}${picking[c.id] ? ' picked' : ''}` : undefined}>
+            <button type="button" className="tcard-pick" onClick={() => (some ? toggle(c) : setOpen(c.id))}
+              aria-pressed={some ? !!picking[c.id] : undefined} aria-label={`${cardTitle(c)}, ${cardPrice(c.value)}`}>
+              <span className="tcard-face"><CardFront card={c} /></span>
+              {!picking && <span className="tcard-tag">{tag(c)}</span>}
             </button>
+            {picking && <button type="button" className="tcard-check" onClick={() => toggle(c)} aria-pressed={!!picking[c.id]} aria-label={`Select ${cardTitle(c)}`}><i>{picking[c.id] ? '✓' : ''}</i><span>{tag(c)}</span></button>}
             {picking && picking[c.id] > 0 && c.owned > 1 && (
               <div className="tcard-copies">
                 <button type="button" disabled={picking[c.id] <= 1} onClick={() => onPick(c, picking[c.id] - 1)} aria-label="Sell one fewer">−</button>
@@ -393,7 +399,7 @@ export function CardGrid({ cards, onChanged, small, picking = null, onPick }) {
                 <button type="button" disabled={picking[c.id] >= c.owned} onClick={() => onPick(c, picking[c.id] + 1)} aria-label="Sell one more">+</button>
               </div>
             )}
-            {!small && !picking && <CardLinks card={c} onDriver={openDriver} onTeam={openTeam} onManufacturer={openManufacturer} />}
+            {!small && <CardLinks card={c} onDriver={openDriver} onTeam={openTeam} onManufacturer={openManufacturer} />}
           </div>
         )))}
       </div>
@@ -412,17 +418,18 @@ const sellsFor = (card, count) => {
 };
 
 /**
- * The binder's cards with a SELECT button: pick any number of them, then
- * sell the lot. `cards` is what's showing (a search narrows it); cards
- * picked before the search changed stay picked. `onSold(message)`.
+ * The binder's cards, each with a bubble to pick it: pick any number of
+ * them, then sell the lot. `cards` is what's showing (a search narrows it);
+ * cards picked before the search changed stay picked. `onSold(message)`.
  */
 export function SelectableCards({ cards, gridKey, onChanged, onSold }) {
-  const [picked, setPicked] = useState(null);   // {id: {card, count}} while selecting
+  const [picked, setPicked] = useState({});   // {id: {card, count}}
+  const [sold, setSold] = useState(null);   // (said down here too, for a moment, where the user is)
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const owned = cards.filter((c) => c.owned > 0);
-  const list = Object.values(picked || {});
+  const list = Object.values(picked);
   const copies = list.reduce((n, p) => n + p.count, 0);
   const total = list.reduce((n, p) => n + sellsFor(p.card, p.count), 0);
   const lastOnes = list.filter((p) => p.count >= p.card.owned).length;
@@ -432,14 +439,21 @@ export function SelectableCards({ cards, gridKey, onChanged, onSold }) {
     return next;
   });
   const pickAll = () => setPicked((prev) => ({ ...Object.fromEntries(owned.map((c) => [c.id, { card: c, count: c.owned }])), ...prev }));
-  const stop = () => { setPicked(null); setAsking(false); setError(null); };
+  const stop = () => { setPicked({}); setAsking(false); setError(null); };
+  useEffect(() => {
+    if (!sold) return undefined;
+    const timer = setTimeout(() => setSold(null), 5000);
+    return () => clearTimeout(timer);
+  }, [sold]);
   const sell = async () => {
     setBusy(true);
     setError(null);
     try {
       const r = await api.sellCards(list.map((p) => ({ id: p.card.id, count: p.count })));
+      const message = `Sold ${r.sold} card${r.sold === 1 ? '' : 's'} for $${r.earned.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`;
       stop();
-      await onSold(`Sold ${r.sold} card${r.sold === 1 ? '' : 's'} for $${r.earned.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`);
+      setSold(message);
+      await onSold(message);
     } catch (err) {
       setError(err);
       setAsking(false);
@@ -449,18 +463,15 @@ export function SelectableCards({ cards, gridKey, onChanged, onSold }) {
   };
   return (
     <>
-      {owned.length > 0 && !picked && (
-        <div className="cta-row" style={{ marginTop: 0 }}><button type="button" className="cta secondary" onClick={() => setPicked({})}>SELECT CARDS TO SELL</button></div>
-      )}
-      <CardGrid key={gridKey} cards={cards} onChanged={onChanged} picking={picked ? Object.fromEntries(list.map((p) => [p.card.id, p.count])) : null} onPick={pick} />
-      {picked && (
+      <CardGrid key={gridKey} cards={cards} onChanged={onChanged} picking={Object.fromEntries(list.map((p) => [p.card.id, p.count]))} onPick={pick} />
+      {!copies && sold && <div className="tcase-select" role="status"><b className="gold">{sold}</b></div>}
+      {copies > 0 && (
         <div className="tcase-select" role="region" aria-label="Cards to sell">
-          <div><b>{copies}</b> selected{copies > 0 && <>, <b className="gold">{cardPrice(total)}</b></>}</div>
+          <div><b>{copies}</b> selected, <b className="gold">{cardPrice(total)}</b></div>
           <div className="cta-row" style={{ margin: 0 }}>
-            <button type="button" className="cta" disabled={!copies} onClick={() => setAsking(true)}>SELL</button>
+            <button type="button" className="cta" onClick={() => setAsking(true)}>SELL</button>
             <button type="button" className="cta secondary" onClick={pickAll}>SELECT ALL {owned.length}</button>
-            <button type="button" className="cta secondary" disabled={!copies} onClick={() => setPicked({})}>CLEAR</button>
-            <button type="button" className="cta secondary" onClick={stop}>CANCEL</button>
+            <button type="button" className="cta secondary" onClick={stop}>CLEAR</button>
           </div>
           <ErrorBox error={error} />
         </div>
@@ -530,7 +541,7 @@ export function PackOpener({ index = null, all = 0, onClose }) {
               const special = up && i === cards.length - 1 && c.rarity >= 2;
               return (
                 <button key={`${c.id}-${i}`} type="button" className={`tcard-flip${up ? '' : ' flipped'}${special || (up && c.finish) ? ` special ${c.kind}` : ''}`}
-                  onClick={() => (up ? setZoom(c.id) : setTurned(turned + 1))} aria-label={up ? `${c.year} ${c.name}` : 'Turn over the next card'}>
+                  onClick={() => (up ? setZoom(c.id) : setTurned(turned + 1))} aria-label={up ? cardTitle(c) : 'Turn over the next card'}>
                   <span className="tcard-side"><CardFront card={c} /></span>
                   <span className="tcard-side reverse"><CardCover year={c.year} /></span>
                 </button>

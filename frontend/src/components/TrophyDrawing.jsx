@@ -1,14 +1,16 @@
 import React from 'react';
-import { ART, BASE, NO_BASE, RIM } from './trophyArt';
+
+const PICTURES = import.meta.glob('../trophies/*.webp', { eager: true, query: '?url', import: 'default' });
+
+/** One of the pictures in src/trophies; a locked one is only a dark shape. */
+export function Model({ name, locked, tint = null }) {
+  return (
+    <img className={`trophy${locked ? ' locked' : tint !== null ? ' tinted' : ''}`} style={tint !== null ? { '--tint': `${tint}deg` } : undefined}
+      src={PICTURES[`../trophies/${name}.webp`]} width="320" height="422" loading="lazy" decoding="async" alt="" draggable="false" />
+  );
+}
 
 /** A race's trophy; `race.look` says which (see dressTrophies). */
 export function Trophy({ race, locked }) {
-  const { shape, tint } = race.look;
-  const base = NO_BASE.includes(shape) ? '' : BASE;
-  return (
-    <svg className={`trophy${locked ? ' locked' : ''}${tint !== null ? ' tinted' : ''}`} style={tint !== null ? { '--tint': `${tint}deg` } : undefined} viewBox="-6 -4 132 156" aria-hidden="true">
-      <g className="rim" dangerouslySetInnerHTML={{ __html: RIM[shape] + base }} />
-      <g className="art" dangerouslySetInnerHTML={{ __html: ART[shape] + base }} />
-    </svg>
-  );
+  return <Model name={`trophy-${race.look.shape}`} tint={race.look.tint} locked={locked} />;
 }

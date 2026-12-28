@@ -1864,19 +1864,9 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .tcard.lchamp .tcard-stock{ color: #2b1408; --soft: #54290f; background: linear-gradient(118deg, #9c5a2c 0%, #e8b48a 18%, #b87643 34%, #f3cba8 47%, #ad6a38 62%, #e0a777 80%, #96552a 100%); }
 
 /* ---- Trophies (Trophy Case) ---- */
-.trophy{display:block;overflow:visible}.trophy .gd{fill:#f2b632}.trophy .sv{fill:#d5dde8}.trophy .brz{fill:#b06a35}.trophy .ir{fill:#6a707d}.trophy .rd{fill:#e0392a}.trophy .br{fill:#8a4b26}.trophy .wdn{fill:#80451f}.trophy .gl{fill:#7cc4ea}.trophy .cnc{fill:#a4a5a1}.trophy .sbr{fill:#e07b22}.trophy .yel{fill:#ffc62e}.trophy .pch{fill:#ff9b61}.trophy .or{fill:#ff8a1f}.trophy .grn{fill:#4a9450}.trophy .blk{fill:#1b1a1e}.trophy .blk2{fill:#3a3842}.trophy .bk1{fill:#b5482f}.trophy .ivy{fill:#f3ecdc}.trophy .sky{fill:#2f6bc4}.trophy .sun{fill:#ffd36b}.trophy .mes{fill:#c75f34}.trophy .win{fill:#8c1a38}.trophy .plt{fill:#f2b632}.trophy .rck{fill:#85817b}.trophy .gl2{fill:#eaf8ff}.trophy .hole{fill:#1c1b20}.trophy .nk{fill:#1f1d23}.trophy .nsv{fill:#e9eef5}.trophy .ngd{fill:#f2b632}
-.trophy .art [class]{stroke:#17161a;stroke-width:3;stroke-linejoin:round;paint-order:stroke}
-.trophy .art .dk,.trophy .art .gl2,.trophy .art .hl,.trophy .art .hole,.trophy .art .ngd,.trophy .art .nk,.trophy .art .nsv,.trophy .art .plt,.trophy .art .sun,.trophy .art .win{stroke:none}
-.trophy .hl{fill:#fff;opacity:.35}.trophy .dk{fill:#17161a;opacity:.3}
-.trophy .art .ln,.trophy .art .ln2,.trophy .art .ln3,.trophy .art .ln4,.trophy .art .hn,.trophy .art .hn2{fill:none;stroke-linecap:round;stroke-width:7}
-.trophy .art .ln2{stroke-width:4}.trophy .art .ln4{stroke-width:2}.trophy .art .ln3{stroke-width:8}.trophy .art .hn{stroke:#222;stroke-width:2}.trophy .art .hn2{stroke:#d8c9a0;stroke-width:3}
-.trophy .art .svl{stroke:#d5dde8}.trophy .art .gdl{stroke:#f2b632}.trophy .art .rdl{stroke:#e0392a}.trophy .art .br_{stroke:#8a4b26}
-.trophy .art .base{fill:#34333b}.trophy .art .box{fill:#1f1d23}
-.trophy .rim [class]{fill:#f3ecdc;stroke:#f3ecdc;stroke-width:7;stroke-linejoin:round;stroke-linecap:round;opacity:1}
-.trophy .rim .ln,.trophy .rim .ln2,.trophy .rim .ln3,.trophy .rim .ln4,.trophy .rim .hn,.trophy .rim .hn2{fill:none;stroke-width:11}.trophy .rim .ln2{stroke-width:8}.trophy .rim .ln4{stroke-width:6}
-.trophy.locked .rim [class]{stroke:#4a4753;fill:#4a4753;stroke-width:3}.trophy.locked .rim .ln{stroke-width:9;fill:none}.trophy.locked .rim .ln3{stroke-width:10;fill:none}.trophy.locked .rim .ln2,.trophy.locked .rim .hn2{stroke-width:6;fill:none}.trophy.locked .rim .ln4{stroke-width:4;fill:none}.trophy.locked .rim .hn{display:none}
-.trophy.locked .art [class]{fill:#08080a;stroke:#08080a;stroke-width:1;opacity:1}.trophy.locked .art .ln{stroke-width:7;fill:none}.trophy.locked .art .ln3{stroke-width:8;fill:none}.trophy.locked .art .ln2,.trophy.locked .art .hn2{stroke-width:4;fill:none}.trophy.locked .art .ln4{stroke-width:2;fill:none}
-.trophy.locked .hl,.trophy.locked .dk,.trophy.locked .art .hn{display:none}
+.trophy{ display: block; width: auto; height: auto; min-width: 0; object-fit: contain; }
+.trophy.locked{ filter: grayscale(1) brightness(0.2); }
+.trophy.tinted{ filter: sepia(1) saturate(3.2) hue-rotate(var(--tint)); }
 .trophy-find{ position: relative; margin-bottom: 1.1rem; }
 .trophy-find input{ width: 100%; }
 .trophy-found{ position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 0.25rem); max-height: 22rem; overflow-y: auto; background: var(--panel); border: 1px solid var(--panel-light); border-radius: 0.4rem; box-shadow: 0 12px 30px rgba(0,0,0,0.5); }
@@ -2022,9 +2012,6 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .tcard.home.finish-holo .tcard-art::after, .tcard.home.finish-gold .tcard-art::after{ opacity: 0.55; mix-blend-mode: multiply; }
 
 /* Collectibles */
-.trophy .pch{fill:#f6a08c}.trophy .vio{fill:#5b2f91}.trophy .tea{fill:#18a999}.trophy .ivy2{fill:#f3ecdc}
-.trophy .art .blkl{stroke:#2b2a31}.trophy .art .irl{stroke:#6a707d}.trophy .art .wtl{stroke:#f3ecdc}.trophy .art .nkl{stroke:#17161a}.trophy .art .brl{stroke:#80451f}
-.keepsake .rim .nk,.keepsake .rim .dk,.keepsake .rim .hl,.keepsake .rim .hole{display:none}
 .trophy-shelf.keepsakes{ grid-template-columns: repeat(auto-fill, minmax(8.4rem, 1fr)); gap: 1.4rem 0.9rem; }
 .trophy-spot.not .trophy-name, .trophy-spot.not .keepsake-how{ opacity: 0.65; }
 .keepsakes .trophy-name{ font-size: 0.95rem; }
@@ -2040,29 +2027,23 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
   .keepsakes .trophy-name{ font-size: 0.84rem; }
   .keepsake-how, .keepsake-year{ font-size: 0.72rem; }
 }
-.trophy .crd{fill:#c99a62}.trophy .nav{fill:#1f3a6b}.trophy .art .gdl2{stroke:#f2b632;stroke-width:2.5}
 
 /* Trading cards: picking several to sell. */
 .tcard-face{ display: block; position: relative; }
-.tcard-check{ position: absolute; top: -0.5rem; right: -0.4rem; width: 1.7rem; height: 1.7rem; border-radius: 50%; border: 2px solid var(--white); background: var(--navy-deep); color: #17171a; font-weight: 700; display: grid; place-items: center; }
-.tcard-choice .tcard-face{ opacity: 0.72; }
-.tcard-choice.picked .tcard-face{ opacity: 1; }
+.tcard-check{ display: flex; align-items: center; justify-content: center; gap: 0.4rem; width: 100%; min-height: 2.5rem; padding: 0.3rem 0 0; border: none; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+.tcard-check b{ color: var(--gold); }
+.tcard-check i{ flex: none; width: 1.4rem; height: 1.4rem; border-radius: 50%; border: 2px solid var(--white); color: #17171a; font: 700 0.95rem/1 var(--font-body); display: grid; place-items: center; }
+.tcard-check:focus-visible{ outline: 2px solid var(--gold); outline-offset: 1px; border-radius: 0.35rem; }
+.tcard-choice.some .tcard-face{ opacity: 0.72; }
+.tcard-choice.some.picked .tcard-face{ opacity: 1; }
 .tcard-choice.picked .tcard-stock{ outline: 3px solid var(--gold); outline-offset: 2px; }
-.tcard-choice.picked .tcard-check{ background: var(--gold); border-color: var(--gold); }
+.tcard-choice.picked .tcard-check i{ background: var(--gold); border-color: var(--gold); }
 .tcard-copies{ display: flex; align-items: center; justify-content: center; gap: 0.6rem; margin-top: 0.35rem; font-variant-numeric: tabular-nums; }
 .tcard-copies button{ width: 2.1rem; height: 2.1rem; border-radius: 0.35em; border: 1px solid var(--gold); background: transparent; color: var(--gold); font-size: 1.1rem; line-height: 1; }
 .tcard-copies button:disabled{ opacity: 0.35; cursor: not-allowed; }
 .tcase-select{ position: sticky; bottom: env(safe-area-inset-bottom, 0px); z-index: 20; display: flex; flex-wrap: wrap; gap: 0.6rem 1.25rem; align-items: center; justify-content: space-between; margin: 0.5rem 0 0.75rem; padding: 0.75rem 1rem; background: var(--panel); border: 1px solid var(--gold); border-radius: 0.5rem; }
 .tcase-select .cta{ font-size: 0.95rem; padding: 0.45em 0.9em; }
 .chip.active{ border-color: var(--gold); color: var(--gold); }
-.trophy .lim{ fill: #a8d84a; }
-.trophy .art .lim{ stroke: none; }
-.trophy .art .yell{ stroke: #ffc62e; }
-.trophy .art .grl{ stroke: #4a9450; }
-.trophy .art .ivl{ stroke: #f3ecdc; }
-.trophy .art .nkl{ stroke: #1f1d23; }
-.trophy.tinted .art{ filter: sepia(1) saturate(3.2) hue-rotate(var(--tint)); }
-.trophy.tinted.locked .art{ filter: none; }
 @media (max-width: 600px){ .stat-strip > div{ min-width: 4rem; padding: 0.8rem 0.4rem; } }
 .tcard.patriot .tcard-stock{ color: #f3efdf; --soft: #c9cba9; background: #434a30; }
 .tcard-top:has(small){ position: relative; }
@@ -2087,5 +2068,7 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .tcard.comeback .tcard-stock{ color: #fdf0ff; --soft: #d6b5e4; background: #4c1d5f; }
 .tcard.breakout .tcard-badge{ background: #0a2a16; color: #a5f08f; }
 .tcard.comeback .tcard-badge{ background: #260c31; color: #eebcff; }
-.tcard-trophy .trophy{ position: relative; height: 84%; width: auto; max-width: 92%; min-height: 0; }
+.tcard-foot{ position: relative; padding-right: 17cqw; }
+.tcard-won{ position: absolute; right: 0; bottom: 0; top: 1.6cqw; width: 16cqw; display: grid; justify-items: center; }
+.tcard-won .trophy{ height: 100%; width: 100%; min-height: 0; }
 .tcard.paint .tcard-stock{ color: #ece9f6; --soft: #b3add0; background: #2f2a4a; }

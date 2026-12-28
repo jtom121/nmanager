@@ -31157,11 +31157,14 @@ def build_lower_series_live_standings(series, session, year_standings, results, 
     # Everyone the standings table counts as scoring points (the same rule
     # as get_lower_series_standings_rows(): a row with no full_time flag
     # counts as full-time).
-    before = {}
+    before, tie = {}, {}   # (tie: what breaks ties, also as of before the race)
+    seeds = {n: i for i, n in enumerate((get_lower_series_chase_info(series) or {}).get("field") or [])} if series == "college" else {}
     for row in get_lower_series_standings_rows(series):
         if row.get("scores_points"):
             name = row["driver"]
+            place = raced[name].get("position") if name in raced else None
             before[name] = row.get("points", 0) - (raced[name].get("points", 0) if name in raced else 0)
+            tie[name] = {"wins": row["wins"] - (place == 1), "top5": row["top5"] - bool(place and place <= 5)}
     ordered = sorted(before, key=lambda d: -before[d])
     stage_table = series_stage_points_table(series)
     stage_points = [{e["driver"]: stage_table[k] for k, e in enumerate(stage[:len(stage_table)])}
@@ -31190,6 +31193,7 @@ def build_lower_series_live_standings(series, session, year_standings, results, 
         drivers.sort(key=lambda d: -before[d])
     return {"mode": mode, "drivers": drivers, "before": {d: before[d] for d in drivers},
             "scorers": scorers, "stage_points": stage_points, "final": final, "label": label,
+            "tie": {"kind": "lower", "stats": tie, "seeds": seeds, "official": [r["driver"] for r in results]},
             "no_bonus": [r["driver"] for r in results if r.get("disqualified")],
             "rules": _live_points_rules(series, session.get("double_points"), pole, heats, list(raced))}
 
@@ -31247,6 +31251,9 @@ def get_live_standings_context(session, rows):
                 drivers = _title_contenders({d: before.get(d, 0) for d in pool}, entered, most)
         ctx = {"mode": mode, "drivers": drivers, "before": {d: before.get(d, 0) for d in drivers},
                "scorers": scorers, "stage_points": stage_points, "final": final, "rules": rules,
+               "tie": {"kind": "cup", "official": [r["driver"] for r in rows],
+                       "stats": {d: {k: (season_stats.get(d) or {}).get(k, 0) or 0 for k in ("wins", "top5", "top10", "starts", "finish_total")}
+                                 for d in drivers}},
                "no_bonus": [r["driver"] for r in rows if r.get("disqualified")]}
     session["live_standings"] = ctx
     return ctx
@@ -31299,6 +31306,23 @@ def _absent_driver_badge(session, driver):
         return None
 
 
+def _live_tiebreak(ctx, driver, position):
+    """What breaks a tie in the live standings if the race ended like this:
+    the same things, in the same order, as the standings themselves
+    (get_standings_sort_value() and get_lower_series_standings_rows()),
+    counting this race."""
+    tie = ctx.get("tie") or {}
+    stats = (tie.get("stats") or {}).get(driver) or {}
+    wins = stats.get("wins", 0) + (position == 1)
+    top5 = stats.get("top5", 0) + bool(position and position <= 5)
+    if tie.get("kind") == "lower":
+        return (-wins, -top5, driver)
+    top10 = stats.get("top10", 0) + bool(position and position <= 10)
+    starts = stats.get("starts", 0) + bool(position)
+    total = stats.get("finish_total", 0) + (position or 0)
+    return (-wins, total / starts if starts and total else 999.0, -top5, -top10, driver)
+
+
 def live_standings_snapshot(session, ctx, order, lap):
     """Live points at one point of the race: [[running position or None,
     driver, live points], ...] in standings order (top five, or every title
@@ -31316,7 +31340,10 @@ def live_standings_snapshot(session, ctx, order, lap):
             for name, pts in (paid or {}).items():
                 stage_pts[name] = stage_pts.get(name, 0) + pts
     where = {d: i + 1 for i, d in enumerate(order)}
-    rank = {d: i for i, d in enumerate(ctx["drivers"])}
+    tie = ctx.get("tie") or {}
+    # (at the finish, the official order: inspection can move a car)
+    counted = {d: i + 1 for i, d in enumerate(tie.get("official") or order)} if final else where
+    seeds = tie.get("seeds") or {}
     rules = ctx.get("rules") or {}
     table, mult = rules.get("table") or POINTS_SYSTEM, rules.get("mult") or 1
     bonus = _live_bonus(session, ctx, lap)
@@ -31341,7 +31368,8 @@ def live_standings_snapshot(session, ctx, order, lap):
         # Best finisher of the Championship 4 takes the title.
         out.sort(key=lambda x: (x[0] is None, x[0] or 0))
     else:
-        out.sort(key=lambda x: (-x[2], x[0] is None, x[0] or 0, rank[x[1]]))
+        # (The College Series' playoff drivers rank above the rest, ties by seed.)
+        out.sort(key=lambda x: (x[1] not in seeds if seeds else False, -x[2], seeds.get(x[1], 0), _live_tiebreak(ctx, x[1], counted.get(x[1]))))
     if ctx["mode"] == "standings":
         out = out[:LIVE_STANDINGS_TOP]
     return out

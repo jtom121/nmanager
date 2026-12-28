@@ -13,7 +13,7 @@ the user has never goes away later in the season.
 from . import engine
 
 KINDS = ("jewels", "maker", "throw", "prospect", "home", "fam", "final", "king", "record", "rivals", "upset", "dynasty", "journey", "patriot",
-         "trophy", "college", "breakout", "comeback", "track")
+         "college", "breakout", "comeback", "track")
 END = 999
 KING_WINS = 4               # at one track, and more than anyone else
 RIVAL_MEETINGS = 3          # fights, photo finishes, last-lap passes and title races between two drivers
@@ -34,7 +34,7 @@ LEAGUE_RECORD_SEASONS = 10
 LEAGUE_RECORDS = (("wins", "Wins in a season"), ("top5", "Top 5s in a season"), ("top10", "Top 10s in a season"), ("laps_led", "Laps led in a season"),
                   ("stage_wins", "Stage wins in a season"))
 
-_cache = {"key": None, "by_year": {}, "info": {}}
+_cache = {"key": None, "by_year": {}, "info": {}, "tracks": [], "season_tracks": {}}
 
 
 def _tc():
@@ -45,10 +45,11 @@ def _tc():
 def extras():
     tc = _tc()
     key = (id(engine.race_winner_history), id(engine.driver_yearly_stats), engine.current_year, engine.current_race,
-           sum(1 for r in engine.race_history or [] if r), engine.history_revision, len(engine.retired_drivers_history), tc.season_over(engine.current_year))
+           sum(1 for r in engine.race_history or [] if r), engine.history_revision, len(engine.retired_drivers_history), tc.season_over(engine.current_year),
+           sum(1 for k in engine.ALL_LOWER_SERIES_KEYS for r in engine.lower_series_results_history_list(k) if r))
     if _cache["key"] != key:
-        by_year, info = _build(tc)
-        _cache.update(key=key, by_year=by_year, info=info)
+        by_year, info, tracks, season_tracks_ = _build(tc)
+        _cache.update(key=key, by_year=by_year, info=info, tracks=tracks, season_tracks=season_tracks_)
     return _cache
 
 
@@ -107,14 +108,12 @@ def _build(tc):
     _jewels(tc, add, races)
     _throwbacks(add, races)
     _patriotic(add, races)
-    _trophies(add, wins)
-    _tracks(tc, add, years, races)
     _college_stars(tc, add)
     _breakouts(tc, add, years, races)
     for y in years:
         for rank, p in enumerate(prospects(y), 1):
             add(y, 1, "prospect", {**p, "rank": rank}, d=p["name"])
-    return by_year, about
+    return (by_year, about, *_tracks(tc, about, years, races))
 
 
 def _winner_car(race):
@@ -493,83 +492,84 @@ def _patriotic(add, races):
                                           "place": r.get("position"), "team": r.get("team")}, d=r["driver"], r=i + 1)
 
 
-# --- Race trophies -----------------------------------------------------------------
-
-def _trophies(add, wins):
-    """Every race's trophy (the ones in the Trophy Case), with who won it."""
-    names = {}
-    for y, _number, _d, race in wins:
-        if race.get("race_name"):
-            names.setdefault((y, race.get("track")), []).append(race["race_name"])
-    for y, number, d, race in wins:
-        name = race.get("race_name")
-        if not name:
-            continue
-        won = next((r for r in race.get("results") or [] if r.get("driver") == d), {})
-        add(y, number, "trophy", {"race": name, "track": race.get("track"), "crown": engine.is_crown_jewel_race(name), "team": won.get("team"),
-                                  "start": won.get("start"), "laps_led": won.get("laps_led"),
-                                  # (races at the same track share its trophies out between them)
-                                  "others": sorted(set(names[(y, race.get("track"))]) - {name})}, d=d, r=number)
-
-
 # --- Tracks ------------------------------------------------------------------------
+# A track's card isn't from any season: there's one of each, in a set of
+# their own ("year" TRACKS), and its back covers everything raced there.
+
+TRACKS = -1
+CUP_TRACK_ODDS = 5           # how much likelier the season's Cup Series tracks are in its packs
+
 
 def _winner_of(race):
     top = race.get("winner") or ((race.get("results") or [None])[0] or {})
     return top.get("driver") if isinstance(top, dict) else top
 
 
-def _tracks(tc, add, years, races):
-    """Every track raced that season, in any series, that has an outline."""
+def _tracks(tc, about, years, races):
+    """Every track raced in the league, in any series, that has an outline:
+    ([refs], {season: [(ref, race number it could first be pulled after, Cup)]})."""
     from . import api_adapters as api
     rows = {t["name"]: t for t in api._track_catalog_rows()}
     archive = engine.lower_series_race_archive or {}
-    streets = set()
-    infield = {}   # {"Atlanta RC": "Atlanta"}
-    cup, others = {}, {}   # {track: {driver: wins}}, Cup and everything else
+    seen, by_season = {}, {}
+
+    def visit(name, y, at, cup, race, place=None):
+        one = seen.setdefault(name, {"cup": [], "others": {}, "street": False, "place": place or name})
+        one.update(type=race.get("type") or one.get("type"), length=race.get("track_length") or one.get("length"))
+        season = by_season.setdefault(y, {})
+        if name not in season:
+            season[name] = (at, cup)
+        return one
+
     for y in years:
-        seen = {}
         for i, race in enumerate(races[y], 1):
             if race and race.get("track") and race.get("winner"):
-                one = seen.setdefault(race["track"], {"at": i, "cup": True, "type": race.get("type"), "length": race.get("track_length"), "won": []})
-                one["won"].append((race.get("race_name") or "Cup Series", race["winner"]))
-                if engine.is_street_course({"name": race["track"], "race_name": race.get("race_name") or ""}):
-                    streets.add(race["track"])
-                mine = cup.setdefault(race["track"], {})
-                mine[race["winner"]] = mine.get(race["winner"], 0) + 1
-        for series, list_ in (archive.get(y) or {}).items() if tc.season_over(y) else []:
+                one = visit(race["track"], y, i, True, race)
+                one["cup"].append((y, race))
+                one["street"] |= bool(engine.is_street_course({"name": race["track"], "race_name": race.get("race_name") or ""}))
+        now = {k: engine.lower_series_results_history_list(k) for k in engine.ALL_LOWER_SERIES_KEYS} if y == engine.current_year and y not in archive else {}
+        for series, list_ in (archive.get(y) or now).items():
             for race in list_ or []:
                 d = _winner_of(race) if race else None
                 if not d or not race.get("track"):
                     continue
-                if series == "ev":   # (at an oval, its infield road course: a card of its own)
-                    oval = (rows.get(race["track"]) or {}).get("type") not in ("road_course", None)
-                    course = engine.infield_course_name(race["track"]) if oval else None
-                    if oval and not course:
+                name = race["track"]
+                if series == "ev" and (rows.get(name) or {}).get("type") not in ("road_course", None):
+                    # At an oval, its infield road course: a card of its own.
+                    course = engine.infield_course_name(name)
+                    if not course:
                         continue
-                    if course:
-                        infield[course] = race["track"]
-                        race = {**race, "track": course, "track_length": engine.get_track_road_course(race["track"]).get("road_course_length")}
-                one = seen.setdefault(race["track"], {"at": END, "cup": False, "type": race.get("type"), "length": race.get("track_length"), "won": []})
-                one["won"].append((engine.get_series_name(series), d))
-                if not one["cup"]:
-                    mine = others.setdefault(race["track"], {})
-                    mine[d] = mine.get(d, 0) + 1
-                    last = one.setdefault("race", {})   # (the last one there that season, for its back)
-                    rows_ = race.get("results") or []
-                    last.update(second=(rows_[1] or {}).get("driver") if len(rows_) > 1 else None, pole=race.get("pole"), laps=race.get("race_laps"),
-                                changes=race.get("lead_changes"), cautions=race.get("caution_count"))
-        for name, one in seen.items():
-            if not engine.track_outline(name):
-                continue
-            row = rows.get(name) or {}
-            total = dict((cup if one["cup"] else others).get(name) or {})
-            if one["cup"]:
-                for d, n in api._seed_track_wins(name).items():
-                    total[d] = total.get(d, 0) + n
-            best = max(total.values(), default=0)
-            add(y, one["at"], "track", {"cup": one["cup"], "race": one.get("race"), "place": infield.get(name) or name, "type": "street" if row.get("street") or name in streets else one["type"], "length": row.get("track_length") or one["length"],
-                                        "won": one["won"], "best": best, "leaders": sorted(d for d, n in total.items() if n == best) if best else []}, t=name)
+                    race = {**race, "track_length": engine.get_track_road_course(name).get("road_course_length"), "type": race.get("type") or "road_course"}
+                    one = visit(course, y, END, False, race, name)
+                else:
+                    one = visit(name, y, END, False, race)
+                one["others"].setdefault(series, []).append((y, d, race))
+    refs = {}
+    for name, one in seen.items():
+        if not engine.track_outline(name):
+            continue
+        row, cup = rows.get(name) or {}, one["cup"]
+        wins = {}
+        for d in [r["winner"] for _y, r in cup] or [d for list_ in one["others"].values() for _y, d, _r in list_]:
+            wins[d] = wins.get(d, 0) + 1
+        winners = len(wins)
+        if cup:
+            for d, n in api._seed_track_wins(name).items():
+                wins[d] = wins.get(d, 0) + n
+        best = max(wins.values(), default=0)
+        refs[name] = ref = {"k": "track", "y": TRACKS, "t": name}
+        about[tc._key(ref)[:6]] = {"cup": cup, "others": one["others"], "place": one["place"], "type": "street" if row.get("street") or one["street"] else one["type"],
+                                   "length": row.get("track_length") or one["length"], "winners": winners, "best": best,
+                                   "leaders": sorted(d for d, n in wins.items() if n == best) if best else []}
+    return [refs[n] for n in sorted(refs)], {y: [(refs[n], at, cup) for n, (at, cup) in season.items() if n in refs] for y, season in by_season.items()}
+
+
+def season_tracks(year, through=0):
+    """The tracks in a season's packs, its Cup Series ones several times over
+    so they're likelier (through: only up to that race)."""
+    tc = _tc()
+    last = END if tc.season_over(year) and (not through or through >= len(tc._races(year))) else through or END - 1
+    return [ref for ref, at, cup in extras()["season_tracks"].get(year, []) if at <= last for _ in range(CUP_TRACK_ODDS if cup else 1)]
 
 
 # --- College stars -----------------------------------------------------------------

@@ -226,6 +226,35 @@ _SAME = {"Season wins": "Wins", "Season top 5s": "Top 5s", "Season top 10s": "To
 _SEASON_KINDS = ("base", "champ", "lower", "lchamp", "college", "prospect", "breakout", "comeback")
 
 
+def _track_card_lines(about):
+    """Everything raced there since the league began: the Cup Series' races,
+    or the other series' at a track it doesn't go to."""
+    since, cup = engine.league_start_year, [r for _y, r in about["cup"]]
+    series = [(engine.get_series_name(k), list_) for k, list_ in about["others"].items()]
+    field = cup or [r for _n, list_ in series for _y, _d, r in list_]
+    average = lambda k: (lambda v: f"{sum(v) / len(v):.1f}" if v else None)([r[k] for r in field if isinstance(r.get(k), (int, float))])
+    out = [(f"{'Cup races' if cup else 'Races'} since {since}", len(field)), ("Different winners", about["winners"])]
+    if cup:
+        poles = {}
+        for r in cup:
+            if r.get("pole") not in (None, "", "N/A"):
+                poles[r["pole"]] = poles.get(r["pole"], 0) + 1
+        best = max(poles.values(), default=0)
+        top = [d for d, n in poles.items() if n == best]
+        year, last = about["cup"][-1]
+        out += [(f"Cup winner, {year}", last["winner"]), ("Most poles", f"{top[0]}, {best}" if len(top) == 1 else None),
+                ("Won from the pole", sum(1 for r in cup if r.get("pole") == r["winner"]))]
+    out += [("Average lead changes", average("lead_changes")), ("Average cautions", average("caution_count"))]
+    if len(field) > 1:
+        out += [("Most lead changes", max((r.get("lead_changes") or 0 for r in field), default=0) or None),
+                ("Most cautions", max((r.get("caution_count") or 0 for r in field), default=0) or None)]
+    out += [(f"{n.replace(' Series', '')} winner, {list_[-1][0]}", list_[-1][1]) for n, list_ in series]
+    r = field[-1]
+    laps, miles = r.get("race_laps") or r.get("scheduled_laps"), r.get("track_length") or about.get("length")
+    return out + [("Laps", laps), ("Distance", f"{laps * miles:.0f} miles" if laps and miles else None), ("Latest pole winner", r.get("pole") if r.get("pole") not in ("N/A", "") else None),
+                  ("Second place last time", next((x.get("driver") for x in (r.get("results") or [])[1:2] if x), None))]
+
+
 def _more(ref, about):
     tc = _tc()
     kind, year, name = ref["k"], ref["y"], ref.get("d")
@@ -247,25 +276,7 @@ def _more(ref, about):
                 ("Best points finish", tc._ordinal(places[0][0]) if places and tc.season_over(year) else None), ("Stage wins", total("stage_wins")),
                 ("Different winners", len(about["drivers"])), ("Cup champion", champ)]
     if kind == "track":
-        won = [(label, d) for label, d in about["won"]]
-        times = {}
-        for label, _d in won:
-            times[label] = times.get(label, 0) + 1
-        out, seen = [], {}
-        for label, d in won:   # (a series that raced there twice: its 1st and 2nd)
-            seen[label] = seen.get(label, 0) + 1
-            out.append((label if times[label] == 1 else f"{label} {seen[label]}", d))
-        rows = [r for r in (tc._race(year, i + 1) for i in range(len(tc._races(year)))) if r and r.get("track") == ref["t"]]
-        for r in rows[:1]:
-            miles = (r.get("race_laps") or 0) * (r.get("track_length") or 0)
-            out += [("Pole", r.get("pole") if r.get("pole") not in ("N/A", "") else None), ("Laps", r.get("race_laps")), ("Distance", f"{miles:.0f} miles" if miles else None),
-                    ("Lead changes", r.get("lead_changes")), ("Cautions", r.get("caution_count"))]
-        last = about.get("race") or {}
-        if last and not rows:
-            miles = (last.get("laps") or 0) * (about.get("length") or 0)
-            out += [("Second place", last.get("second")), ("Pole", last.get("pole")), ("Laps", last.get("laps")), ("Distance", f"{miles:.0f} miles" if miles else None),
-                    ("Lead changes", last.get("changes")), ("Cautions", last.get("cautions"))]
-        return out + [("Races that season", len(won)), ("Different winners", len({d for _l, d in won}))]
+        return _track_card_lines(about)
     if kind == "home":
         return [("Total wins", _whole(about["wins"]))] + _names_lines([d for d, _n in about["top"]], year)[1:]
     if kind == "fam":
@@ -312,7 +323,7 @@ def _more(ref, about):
     elif kind == "throw":
         number = next((i for i, r in enumerate(tc._races(year), 1) if r and r.get("race_name") == about.get("race")), 0)
         race = _race_lines(year, number, name)
-    if kind in ("win", "trophy", "moment"):
+    if kind in ("win", "moment"):
         return race + _career_lines(name, year) + _season_lines(name, year)
     if kind in ("base", "champ", "breakout", "comeback"):
         row = tc._season_row(name, year)
@@ -324,7 +335,7 @@ def _more(ref, about):
 
 
 # The order lines go in; one that isn't here stays after the line before it.
-_ORDER = ["Moment", "Event", "Winner of it", "Race", "Track", "School", "Conference", "Team", "Scheme from", "Cars in the race", "Times won", "Ranked",
+_ORDER = ["Moment", "Event", "Race", "Track", "School", "Conference", "Team", "Scheme from", "Cars in the race", "Times won", "Ranked",
           "Started", "Finished", "Laps led", "Winner", "Second place", "Third place", "Pole", "Laps", "Distance", "Lead changes", "Cautions", "Most laps led",
           "In points", "Points finish", "Points", "Starts", "Wins", "Top 5s", "Top 10s", "Poles", "Stage wins", "Average finish",
           "Season starts", "Season wins", "Season top 5s", "Season top 10s", "Season laps led", "Age", "Reached Cup",
@@ -340,9 +351,7 @@ def _in_order(ref, lines):
     race_card, at, keyed = any(a in ("Track", "Event") for a, _b in lines), -1, []
     for i, (label, v) in enumerate(lines):
         name = label
-        if label == "Winner" and ref["k"] == "trophy":
-            name = "Winner of it"
-        elif label == "Average finish" and race_card:
+        if label == "Average finish" and race_card:
             name = "Season laps led"
         elif label == "Laps led" and not race_card:
             name = "Top 10s"
@@ -370,7 +379,7 @@ def fill(ref, lines, text, about):
         label, v = line
         if len(lines) >= room:
             break
-        if v in (None, "") or label in have or label == "Finished" and ref["k"] in ("win", "trophy"):
+        if v in (None, "") or label in have or label == "Finished" and ref["k"] == "win":
             continue
         if season_card and not race_card and (_SAME.get(label) in have or label in ("Season starts",) and "Starts" in have):
             continue
