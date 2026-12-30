@@ -5,12 +5,19 @@ import { Loading, ErrorBox } from './Common';
 
 // [key, name, what it does, whether it needs Silly Season]
 const SETTINGS = [
-  ['silly_season', 'Silly Season', 'The other teams sign, release and trade drivers, move prospects up, buy and sell charters, and open or close in the offseason. With it off, only birthdays, contracts running out and planned retirements happen, and you make the moves yourself in the Editor.'],
-  ['manufacturers', 'Manufacturers Join/Leave', 'Manufacturers can join or leave NASCAR in the offseason.', true],
-  ['car_generations', 'New Car Generations', 'NASCAR can bring in a new car generation in the offseason.'],
-  ['field_size', 'Field Size', 'The Cup Series field can get bigger or smaller in the offseason. It doesn\u2019t happen often.', true],
+  ['silly_season', 'Silly Season', 'The other teams sign, release and trade drivers, move prospects up, and buy and sell charters in the offseason. With it off, only birthdays, contracts running out and planned retirements happen, and you make the moves yourself in the Editor.'],
+  ['teams', 'Teams Open/Close', 'New teams can start up and old ones can shut down.', true],
+  ['mergers', 'Team Mergers', 'Struggling teams can join together.', true],
+  ['manufacturers', 'Manufacturers Join/Leave', 'Manufacturers can join or leave NASCAR.', true],
+  ['kids', 'Drivers\u2019 Kids', 'Current drivers\u2019 kids can grow up and start racing.', true],
+  ['car_generations', 'New Car Generations', 'NASCAR can bring in a new car generation.'],
+  ['schedule', 'Schedule Changes', 'Races can move, new tracks can replace old ones and the finale can rotate, in every series.'],
+  ['field_size', 'Field Size', 'The Cup Series field can get bigger or smaller. It doesn\u2019t happen often.', true],
   ['charters', 'Number of Charters', 'NASCAR can add or take away charters, usually when the field size changes. New ones go to the teams that have run open cars the longest, and the worst chartered cars lose theirs. This includes your cars.', true],
-  ['new_series', 'New Series', 'A series that\u2019s turned off can start up in the offseason.'],
+  ['format', 'Championship Format', 'The Cup Series can switch between the Chase, the Playoffs and the full season, or change how many drivers make the Chase.'],
+  ['points', 'Points and Stages', 'NASCAR can change what a win is worth, add or drop bonus points, and change the stages.'],
+  ['new_series', 'New Series', 'A series that\u2019s turned off can start up.'],
+  ['close_series', 'Series Shutting Down', 'A series can shut down. The National, Truck and ARCA Series never do.'],
 ];
 
 /** League Evolution Settings: on the Settings page and in Commissioner. */

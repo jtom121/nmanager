@@ -1201,6 +1201,9 @@ def apply_offseason_schedule_changes(year):
     - There is a chance for a normal race replacement and a chance for two mutable races to swap dates.
     """
     global schedule
+    if not evolves("schedule"):
+        schedule_change_history[year] = ["No major schedule changes were announced for next season."]
+        return schedule_change_history[year]
     changes = []
     # A superspeedway never closes the season (also fixes a schedule that
     # already ends at one, so the legality checks below can pass).
@@ -15255,6 +15258,12 @@ def get_charter_sale_candidate(exclude_teams=None):
     return seller_team, seller_seats[0]
 
 
+def may_get_charter(team_data):
+    """With Teams Open/Close off, a team without a car on the track can't
+    start up by getting a charter."""
+    return evolves("teams") or any(not is_inactive_seat(s) for s in team_data.get("seats", []))
+
+
 def get_charter_buyer_candidate(seller_team):
     if not charter_system_enabled:
         return None, None
@@ -15264,7 +15273,7 @@ def get_charter_buyer_candidate(seller_team):
             continue
         if team_data.get("closed"):
             continue
-        if get_charter_count(team_data) >= get_team_charter_limit(team_data):
+        if get_charter_count(team_data) >= get_team_charter_limit(team_data) or not may_get_charter(team_data):
             continue
         if team_data.get("can_buy_charter") is False:
             continue
@@ -16577,6 +16586,8 @@ def maybe_hof_driver_starts_team():
     same span) that it barely dented how stale the charter market got in
     very long saves.
     """
+    if not evolves("teams"):
+        return False
     candidates = []
     for entry in hall_of_fame_inductees:
         name = entry.get("driver")
@@ -16717,6 +16728,8 @@ def is_too_old_to_found_team(name):
 
 
 def maybe_retired_driver_starts_team():
+    if not evolves("teams"):
+        return False
     if random.randint(1, 100) > 3:
         return False
     candidates = []
@@ -16817,6 +16830,8 @@ def maybe_active_driver_starts_team():
     The driver purchases a charter from an existing team, keeps their car number,
     and moves into a new one-car chartered organization.
     """
+    if not evolves("teams"):
+        return False
     if random.randint(1, 100) > 4:
         return False
 
@@ -16933,7 +16948,7 @@ def get_charter_buyer_candidate_for_closure(seller_team, preferred_manufacturer=
             continue
         if team_data.get("name") in used_buyer_teams:
             continue
-        if get_charter_count(team_data) >= get_team_charter_limit(team_data):
+        if get_charter_count(team_data) >= get_team_charter_limit(team_data) or not may_get_charter(team_data):
             continue
         if not is_dormant_expansion_team_entry_window_open(team_data):
             continue
@@ -17076,6 +17091,8 @@ def maybe_old_teams_wind_down():
     It only happens when every charter can find a buyer, so a team is never
     left half-sold, and at most MAX_AGE_WIND_DOWNS_PER_OFFSEASON teams fold
     this way in one offseason. Returns the names of teams that closed."""
+    if not evolves("teams"):
+        return []
     if not charter_system_enabled or not team_age_pressure_active():
         return []
     closed = []
@@ -17188,7 +17205,7 @@ def restore_missing_charters():
                 if not t.get("closed") and not is_user_team_data(t)
                 and get_charter_count(t) < get_team_charter_limit(t)
                 and len(t.get("seats", [])) < MAX_TEAM_CARS
-                and is_dormant_expansion_team_entry_window_open(t)
+                and is_dormant_expansion_team_entry_window_open(t) and may_get_charter(t)
             ]
             if not options:
                 break
@@ -17260,7 +17277,7 @@ def settle_charter_count():
     # then teams over their own limit.
     for strict in (True, False):
         for t in sorted(running, key=lambda t: -(t.get("car_rating") or 0)):
-            while count_league_charters() < league_charter_total and len([s for s in t.get("seats", []) if not is_inactive_seat(s)]) <= MAX_TEAM_CARS \
+            while (may_get_charter(t) or not strict) and count_league_charters() < league_charter_total and len([s for s in t.get("seats", []) if not is_inactive_seat(s)]) <= MAX_TEAM_CARS \
                     and get_charter_count(t) < (get_team_charter_limit(t) if strict else MAX_TEAM_CARS):
                 seat = next((s for s in t["seats"] if is_open_seat(s)), None) or next((s for s in t["seats"] if is_inactive_seat(s)), None)
                 if seat is None:
@@ -17299,6 +17316,8 @@ def maybe_seller_closes_after_charter_sale(seller_team):
     Remaining charters are offered first to buyers from the same manufacturer,
     which keeps manufacturer pipelines more realistic.
     """
+    if not evolves("teams"):
+        return False
     if not seller_team or is_user_team_data(seller_team):
         return False
     if is_team_protected_from_closure(seller_team.get("name")):
@@ -17446,6 +17465,8 @@ def close_zero_charter_team(team_data, reason="lost its final charter"):
 
 def maybe_zero_charter_teams_close():
     """Give teams without charters a higher end-of-season closure chance."""
+    if not evolves("teams"):
+        return False
     closed_any = False
     for team_data in list(teams):
         if not team_data or is_user_team_data(team_data) or team_data.get("closed"):
@@ -17632,7 +17653,7 @@ def process_manufacturers_with_zero_charters():
         manufacturer_change_history.setdefault(current_year, []).append(headline)
 
         for team_data in affected_teams:
-            if is_extra_manufacturer_factory_team(team_data):
+            if is_extra_manufacturer_factory_team(team_data) and evolves("teams"):
                 close_factory_team_after_manufacturer_exit(team_data, manufacturer)
                 continue
 
@@ -17657,6 +17678,8 @@ def maybe_free_agent_veteran_starts_team():
     More likely for older drivers with significant career wins. Does NOT require a
     charter — they run as a full-time open entry. Chance scales with age and wins.
     """
+    if not evolves("teams"):
+        return False
     candidates = []
     for name in list(free_agents):
         driver = get_driver_data(name)
@@ -17829,7 +17852,7 @@ def run_charter_market():
         elif seller_post_sale_roll <= 78:
             seller_post_sale_status = "part_time_open"
         else:
-            seller_post_sale_status = "shutdown"
+            seller_post_sale_status = "shutdown" if evolves("teams") else "part_time_open"
         keep_open_full_time = seller_post_sale_status == "full_time_open"
         seller_shuts_sold_car = seller_post_sale_status == "shutdown"
 
@@ -24494,6 +24517,8 @@ def maybe_generate_driver_sons(chance=6, jr_chance=5, min_year=None):
     (hidden until 17) and the Cup signing age minimum are handled
     automatically by the same rules every other prospect follows; nothing
     special is needed here beyond seeding age=16."""
+    if not evolves("kids"):
+        return None
     # He enters at 16, so he was born current_year - 16.
     if min_year is None:
         min_year = DRIVER_CHILD_MIN_BIRTH_YEAR + 16
@@ -37005,6 +37030,8 @@ def make_merged_team_name(team_a, team_b):
     return f"{first}-{second} Motorsports"
 
 def maybe_merge_struggling_teams():
+    if not evolves("mergers"):
+        return False
     single_car_teams = [
         team_data for team_data in teams
         if not team_data.get("closed") and not is_user_team_data(team_data)
@@ -37330,6 +37357,11 @@ def maybe_new_manufacturer_enters():
             if driver:
                 driver["manufacturer"] = manufacturer
         record_offseason_event("manufacturer", f"{manufacturer} {verb} NASCAR with {existing_team['name']} switching from {old_make}.")
+    if not evolves("teams") and existing_team:   # (no new teams: it has just the one that switched)
+        if manufacturer not in new_manufacturers_joined:
+            new_manufacturers_joined.append(manufacturer)
+        manufacturer_change_history.setdefault(current_year, []).append(f"{manufacturer} {verb} NASCAR with {existing_team['name']}")
+        return existing_team
     template = get_new_manufacturer_team_template(manufacturer)
     new_team = {
         "name": template["name"],
@@ -37521,7 +37553,7 @@ def maybe_manufacturer_leaves_nascar():
 
     notes = []
     for team_data in affected_teams:
-        if is_extra_manufacturer_factory_team(team_data):
+        if is_extra_manufacturer_factory_team(team_data) and evolves("teams"):
             closure_note = close_factory_team_after_manufacturer_exit(team_data, departing_manufacturer)
             if closure_note:
                 notes.append(closure_note)
@@ -42807,6 +42839,8 @@ def apply_extra_series_schedule_changes(year):
     another of the series' tracks, or the season gains or loses a weekend.
     Only the series' own tracks are ever used (never the Cup schedule's).
     Notes go with the season's schedule changes."""
+    if not evolves("schedule"):
+        return []
     notes_all = []
     mult = get_commissioner_rule_multiplier("schedule_change_multiplier", 1.0)
     for key in INTL_SERIES_KEYS:
@@ -42871,6 +42905,8 @@ def apply_regional_schedule_changes(year):
     season: two dates swap, a track gives way to one from the series' pool
     of potential tracks, or the season gains or loses a date. A "departing"
     track (the ARCA East's Midwest tracks) that drops off is gone for good."""
+    if not evolves("schedule"):
+        return []
     notes_all = []
     mult = get_commissioner_rule_multiplier("schedule_change_multiplier", 1.0)
     for key, d in (extra_series_defs or {}).items():

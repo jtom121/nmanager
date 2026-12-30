@@ -3443,6 +3443,7 @@ def api_run_silly_season():
     engine.reset_race_history()
     engine.reset_chase_state()
     engine.advance_to_next_year()
+    evolution.after_offseason()
     engine.chief_hook("season_start")
     engine.player_people_new_season()
     engine.rivalry_hook("season_start")

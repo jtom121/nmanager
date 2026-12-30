@@ -1,30 +1,38 @@
 """League Evolution Settings (since NMBeta 0.0.24.2): what the offseason is
 allowed to change by itself.
 
-engine.league_evolution: {"manufacturers", "car_generations" (on unless
-turned off), "field_size", "charters", "new_series" (off unless turned on),
-"changed": {"field": year, "charters": year, "series": year}}. Silly Season
-itself is still engine.silly_season_enabled; everything but new car
-generations and new series needs it on.
+engine.league_evolution: {setting: bool} (DEFAULTS says what's on when it
+isn't there) and "changed": {what: the last year it changed}. Silly Season
+itself is still engine.silly_season_enabled. The schedule, teams, mergers,
+kids, manufacturers and car generations are checked where they happen in
+engine.py (evolves(key)); the rest is all here.
 
 before_offseason() runs first thing in Silly Season, before the AI's moves,
 so the rest of the offseason works around what changed. offseason() then
-puts tell()'s notes in the recap.
+puts tell()'s notes in the recap. New rules (format, points, stages) start in
+after_offseason(), once the finished season is put away.
 """
 import random
 
 from . import engine
 
-DEFAULTS = {"manufacturers": True, "car_generations": True, "field_size": False, "charters": False, "new_series": False}
+DEFAULTS = {"teams": True, "mergers": True, "manufacturers": True, "kids": True, "car_generations": True, "schedule": True,
+            "field_size": False, "charters": False, "format": False, "points": False, "new_series": False, "close_series": False}
 FIELD_RANGE = (32, 43)
 FIELD_CHANCE = 0.07         # an offseason, once it's been long enough
 CHARTER_CHANCE = 0.03       # without a field size change
 CHARTERS_FOLLOW = 0.8       # with one
 SERIES_CHANCE = 0.12
-WAIT = {"field": 5, "charters": 5, "series": 3}     # seasons between changes
+CLOSE_CHANCE = 0.10
+CLOSE_AFTER = 5             # seasons a series gets before it can shut down
+CORE_SERIES = ("national", "truck", "arca")     # these never shut down
+FORMAT_CHANCE = 0.08
+POINTS_CHANCE = 0.10
+WAIT = {"field": 5, "charters": 5, "series": 3, "close": 3, "format": 5, "points": 4}     # seasons between changes
 FEWEST_CHARTERS = 24
 
 _notes = []
+_rules = []     # what after_offseason() puts in place
 
 
 def on(key):
@@ -160,6 +168,94 @@ def _raced_before(key):
         return False
 
 
+def _title(key):
+    name = engine.get_series_name(key)
+    return name if name.lower().startswith("the ") or " " not in name else f"The {name}"
+
+
+def _seasons_running(key):
+    """How many seasons in a row it's raced, up to this one."""
+    raced = {int(y) for y, rows in (engine.lower_series_standings_dict(key) or {}).items() if rows}
+    n = 0
+    while engine.current_year - n in raced:
+        n += 1
+    return n
+
+
+def _close_series():
+    on_now = [k for k in engine.ALL_LOWER_SERIES_KEYS if k not in CORE_SERIES and engine.is_series_enabled(k) and engine.series_enabled_next_season(k)
+              and not engine.is_tournament(k) and _seasons_running(k) >= CLOSE_AFTER]
+    if not on_now:
+        return False
+    key = random.choice(on_now)
+    engine.series_enabled_next[key] = False
+    _notes.append(("competition", f"{_title(key)} shuts down after {engine.current_year}."))
+    _changed("close")
+    return True
+
+
+# --- The championship, points and stages --------------------------------------------
+
+FORMATS = {"chase": "the Chase", "playoffs": "the Playoffs", "full_season": "points from the whole season"}
+
+
+def _change_format():
+    now, year = engine.championship_format, engine.current_year + 1
+    if now == "chase" and random.random() < 0.4:   # (the Playoffs' rounds only work with their own number)
+        size = engine.CHASE_FIELD_SIZE
+        new = random.choice([n for n in (10, 12, 14, 16) if n != size])
+        _rules.append(("chase_size", new))
+        _notes.append(("competition", f"{new} drivers will make the Chase in {year}, {'up' if new > size else 'down'} from {size}."))
+    else:
+        new = random.choice([f for f in FORMATS if f != now])
+        _rules.append(("format", new))
+        _notes.append(("competition", f"The Cup Series championship will be decided by {FORMATS[new]} in {year}. It was {FORMATS[now]} before."))
+    _changed("format")
+
+
+def _change_points():
+    """One rule about points or stages."""
+    year, table = engine.current_year + 1, engine.POINTS_SYSTEM
+    ideas = []
+    for step in (-5, 5):
+        if table[1] + 5 <= table[0] + step <= table[1] + 30:
+            ideas.append((4, "win", table[0] + step, f"A Cup Series win is worth {table[0] + step} points in {year}, {'up' if step > 0 else 'down'} from {table[0]}."))
+    for key, name, weight in (("pole_bonus", "The pole winner", 2), ("most_laps_led_bonus", "The driver who leads the most laps", 2), ("fastest_lap_bonus", "The driver with the fastest lap", 1)):
+        has = int(engine.get_series_setting("cup", key) or 0)
+        ideas.append((weight, key, 0 if has else 1, f"{name} {'no longer gets' if has else 'gets'} a bonus point in the Cup Series in {year}."))
+    if engine.stages_enabled:
+        ideas.append((1, "stages", False, f"The Cup Series drops stages for {year}."))
+        cautions = engine.stage_cautions_enabled
+        ideas.append((2, "stage_cautions", not cautions, f"The end of a stage {'no longer brings' if cautions else 'brings'} out the caution in the Cup Series in {year}."))
+    else:
+        ideas.append((4, "stages", True, f"Stages return to the Cup Series in {year}."))
+    _weight, what, value, text = random.choices(ideas, [i[0] for i in ideas])[0]
+    _rules.append((what, value))
+    _notes.append(("competition", text))
+    _changed("points")
+
+
+def after_offseason():
+    """The new season has begun: next year's rules are this year's now."""
+    for what, value in _rules:
+        if what == "format":
+            engine.championship_format = value
+            engine.chase_enabled = value in ("chase", "playoffs")
+        elif what == "chase_size":
+            engine.series_settings.setdefault("cup", {})["chase_qualifiers"] = value
+        elif what == "win":
+            engine.POINTS_SYSTEM = [value] + list(engine.POINTS_SYSTEM)[1:]
+        elif what == "stages":
+            engine.stages_enabled = value
+        elif what == "stage_cautions":
+            engine.stage_cautions_enabled = value
+        else:
+            engine.series_settings.setdefault("cup", {})[what] = value
+    if _rules:
+        engine.sync_cup_postseason_globals()
+    _rules.clear()
+
+
 def _start_series():
     off = [k for k in engine.ALL_LOWER_SERIES_KEYS if not engine.series_enabled_next_season(k)]
     if not off:
@@ -167,8 +263,7 @@ def _start_series():
     key = random.choice(off)
     back = _raced_before(key)
     engine.series_enabled_next[key] = True
-    name = engine.get_series_name(key)
-    _notes.append(("competition", f"{'The ' if not name.lower().startswith('the ') and name.isascii() and ' ' in name else ''}{name} {'returns' if back else 'starts up'} in {engine.current_year + 1}."))
+    _notes.append(("competition", f"{_title(key)} {'returns' if back else 'starts up'} in {engine.current_year + 1}."))
     _changed("series")
 
 
@@ -176,6 +271,7 @@ def _start_series():
 
 def before_offseason():
     _notes.clear()
+    _rules.clear()
     if engine.is_scripted_moves_only_offseason():
         return
     if engine.silly_season_enabled:
@@ -193,7 +289,13 @@ def before_offseason():
                 _change_charters(delta)
             elif not delta and _due("charters") and random.random() < CHARTER_CHANCE:
                 _change_charters(random.choice([-2, -1, 1, 2]))
-    if on("new_series") and _due("series") and random.random() < SERIES_CHANCE:
+    if on("format") and _due("format") and random.random() < FORMAT_CHANCE:
+        _change_format()
+    if on("points") and _due("points") and random.random() < POINTS_CHANCE:
+        _change_points()
+    # One series news a year: something closes or something opens.
+    closed = on("close_series") and _due("close") and random.random() < CLOSE_CHANCE and _close_series()
+    if not closed and on("new_series") and _due("series") and random.random() < SERIES_CHANCE:
         _start_series()
 
 
