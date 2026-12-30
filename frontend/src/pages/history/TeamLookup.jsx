@@ -10,6 +10,7 @@ import { TeamProfileTop, TeamTabs } from '../../components/TeamCardModal';
 import { OwnedCards } from '../../components/TradingCards';
 import { ManufacturerNameLink } from '../../components/ManufacturerCardModal';
 import SortTable from '../../components/SortTable';
+import TeamLineup from '../../components/TeamLineup';
 
 export default function TeamLookup() {
   const [query, setQuery] = useState('');
@@ -77,19 +78,7 @@ export default function TeamLookup() {
               {team.current_lineup.length === 0 ? (
                 <p className="muted">No active cars.</p>
               ) : (
-                <ul className="list-clean">
-                  {team.current_lineup.map((seat) => (
-                    <li key={seat.number}>
-                      <NumberBadge number={seat.number} colors={seat.number_colors} driverName={seat.driver} size="sm" />{' '}
-                      {seat.driver !== 'Open' ? (
-                        <DriverNameLink name={seat.driver} onOpen={openDriver} />
-                      ) : seat.driver}
-                      {seat.driver !== 'Open' && seat.skill != null && <>{' '}<StarRating value={seat.skill} /></>}
-                      {' '}<span className="tag">{seat.status}</span>
-                      {seat.position != null && <span className="muted">{' '}&middot; P{seat.position} &middot; {seat.points} pts{seat.wins ? ` \u00b7 ${seat.wins} win${seat.wins === 1 ? '' : 's'}` : ''}</span>}
-                    </li>
-                  ))}
-                </ul>
+                <TeamLineup rows={team.current_lineup} onOpenDriver={openDriver} />
               )}
             </div>
           )}

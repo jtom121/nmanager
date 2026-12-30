@@ -10,6 +10,7 @@ import { RaceEventsModal } from './RaceResultSummary';
 import { ErrorBox } from './Common';
 import { getSettings } from '../settings';
 import { ManufacturerNameLink } from './ManufacturerCardModal';
+import StartingLineupButton from './StartingLineup';
 import SortTable from './SortTable';
 
 
@@ -113,6 +114,7 @@ export function SpecialEventResults({ result, openDriver, autoWatch = false }) {
         {key === 'rally'
           ? <button className="cta secondary" onClick={() => setWatching(true)}>WATCH THE RALLY</button>
           : (result.race_events || []).length > 0 && <button className="cta secondary" onClick={() => setShowEvents(true)}>RACE EVENTS</button>}
+        {key !== 'rally' && <StartingLineupButton title={title} rows={result.results} />}
       </div>
       {showEvents && (
         <RaceEventsModal title={title} events={result.race_events} rows={result.results}

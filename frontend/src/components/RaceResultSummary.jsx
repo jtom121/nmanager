@@ -8,6 +8,7 @@ import { useNameCardModals } from './useNameCardModals';
 import { ordinal, trackType } from '../format';
 import { useOwnTeam, YourTeamFinishes } from './YourTeam';
 import NumberBadge from './NumberBadge';
+import StartingLineupButton from './StartingLineup';
 import SortTable from './SortTable';
 
 /**
@@ -181,6 +182,42 @@ function LeaderboardGrid({ heading, cars, byDriver }) {
 // Live points: the top five at the moment (in the season's last race, the
 // top five of those still in the title hunt), with where they're running.
 function ChampionshipBoard({ champ, mode, label, byDriver }) {
+  if (mode === 'bubble') return <BubbleBoard rows={champ} label={label} byDriver={byDriver} />;
+  return <TitleBoard champ={champ} mode={mode} label={label} byDriver={byDriver} />;
+}
+
+// The last race before the Chase or Playoffs: everyone whose spot is still
+// open, with the cutoff between those in and those out as they're running.
+function BubbleBoard({ rows, label, byDriver }) {
+  const inside = rows.filter((r) => r[4]).length;
+  const hasGap = rows.some((r) => r[5] != null);
+  return (
+    <div className="race-champ-grid race-bubble">
+      <div className="race-board-heading race-champ-title">{label}</div>
+      <span className="race-champ-head">POS</span>
+      <span className="race-champ-head">PTS</span>
+      <span className="race-champ-head" title="Points ahead of or behind the cutoff">{hasGap ? '+/-' : ''}</span>
+      {rows.map(([pos, driver, pts, absentBadge, , gap, standing], i) => {
+        const row = byDriver[driver] || absentBadge || {};
+        return (
+          <Fragment key={driver}>
+            {i === inside && <div className="race-bubble-cut"><span>CUTOFF</span></div>}
+            <span className="race-board-pos">{standing ? `${standing}.` : ''}</span>
+            <span className="race-board-car" title={driver}>
+              <NumberBadge number={row.number} colors={row.number_colors} driverName={driver} alt={row.number_colors_alt} size="sm" />
+              <span className="race-board-name">{leaderboardName(driver)}</span>
+            </span>
+            <span className="race-champ-num">{pos || '—'}</span>
+            <span className="race-champ-num race-champ-pts">{Number(pts).toLocaleString('en-US')}</span>
+            <span className="race-champ-num">{gap == null ? '' : typeof gap === 'number' ? (gap > 0 ? `+${gap}` : gap === 0 ? 'TIED' : gap) : gap}</span>
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+function TitleBoard({ champ, mode, label, byDriver }) {
   const chaseDrivers = useContext(ChaseDriversContext);
   const leaderPts = champ.length ? champ[0][2] : 0;
   return (
@@ -503,6 +540,7 @@ export default function RaceResultSummary({ raceIndex, year, onClose, defaultSho
             ? <button className="cta secondary" onClick={() => setShowFullResults(true)}>VIEW FULL RESULTS</button>
             : <button className="cta secondary" onClick={() => setShowFullResults(false)}>HIDE FULL RESULTS</button>}
           <button className="cta secondary" onClick={() => setShowEvents(true)}>RACE EVENTS</button>
+          <StartingLineupButton title={data.race_name?.toUpperCase()} rows={data.results} dnq={data.dnq_results} rear={data.sent_to_rear} />
       </div>
       <YourTeamFinishes rows={year == null || own.name ? data.results.filter((r) => own.name && r.team === own.name).map((r) => ({ ...r, finish: r.position })) : []} />
       {showEvents && !(data.race_events?.length > 0) && (

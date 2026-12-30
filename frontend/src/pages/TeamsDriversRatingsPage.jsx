@@ -1,3 +1,4 @@
+import { CrewChiefsTab } from '../components/CrewChiefs';
 import React, { useState } from 'react';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo } from '../api/useApiData';
@@ -11,7 +12,7 @@ import { hasCarNumber } from '../format';
 import { ManufacturerNameLink } from '../components/ManufacturerCardModal';
 import SortTable from '../components/SortTable';
 
-const TABS = ['Teams', 'Drivers', 'Manufacturers', 'Ratings', 'Prospects', 'Free Agents'];
+const TABS = ['Teams', 'Drivers', 'Crew Chiefs', 'Manufacturers', 'Ratings', 'Prospects', 'Free Agents'];
 
 function TeamsTab({ openDriver, openTeam }) {
   const { data, error, loading, refetch } = useApiData(() => api.teams(), []);
@@ -294,6 +295,7 @@ export default function TeamsDriversRatingsPage() {
       </div>
       {tab === 'Teams' && <TeamsTab openDriver={openDriver} openTeam={openTeam} />}
       {tab === 'Drivers' && <DriversTab openDriver={openDriver} openTeam={openTeam} />}
+      {tab === 'Crew Chiefs' && <CrewChiefsTab openDriver={openDriver} openTeam={openTeam} />}
       {tab === 'Manufacturers' && <ManufacturersTab openDriver={openDriver} openTeam={openTeam} openManufacturer={openManufacturer} />}
       {tab === 'Ratings' && <RatingsTab openDriver={openDriver} openTeam={openTeam} />}
       {tab === 'Prospects' && <ProspectsTab openDriver={openDriver} openTeam={openTeam} />}

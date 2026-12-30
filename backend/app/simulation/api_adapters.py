@@ -1656,8 +1656,8 @@ def _clash_entry_row(entry):
 
 
 def _duel_result_row(r):
-    """entry_status/transfer_status are exposed so the frontend can show a
-    TRANSFERRED/DNQ tag for open cars only -- chartered cars (and whichever
+    """transfer_status is exposed so the frontend can show a TRANSFERRED,
+    ON SPEED or DNQ tag for open cars only -- chartered cars (and whichever
     driver already owns the front-row spot) get no tag at all. duel_points
     is the real-life points (top-10 finishers, DUEL_POINTS_SYSTEM) this
     finish earned toward the season standings."""
@@ -1756,6 +1756,7 @@ def api_speedweeks_run_qualifying(pending_session: dict):
         return None, pending_session
     _ensure_qualifying(session)
     duel1_field, duel2_field = session["duel1_field"], session["duel2_field"]
+    plan = engine.daytona_open_plan(session)
     duel_of = {}
     for r in duel1_field:
         duel_of[r["driver"]] = 1
@@ -1770,8 +1771,8 @@ def api_speedweeks_run_qualifying(pending_session: dict):
             "number": r.get("number", "?"),
             "driver": r.get("driver"),
             "team": r.get("team"),
-            "locked": "pole" if rank == 1 else "outside_pole" if rank == 2 else None,
-            "duel": None if rank <= 2 else duel_of.get(r.get("driver")),
+            "locked": "front_row" if r["driver"] in plan["front"] else "speed" if r["driver"] in plan["speed"] else None,
+            "duel": duel_of.get(r.get("driver")), "entry_status": r.get("entry_status", "open"),
         })
     _attach_current_number_colors(rows)
     result = {
@@ -1779,6 +1780,7 @@ def api_speedweeks_run_qualifying(pending_session: dict):
         "track": _track_info(session),
         "qualifying_done": True,
         "qualifying_order": rows,
+        "rule": engine.daytona_rule_text(session),
         "qualifying_run": _qualifying_run_order(session),
     }
     return result, session
@@ -3153,6 +3155,8 @@ def api_nascar_news(full=False):
             "heading": heading,
             "stories": engine.nascar_news_cache["stories_full"],
         }
+        if mode in ("normal", "recap", "allstar"):
+            engine.rivalry_hook("capture_news", engine.nascar_news_cache["stories_full"])
 
     return {
         "heading": heading,
@@ -3406,6 +3410,8 @@ def api_run_silly_season():
     completed_year = engine.current_year
 
     engine.save_completed_season_history()
+    engine.rivalry_hook("season_end")
+    engine.documentary_hook("season_end")
     owner_rows = (api_owner_standings() or {}).get("rows") if engine.team else None
     season_payout = engine.pay_player_season_points_fund(engine.team, completed_year, owner_rows)
     # The player's team: crew chiefs credited, rival offers matched or
@@ -3435,7 +3441,9 @@ def api_run_silly_season():
     engine.reset_race_history()
     engine.reset_chase_state()
     engine.advance_to_next_year()
+    engine.chief_hook("season_start")
     engine.player_people_new_season()
+    engine.rivalry_hook("season_start")
     engine.record_minor_signings(completed_year)
 
     return {
@@ -4717,7 +4725,7 @@ def api_driver_lookup(driver_name: str):
             bio["hall_of_fame"] = f"Class of {hof_class}" if hof_class else "No"
     return {
         "name": driver_name,
-        "bio": {**bio, "series_key": engine.driver_series_key(driver_name),
+        "bio": {**bio, "crew_chief": engine.chief_hook("for_driver", driver_name), "series_key": engine.driver_series_key(driver_name),
                 "is_player": bool((engine.get_lower_series_source(driver_name) or {}).get("is_player"))} if isinstance(bio, dict) else bio,
         "card": _driver_card_series_info(driver_name, bio, number_colors),
         "number_colors": number_colors,
@@ -4735,6 +4743,7 @@ def api_driver_lookup(driver_name: str):
         **{f"{key}_series_wins": engine.get_driver_lower_series_wins(driver_name, key) for key in engine.EXTRA_SERIES_KEYS},
         "history_events": driver_history_events(driver_name),
         "exhibition_results": engine.get_driver_exhibition_results(driver_name),
+        "crew_chief_id": engine.chief_hook("of_driver", driver_name),
         "accomplishments": accomplishments,
         "personality": engine.personality_view(driver_name),
         "personality_values": engine.personality_values(driver_name) if engine.get_driver_or_prospect_record(driver_name)[0] else None,
@@ -6264,12 +6273,19 @@ def api_team_lookup(query: str):
         "prospects": _team_prospect_rows(current_team) if current_team else [],
         "current_lineup": [
             {**row, "number_colors": engine.get_number_colors_for_driver(row["driver"]) if row["driver"] != "Open" else None,
+             "crew_chief": _lineup_crew_chief(current_team, row["number"]),
              # This Cup season so far, once he has started a race.
              **({"position": cup_order.index(row["driver"]) + 1, "points": engine.standings.get(row["driver"], 0),
                  "wins": engine.season_stats.get(row["driver"], {}).get("wins", 0)} if row["driver"] in cup_order else {})}
             for row in current_lineup
         ],
     }
+
+
+def _lineup_crew_chief(team_data, number):
+    """{"name", "overall"} of this car's crew chief, if the team has one."""
+    cc = engine.chief_hook("on_car", (team_data or {}).get("name"), number)
+    return {"id": cc.get("id"), "name": cc.get("name"), "overall": engine.crew_chief_overall(cc)} if cc else None
 
 
 def api_known_driver_names():
@@ -7376,6 +7392,30 @@ def api_misc_post_race_fights(all_series=False):
     return _misc_series_rows(rows, all_series)
 
 
+def api_rivalries():
+    """NASCAR News -> Rivalries."""
+    from . import rivalries
+    return rivalries.page()
+
+
+def api_rivalry(pair_id):
+    """One rivalry: its heat over the years, head to head, and how it got here."""
+    from . import rivalries
+    pair = next((p for p in rivalries.data()["pairs"] if p["id"] == pair_id), None)
+    if not pair:
+        return None
+    first = pair["from"][0]
+
+    def orders():
+        for item in engine.get_completed_race_stream():
+            if item["year"] >= first:
+                yield [r.get("driver") for r in (item.get("race") or {}).get("results") or []]
+        for year, _key, _idx, race in _lower_series_saved_races():
+            if year >= first:
+                yield [r.get("driver") for r in race.get("full_results") or race.get("results") or []]
+    return rivalries.story(pair_id, orders())
+
+
 def api_misc_one_two_finishes():
     """Cup races where one team took the top two (1-2) or top three (1-2-3)
     spots, oldest first. A 1-2-3 is listed only under 1-2-3 finishes."""
@@ -8107,6 +8147,9 @@ def api_recreate_team(team_name: str, car_number: str, driver_name: str = None, 
     engine.team = _build_player_team(team_name.strip(), str(car_number).strip(), number_colors, manufacturer)
     engine.team["cc_market"] = market
     engine.team["cc_market_year"] = engine.current_year
+    if old_team and (engine.current_year, engine.current_race) != (engine.league_start_year, 0):
+        since = old_team.get("since") or (engine.get_team_by_name(old_team.get("team_name")) or {}).get("founded_year") or engine.current_year
+        engine.team["past_teams"] = list(old_team.get("past_teams") or []) + [{"team": old_team.get("team_name"), "from": since, "to": engine.current_year}]
     engine.sync_player_people()
     engine.refresh_player_mfr_tier(engine.current_year - 1, announce=False)
     engine.add_team_news(f"{engine.team['team_name']} is open for business. Sign a driver and hire a crew chief for the #{car_number}.")
@@ -8153,6 +8196,8 @@ def _cc_summary(cc, driver=None):
         "cup_wins": cc.get("cup_wins", 0), "titles": cc.get("titles", 0), "experience": cc.get("experience"),
         "interim": bool(cc.get("interim")),
     }
+    if cc.get("age_unknown"):
+        out["age"] = None
     if driver:
         out["chemistry"] = round(engine.crew_chief_chemistry(cc, driver))
     if not cc.get("interim") and cc.get("salary"):
@@ -8276,6 +8321,7 @@ def _car_summary(team_data, seat, primary_number):
             "buyout": engine.driver_buyout_cost(driver_name),
             "expiring": (contract or {}).get("years", 1) <= 1 and not (contract or {}).get("starts_next_season")
                         and not (contract or {}).get("owner_stake"),
+            "final_season": engine.is_driver_in_final_season(driver_name),
             "owner_stake": engine.has_owner_stake(driver_name),
             "stake_demand": engine.owner_stake_demand(driver_name),
             "starts_next_season": bool((contract or {}).get("starts_next_season")),
@@ -8338,7 +8384,7 @@ def api_team_status():
     decisions = engine.team.get("offer_decisions") or {}
     for o in offers:
         o["decision"] = decisions.get(o["driver"])
-    expiring = [n for n in engine.expiring_player_contracts() if n not in {o["driver"] for o in offers}]
+    expiring = [n for n in engine.expiring_player_contracts() if n not in {o["driver"] for o in offers} and not engine.is_driver_in_final_season(n)]
     return {
         "team_name": engine.team.get("team_name"),
         "driver": engine.team.get("driver"),
@@ -8373,6 +8419,8 @@ def api_team_status():
         "mfr_offers": engine.manufacturer_offers() if season_over else [],
         "mfr_decision": (engine.team.get("mfr_decision") or {}).get("make") if (engine.team.get("mfr_decision") or {}).get("year") == engine.current_year else None,
         "poach_deals": engine.team.get("poach_deals") or {},
+        "past_teams": engine.team.get("past_teams") or [],
+        "since": engine.team.get("since") or (team_data or {}).get("founded_year"),
     }
 
 
@@ -8763,6 +8811,11 @@ def api_negotiate_driver(driver_name, car_number, salary, years, stake=False):
     if ask is None and not extending:
         return {"result": "refused", "message": note}, None
     if extending:
+        if engine.is_driver_in_final_season(driver_name):
+            return {"result": "refused", "message": f"{driver_name} is retiring after this season."}, None
+        elsewhere = engine.signed_elsewhere_next_season(driver_name)
+        if elsewhere:
+            return {"result": "refused", "message": elsewhere}, None
         ask, pref_years = _extension_terms(driver_name)
     ask = engine._round_money(ask * engine._years_premium(years, pref_years))
     demand = engine.owner_stake_demand(driver_name)
@@ -8881,6 +8934,16 @@ def api_crew_chief_market():
         row = _cc_summary(cc)
         row.update({"asking_salary": salary, "asking_years": years, "interested": salary is not None, "note": note})
         rows.append(row)
+    # The other teams' too: they can be hired away for a release fee.
+    from . import crew_chiefs
+    for cc, team_name, number, driver in crew_chiefs.everyone():
+        if not team_name or team_name == engine.team.get("team_name"):
+            continue
+        salary, years, note = engine.crew_chief_asking_terms(cc, employed=True)
+        row = _cc_summary(cc)
+        row.update({"asking_salary": salary, "asking_years": years, "interested": salary is not None, "note": note, "team": team_name,
+                    "car": str(number), "driver": driver, "fee": engine.crew_chief_buyout_cost(cc)})
+        rows.append(row)
     rows.sort(key=lambda r: -r["overall"])
     return {"crew_chiefs": rows, "appeal": engine.player_team_appeal(), "budget": engine.team.get("budget")}
 
@@ -8895,23 +8958,35 @@ def api_hire_crew_chief(cc_id, car_number):
         return None, f"Car #{car_number} isn't one of your cars."
     market = engine.team.get("cc_market") or []
     cc = next((c for c in market if c.get("id") == cc_id), None)
+    from . import crew_chiefs
+    theirs = None
+    if not cc:
+        theirs = next((c for c in crew_chiefs.data()["cars"].values() if c.get("id") == cc_id), None)
+        cc = theirs
     if not cc:
         return None, "That crew chief isn't available."
-    salary, years, note = engine.crew_chief_asking_terms(cc)
+    fee = engine.crew_chief_buyout_cost(theirs) if theirs else 0
+    salary, years, note = engine.crew_chief_asking_terms(cc, employed=bool(theirs))
     if salary is None:
         return None, note
     key = engine._car_key(seat)
     current = (engine.team.get("crew_chiefs") or {}).get(key)
     buyout = engine.crew_chief_buyout_cost(current) if current else 0
-    err = _require_money(buyout + salary // max(1, len(engine.schedule)))
+    err = _require_money(buyout + fee + salary // max(1, len(engine.schedule)))
     if err:
         return None, err
     if current:
         if buyout:
             engine.player_spend(buyout, "buyouts")
         market.append({k: v for k, v in current.items() if k not in ("salary", "years", "chemistry", "hired_year", "starts_next_season")})
-    market.remove(cc)
-    hired = dict(cc)
+    if theirs:
+        if fee:
+            engine.player_spend(fee, "transfer_fees")
+        crew_chiefs.lost_to_player(theirs)
+    else:
+        market.remove(cc)
+    hired = {**cc}
+    hired.pop("starts_next_season", None)
     driver = seat.get("driver")
     past = (engine.team.setdefault("cc_history", {})).get(driver, []) if driver else []
     hired.update({"salary": salary, "years": years, "hired_year": engine.current_year,
@@ -9136,7 +9211,9 @@ def api_buy_charter(car_number=None):
 
     engine.player_spend(engine.USER_CHARTER_PURCHASE_COST, "charters")
     engine.set_seat_status(seat, "chartered")
-    engine.adjust_league_charter_total(1)
+    seller = engine.give_up_charter_to_player()
+    if seller:
+        engine.add_team_news(f"You bought the charter from {seller} for the #{seat.get('number')}.")
     seat["open_full_time"] = False
     seat["player_team"] = True
     seat["prestige"] = max(seat.get("prestige", 60), team_data.get("car_rating", engine.team.get("car_rating", 70)))
@@ -9882,6 +9959,7 @@ def api_commissioner_update_format(
     chase_seed_points: list = None,
     max_team_cars: int = None,
     max_team_charters: int = None,
+    number_of_charters: int = None,
 ):
     """Mid-game changes to the four Commissioner "format" settings.
     Anything left as None is unchanged. Field size, points, and charter
@@ -9900,6 +9978,7 @@ def api_commissioner_update_format(
         charter_system_enabled = bool(charter_system_enabled)
         if charter_system_enabled != engine.charter_system_enabled:
             engine.charter_system_enabled = charter_system_enabled
+            engine.init_league_charter_total()
             changed.append(f"Charter System turned {'on' if charter_system_enabled else 'off'}")
 
     if max_team_cars is not None or max_team_charters is not None:
@@ -9921,6 +10000,14 @@ def api_commissioner_update_format(
         if charters != engine.DEFAULT_CHARTER_LIMIT:
             engine.DEFAULT_CHARTER_LIMIT = charters
             changed.append(f"max charters per team set to {charters}")
+
+    if number_of_charters is not None:
+        lo, hi = engine.CHARTER_TOTAL_RANGE
+        if not (lo <= int(number_of_charters) <= hi):
+            return None, f"The number of charters must be between {lo} and {hi}."
+        if engine.charter_system_enabled and int(number_of_charters) != engine.league_charter_total:
+            engine.set_league_charter_total(number_of_charters)
+            changed.append(f"number of charters set to {int(number_of_charters)}")
 
     if silly_season_enabled is not None:
         silly_season_enabled = bool(silly_season_enabled)
@@ -10152,7 +10239,8 @@ def _series_settings_row(key):
     if key == "cup":
         out.update({"charter_system_enabled": engine.charter_system_enabled,
                     "max_team_cars": engine.MAX_TEAM_CARS, "max_team_charters": engine.DEFAULT_CHARTER_LIMIT,
-                    "max_team_cars_range": list(engine.MAX_TEAM_CARS_RANGE)})
+                    "max_team_cars_range": list(engine.MAX_TEAM_CARS_RANGE),
+                    "number_of_charters": engine.league_charter_total, "number_of_charters_range": list(engine.CHARTER_TOTAL_RANGE)})
     return out
 
 
@@ -10261,7 +10349,7 @@ def api_update_series_settings(key, data):
             if err:
                 raise ValueError(err)
         if key == "cup":
-            cup_format = {k: data.pop(k) for k in ("charter_system_enabled", "max_team_cars", "max_team_charters") if k in data}
+            cup_format = {k: data.pop(k) for k in ("charter_system_enabled", "max_team_cars", "max_team_charters", "number_of_charters") if k in data}
             if cup_format:
                 _r, err = api_commissioner_update_format(**cup_format)
                 if err:
@@ -14344,7 +14432,8 @@ def api_rumor_tracker():
     return {"year": year, "preseason": preseason, "cup": cup_rows, "deals": deals, "series": series,
             "outcome": outcome, "announced_retirements": [
                 {"text": f"{m.get('driver')}'s final season is {m.get('retire_after_year')}; "
-                         f"{m.get('successor') or 'a successor'} takes over the #{m.get('number')} for {m.get('team')} in {m.get('replacement_year')}.",
+                         f"{m['successor']} takes over the #{m.get('number')} for {m.get('team')} in {m.get('replacement_year')}." if m.get("successor")
+                         else f"{m.get('driver')}'s final season is {m.get('retire_after_year')}.",
                  **dict(zip(("number", "number_colors"), engine.get_display_number_and_colors(m.get("driver"))))}
                 for m in engine.pending_announced_retirement_moves or [] if m.get("driver")]}
 
@@ -15581,7 +15670,7 @@ def _event_dnf_lap(race, driver):
 def _season_extra_stats(races, key_of, cup):
     """{key: avg start, best finish, laps, laps led, DNFs ...} over a season's
     saved races. key_of(row) names the driver, car or make."""
-    totals = {}
+    totals, missed = {}, {}
     for race in races or []:
         if not race:
             continue
@@ -15615,13 +15704,53 @@ def _season_extra_stats(races, key_of, cup):
                 laps = min(race_laps, out - 1) if out else race_laps // 2
             t["laps"] += max(0, laps)
             t["possible"] += race_laps
+        for r in race.get("dnq_results") or []:
+            key = key_of(r)
+            if key not in (None, ""):
+                missed[str(key)] = missed.get(str(key), 0) + 1
     return {str(k): {
         "starts": t["starts"], "avg_finish": round(t["finish"] / t["starts"], 1),
         "avg_start": round(t["start"] / t["start_n"], 1) if t["start_n"] else None,
         "best_finish": t["best_finish"], "top5": t["top5"], "top10": t["top10"], "laps": t["laps"],
         "laps_pct": round(100 * t["laps"] / t["possible"], 1) if t["possible"] else None,
-        "laps_led": t["laps_led"], "dnfs": t["dnfs"],
+        "laps_led": t["laps_led"], "dnfs": t["dnfs"], "dnqs": missed.get(str(k), 0),
     } for k, t in totals.items()}
+
+
+def api_driver_extra_stats(driver_name):
+    """Expand Stats on a driver's page: {"cup": {year: stats}, another
+    series' label: {year: stats}}. A College season's conference races and
+    playoffs are also there on their own ("2031-0", "2031-1"), the way his
+    table splits them."""
+    mine = lambda r: r.get("driver") if r.get("driver") == driver_name else None
+
+    def season(races, cup):
+        return _season_extra_stats(races, mine, cup).get(driver_name)
+
+    out = {"cup": {}}
+    years = {**(engine.race_winner_history or {}), engine.current_year: engine.race_history}
+    for year, races in years.items():
+        raced = [r for r in races or [] if r and any(x.get("driver") == driver_name for x in (r.get("results") or []) + (r.get("dnq_results") or []))]
+        stats = season(raced, True) if raced else None
+        if stats:
+            # An injured driver's missed race isn't his DNQ.
+            record = engine.season_stats.get(driver_name) if year == engine.current_year else (engine.driver_yearly_stats.get(driver_name) or {}).get(year)
+            out["cup"][str(year)] = {**stats, "dnqs": (record or {}).get("dnqs", stats["dnqs"])}
+    for key in engine.ALL_LOWER_SERIES_KEYS:
+        for year, rows in (engine.lower_series_standings_dict(key) or {}).items():
+            if driver_name not in rows:
+                continue
+            year = int(year)
+            archived = ((engine.lower_series_race_archive or {}).get(year) or {}).get(key)
+            races = archived if archived is not None else engine.lower_series_results_history_list(key) if year == engine.current_year else []
+            stats, there = season(races, False), out.setdefault(engine.LOWER_SERIES_LABELS[key], {})
+            if stats:
+                there[str(year)] = stats
+            if key == "college" and stats:
+                start = (engine.get_lower_series_chase_info(key, year) or {}).get("start_race_index")
+                for i, part in enumerate([races[:start], races[start:]] if start is not None else [races]):
+                    there[f"{year}-{i}"] = season(part, False)
+    return out
 
 
 def api_standings_extra(kind, year=None):

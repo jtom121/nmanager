@@ -141,6 +141,7 @@ function SillySeasonResults({ result }) {
           <div className="cta-row"><Link to="/my-team" className="cta secondary" style={{ textDecoration: 'none' }}>MY TEAM</Link></div>
         </div>
       )}
+      <div className="cta-row"><Link to={`/history?documentary=${result.completed_year}`} className="cta" style={{ textDecoration: 'none' }}>{result.completed_year} DOCUMENTARY</Link></div>
       <SeasonRecapBoard
         recap={result.offseason_recap}
         sillySeasonEnabled={result.silly_season_enabled}

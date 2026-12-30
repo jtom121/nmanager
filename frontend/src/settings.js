@@ -53,6 +53,25 @@ export const HEADING_COLORS = {
   white: { label: 'White', hex: '#e8e6dd' },
 };
 
+// Font choices (fonts.css; the first of each is the default). Trading cards
+// keep their own.
+export const HEADING_FONTS = {
+  saira: { label: 'Saira Condensed', family: "'Saira Condensed'" },
+  barlow: { label: 'Barlow Condensed', family: "'NM barlow-condensed'" },
+  oswald: { label: 'Oswald', family: "'NM oswald'" },
+  teko: { label: 'Teko', family: "'NM teko'" },
+  bebas: { label: 'Bebas Neue', family: "'NM bebas-neue'" },
+  exo: { label: 'Exo 2', family: "'NM exo-2'" },
+};
+export const TEXT_FONTS = {
+  inter: { label: 'Inter Tight', family: "'Inter Tight'" },
+  roboto: { label: 'Roboto', family: "'NM roboto'" },
+  source: { label: 'Source Sans', family: "'NM source-sans-3'" },
+  atkinson: { label: 'Atkinson Hyperlegible', family: "'NM atkinson-hyperlegible'" },
+  nunito: { label: 'Nunito Sans', family: "'NM nunito-sans'" },
+  lora: { label: 'Lora', family: "'NM lora'" },
+};
+
 function resolveColor(value, presets, defaultKey) {
   if (!value || value === defaultKey) return null;
   return value.startsWith('#') ? value : presets[value]?.hex || null;
@@ -121,6 +140,11 @@ export function applySettings(settings) {
     html.style.fontSize = '';
     html.removeAttribute('data-density');
   }
+
+  // (The default's behind each one, for a letter it doesn't have.)
+  const fontVar = (name, fonts, key) => applyColorVar(html, name, key && fonts[key] ? `${fonts[key].family}, ${Object.values(fonts)[0].family}, sans-serif` : null);
+  fontVar('--font-pixel', HEADING_FONTS, settings.headingFont);
+  fontVar('--font-body', TEXT_FONTS, settings.textFont);
 
   const shades = resolveThemeShades(settings.bgColor);
   if (shades) {

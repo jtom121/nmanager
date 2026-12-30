@@ -7,8 +7,8 @@ was founded (a team they start always starts empty); with no team, the user
 is watching, and collects from every race in the league. Any driver or team
 can be looked up too.
 
-Nothing is saved: it's all worked out from the league's history. What each
-looks like is in the app (frontend/src/components/collectibleArt.js), by id.
+Nothing is saved (but the trading card ones, with the cards): it's all worked out from the league's history. What each
+looks like is in the app (frontend/src/trophies), by id.
 """
 
 from . import card_sets, engine, trading_cards, trophies
@@ -86,6 +86,9 @@ SHELVES = (
         ("gnome", "Garden Gnome", "Finish exactly 20th three races in a row", None),
     )),
 )
+# The user's own trading cards (Settings > Trading Cards on), nobody else's.
+CARD_SHELF = ("Trading Cards", tuple((item, name, f"Have a trading card collection worth ${goal:,}", "") for (item, name), goal in zip(
+    (("shoebox", "Shoebox"), ("binder", "Card Binder"), ("vault", "Bank Vault")), trading_cards.COLLECTION_GOALS)))
 SECRET = "gnome"            # what it takes is only shown once it's collected (and the app's drawing is a plain box until then)
 
 _seasons, _cache = {}, {"key": None, "events": [], "before": {}}
@@ -469,11 +472,33 @@ def _text(holder, item):
     return item[3] if holder["kind"] == "driver" and item[3] else item[2]
 
 
+CRYSTAL = ("crystalball", "Crystal Ball", "Beat every expert in a season of Pick 'Em", "")
+
+
+def _shelves(holder):
+    if holder.get("mine"):   # (Pick 'Em is the player's, not any team's)
+        return SHELVES[:-1] + ((SHELVES[-1][0], SHELVES[-1][1] + (CRYSTAL,)),) + ((CARD_SHELF,) if trading_cards.is_on() else ())
+    return SHELVES + ((CARD_SHELF,) if holder.get("mine") and trading_cards.is_on() else ())
+
+
+def _with_cards(holder, have):
+    if holder.get("mine"):
+        won = engine.pickem_hook("seasons_won") or []
+        if won:
+            have[CRYSTAL[0]] = [(CRYSTAL[0], year, END, (), (), f"{points} points") for year, points in won]
+    if holder.get("mine") and trading_cards.is_on():
+        for item, goal in zip(CARD_SHELF[1], trading_cards.COLLECTION_GOALS):
+            when = trading_cards.reached_goals().get(str(goal))
+            if when:
+                have[item[0]] = [(item[0], when[0], when[1], (), (), "")]
+    return have
+
+
 def case(driver=None, team=None):
     """The whole collection. Ones he doesn't have yet come without names."""
     holder = _holder(driver, team)
-    have, latest, shelves = _collected(holder), _latest(), []
-    for title, items in SHELVES:
+    have, latest, shelves = _with_cards(holder, _collected(holder)), _latest(), []
+    for title, items in _shelves(holder):
         out = []
         for item in items:
             if holder["kind"] == "driver" and item[3] == "":
@@ -491,9 +516,9 @@ MOST_SHOWN = 100
 def collectible(item, driver=None, team=None):
     """One up close: every time it was collected, newest first."""
     holder = _holder(driver, team)
-    known = next((x for _title, items in SHELVES for x in items if x[0] == item), None)
+    known = next((x for _title, items in _shelves(holder) for x in items if x[0] == item), None)
     if not known:
         return {"id": item, "times": [], "count": 0}
-    got = _collected(holder).get(item) or []
+    got = _with_cards(holder, _collected(holder)).get(item) or []
     return {"id": item, "count": len(got), "how": _text(holder, known) if got or item != SECRET else "A secret",
             "times": [{"year": x[1], "drivers": [d for d in x[4] if holder["kind"] != "driver" or d != holder["name"]], "note": x[5]} for x in got[::-1][:MOST_SHOWN]]}

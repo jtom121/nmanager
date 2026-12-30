@@ -13,6 +13,7 @@ import NumberBadge from '../components/NumberBadge';
 import WeekendChallenge from '../components/WeekendChallenge';
 import { getSettings } from '../settings';
 import ConfirmDialog, { isConfirmSkipped } from '../components/ConfirmDialog';
+import PickEm from '../components/PickEm';
 import { useOwnTeam, YourTeamFinishes } from '../components/YourTeam';
 import { ordinal, trackType } from '../format';
 import { ManufacturerNameLink } from '../components/ManufacturerCardModal';
@@ -34,6 +35,7 @@ export function shouldAutoWatch(autoWatch, result) {
 import { AllStarCard } from './AllStarPage';
 import { SpeedweeksCupCard } from './SpeedweeksPage';
 import { SpecialEventCard } from '../components/SpecialEvents';
+import StartingLineupButton from '../components/StartingLineup';
 import SortTable from '../components/SortTable';
 
 /**
@@ -346,6 +348,7 @@ export function RaceResultsView({ result, onViewFullResults, onNextRace, openDri
           {result.race_events?.length > 0 && (
             <button className="cta secondary" onClick={() => setShowEvents(true)}>RACE EVENTS</button>
           )}
+          <StartingLineupButton title={result.track.display_name.toUpperCase()} rows={result.race_results} dnq={result.dnq_results} rear={result.sent_to_rear} />
         </div>
         <YourTeamFinishes rows={mine} />
         <div className="table-scroll">
@@ -1000,6 +1003,7 @@ export default function RaceWeekendPage() {
         </div>
         <ErrorBox error={actionError} />
         <WeekendInfoBoard data={data} historySeries={historySeries} setHistorySeries={setHistorySeries} openDriver={openDriver} />
+        <PickEm key={data.week} refreshKey={`${data.week}-${!!cup?.qualifying_done}-${!!cup?.race_done}-${tick}`} openDriver={openDriver} />
         <div className="rw-cards">
           {data.allstar_this_week && (
             <AllStarCard key={`allstar-${data.week}`} openDriver={openDriver} openTeam={openTeam} pageBusy={busy}
@@ -1105,6 +1109,7 @@ export function LowerSeriesResultView({ result, openDriver, autoWatch = false, d
           {canShowFull && !full && <button className="cta secondary" onClick={() => setShowFull(true)}>VIEW FULL RESULTS</button>}
           {full && <button className="cta secondary" onClick={() => setShowFull(false)}>HIDE FULL RESULTS</button>}
           {hasEvents && <button className="cta secondary" onClick={() => setShowEvents(true)}>RACE EVENTS</button>}
+          <StartingLineupButton title={eventsTitle} rows={fullRows.length ? fullRows : result.results} dnq={result.dnq_results} />
         </div>
       )}
       {showEvents && (

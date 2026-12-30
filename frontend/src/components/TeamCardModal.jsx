@@ -9,6 +9,7 @@ import StarRating from './StarRating';
 import { TeamEditFields, carNumberConflicts, oneOffProblems } from '../pages/EditorPage';
 import { ManufacturerNameLink } from './ManufacturerCardModal';
 import SortTable from './SortTable';
+import TeamLineup from './TeamLineup';
 
 /**
  * Inline edit form shown inside TeamCardModal when the person clicks EDIT.
@@ -174,21 +175,7 @@ export default function TeamCardModal({ teamName, onClose, onOpenDriver }) {
                 {team.current_lineup.length === 0 ? (
                   <p className="muted">No active cars.</p>
                 ) : (
-                  <ul className="list-clean">
-                    {team.current_lineup.map((seat) => (
-                      <li key={seat.number}>
-                        <NumberBadge number={seat.number} colors={seat.number_colors} driverName={seat.driver} size="sm" />{' '}
-                        {onOpenDriver && seat.driver !== 'Open' ? (
-                          <button className="driver-name-link" onClick={() => onOpenDriver(seat.driver)}>
-                            {seat.driver}
-                          </button>
-                        ) : seat.driver}
-                        {seat.driver !== 'Open' && seat.skill != null && <>{' '}<StarRating value={seat.skill} /></>}
-                        {' '}<span className="tag">{seat.status}</span>
-                        {seat.position != null && <span className="muted">{' '}&middot; P{seat.position} &middot; {seat.points} pts{seat.wins ? ` \u00b7 ${seat.wins} win${seat.wins === 1 ? '' : 's'}` : ''}</span>}
-                      </li>
-                    ))}
-                  </ul>
+                  <TeamLineup rows={team.current_lineup} onOpenDriver={onOpenDriver} />
                 )}
               </div>
             )}

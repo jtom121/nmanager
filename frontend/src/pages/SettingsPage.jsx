@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { ErrorBox } from '../components/Common';
 import { useGame } from '../GameContext';
-import { getSettings, saveSettings, resetSetting, TEXT_SIZES, BG_COLORS, TEXT_COLORS, HEADING_COLORS } from '../settings';
+import { getSettings, saveSettings, resetSetting, TEXT_SIZES, BG_COLORS, TEXT_COLORS, HEADING_COLORS, HEADING_FONTS, TEXT_FONTS } from '../settings';
 
 function ExportLeaguePanel() {
   const [busy, setBusy] = useState(false);
@@ -272,6 +272,24 @@ function ColorSetting({ title, blurb, presets, defaultKey, value, onChoose, onRe
   );
 }
 
+/** A font choice, each button in its own font. */
+function FontSetting({ title, blurb, fonts, value, heading, onChoose, onReset }) {
+  const [first] = Object.keys(fonts);
+  const active = fonts[value] ? value : first;
+  return (
+    <div className="box">
+      <div className="section-heading">{title}</div>
+      <p className="muted" style={{ marginTop: 0 }}>{blurb}</p>
+      <div className="cta-row font-choices">
+        {Object.entries(fonts).map(([key, { label, family }]) => (
+          <button key={key} className={active === key ? 'nav-btn active' : 'nav-btn'} aria-pressed={active === key} style={{ fontFamily: `${family}, sans-serif`, fontWeight: heading ? 700 : 500 }}
+            onClick={() => (key === first ? onReset() : onChoose(key))}>{label}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const [settings, setSettings] = useState(getSettings());
   const activeSize = settings.textSize || 'auto';
@@ -406,10 +424,15 @@ export default function SettingsPage() {
         onReset={() => setSettings(resetSetting('headingColor'))}
       />
 
+      <FontSetting title="HEADING FONT" blurb="Titles, headings and the big numbers. Trading cards keep their own fonts." heading fonts={HEADING_FONTS} value={settings.headingFont}
+        onChoose={(v) => setSettings(saveSettings({ headingFont: v }))} onReset={() => setSettings(resetSetting('headingFont'))} />
+      <FontSetting title="TEXT FONT" blurb="Everything else: tables, stories, buttons." fonts={TEXT_FONTS} value={settings.textFont}
+        onChoose={(v) => setSettings(saveSettings({ textFont: v }))} onReset={() => setSettings(resetSetting('textFont'))} />
+
       <div className="box">
         <div className="box-title">ABOUT THESE SETTINGS</div>
         <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-          Text size and colors are saved on this device only (not part of your league save),
+          Text size, colors and fonts are saved on this device only (not part of your league save),
           so your phone and computer can each use whatever looks best on their own screen. Autosave
           is a game setting, so it applies wherever you play.
         </p>

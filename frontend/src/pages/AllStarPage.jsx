@@ -10,6 +10,7 @@ import { WeekendInfoBoard, MultiEventCard } from './RaceWeekendPage';
 import { compareCarNumbers } from '../format';
 import NumberBadge from '../components/NumberBadge';
 import { getSettings } from '../settings';
+import StartingLineupButton from '../components/StartingLineup';
 import SortTable from '../components/SortTable';
 
 // entry is either {driver, number} or a plain string (legacy)
@@ -54,6 +55,7 @@ function ResultsBox({ title, subtitle, results, events, laps, openDriver, openTe
       {(events || []).length > 0 && (
         <div className="cta-row" style={{ marginTop: 0, marginBottom: '0.875rem' }}>
           <button className="cta secondary" onClick={onEvents}>RACE EVENTS</button>
+          <StartingLineupButton title={title} rows={results} />
         </div>
       )}
       <div className="table-scroll">

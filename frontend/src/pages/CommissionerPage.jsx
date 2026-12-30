@@ -492,6 +492,13 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
       {isCup && (
         <>
           <SettingRow label="Charter System"><ToggleSetting value={row.charter_system_enabled} onChange={(v) => set({ charter_system_enabled: v })} /></SettingRow>
+          {row.charter_system_enabled && (
+            <SettingRow label="Number of Charters" note={st.max_field_size < row.number_of_charters
+              ? `Chartered cars always make the race, so the field will be ${row.number_of_charters} cars.` : null}>
+              <Stepper label="number of charters" value={row.number_of_charters ?? 36} min={row.number_of_charters_range[0]} max={row.number_of_charters_range[1]}
+                onCommit={(v) => set({ number_of_charters: v })} />
+            </SettingRow>
+          )}
           <SettingRow label="Max Cars per Team">
             <Stepper label="max cars per team" value={row.max_team_cars} min={row.max_team_cars_range[0]} max={row.max_team_cars_range[1]}
               onCommit={(v) => set({ max_team_cars: v })} />

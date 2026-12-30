@@ -50,7 +50,7 @@ export default function Layout({ children }) {
         <div className="header-badges" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {teamStatus && (
             <div className="badge badge-team">
-              #{teamStatus.number} {teamStatus.team_name} — {teamStatus.budget < 0 ? '-' : ''}${Math.abs(teamStatus.budget).toLocaleString()}
+              {teamStatus.team_name} — {teamStatus.budget < 0 ? '-' : ''}${Math.abs(teamStatus.budget).toLocaleString()}
             </div>
           )}
           {menuState && (

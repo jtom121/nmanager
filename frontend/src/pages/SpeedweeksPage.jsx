@@ -19,8 +19,9 @@ import SortTable from '../components/SortTable';
 function TransferTag({ row }) {
   // Chartered cars (and whoever already owns the front-row spot) never
   // show a tag here -- only open cars show whether they transferred in.
-  if (row.entry_status !== 'open') return null;
   if (row.transfer_status === 'transferred') return <span className="tag win">TRANSFERRED</span>;
+  if (row.transfer_status === 'speed') return <span className="tag">IN ON SPEED</span>;
+  if (row.transfer_status === 'guaranteed') return <span className="tag">GUARANTEED</span>;
   if (row.transfer_status === 'dnq') return <span className="tag dnq">DNQ</span>;
   return null;
 }
@@ -214,16 +215,18 @@ export function SpeedweeksCupCard({ card, open, setOpen, onChanged, pageBusy, op
       {active === 'qualifying' && panelData.qualifying && !watchingQualifying && (
         <div className="box">
           <div className="box-title">DAYTONA 500 QUALIFYING — FULL ORDER</div>
+          {panelData.qualifying.rule && <p className="muted" style={{ marginTop: 0 }}>{panelData.qualifying.rule}</p>}
           <div className="table-scroll">
             <SortTable>
-              <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th></tr></thead>
+              <thead><tr><th>Pos</th><th>#</th><th>Driver</th><th>Team</th><th>Duel</th></tr></thead>
               <tbody>
                 {panelData.qualifying.qualifying_order.map((r) => (
-                  <tr key={r.driver} className={r.rank <= 2 ? 'lead-row' : ''}>
+                  <tr key={r.driver} className={r.locked === 'front_row' ? 'lead-row' : ''}>
                     <td className="pos-num">{r.rank}</td>
                     <td><NumberBadge number={r.number} colors={r.number_colors} driverName={r.driver} size="sm" /></td>
-                    <td><DriverNameLink name={r.driver} onOpen={openDriver} /></td>
+                    <td><DriverNameLink name={r.driver} onOpen={openDriver} /><OpenCarDot row={r} />{r.locked === 'speed' && <> <span className="tag">IN</span></>}</td>
                     <td><TeamNameLink name={r.team} onOpen={openTeam} /></td>
+                    <td>{r.duel}</td>
                   </tr>
                 ))}
               </tbody>

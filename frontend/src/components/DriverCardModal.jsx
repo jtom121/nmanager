@@ -14,6 +14,9 @@ import { DRIVER_STATS, PERSONALITY_LEVELS, PersonalityFields, randomizeDriverRat
 import ConfirmDialog, { isConfirmSkipped } from './ConfirmDialog';
 import { getSettings } from '../settings';
 import { ManufacturerNameLink } from './ManufacturerCardModal';
+import CupYearlyStats from './CupYearlyStats';
+import CrewChiefLink, { CrewChiefProfile } from './CrewChiefs';
+import { ExpandStatsButton, useDriverExtra } from './ExtraStats';
 import SortTable from './SortTable';
 
 const RANDOMIZE_RATINGS_SKIP_KEY = 'nmanager_skip_randomize_ratings_confirm';
@@ -118,6 +121,7 @@ export function DriverProfileTop({ driver, onOpenTeam, onOpenDriver, onOpenColle
   else if (bio.former_college) careerRows.push(['College', <CollegeNameLink name={bio.former_college} colors={bio.former_college_colors} onOpen={onOpenCollege} />]);
   const rows = [
     ...careerRows,
+    ...(bio.crew_chief && !bio.is_retired ? [['Crew Chief', <CrewChiefLink chief={bio.crew_chief} onOpenDriver={onOpenDriver} onOpenTeam={onOpenTeam} />]] : []),
     ['Born', born],
     ['Home', bio.home],
     ...(bio.family || []).map((f) => [f.relation, onOpenDriver
@@ -177,16 +181,17 @@ function winLists(driver) {
 /**
  * A driver's page / pop-up, in sections picked by the tabs under the name:
  * Overview (biography, ratings, accomplishments), Stats, Wins and History.
- * `cupStats` is the Cup Series stats section (the pop-up and the History
- * page's lookup lay its table out a little differently).
  */
-export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege, cupStats }) {
+export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege }) {
   const seriesInfo = useSeriesInfo();
   const trophyCase = useTrophyCase();
   const [tab, setTab] = useState('overview');
   const [shownFor, setShownFor] = useState(driver.name);
   if (shownFor !== driver.name) { setShownFor(driver.name); setTab('overview'); }
 
+  const extra = useDriverExtra(driver.name);
+  const hasCup = driver.yearly_stats.length > 0 || (driver.career_totals?.starts || 0) > 0;
+  const hasStats = hasCup || (driver.other_series_yearly_stats || []).length > 0;
   const bio = driver.bio || {};
   const card = driver.card || {};
   const winCount = (driver.career_wins || []).length + (driver.other_wins || []).length
@@ -221,7 +226,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
     <>
       {summary && <div className="driver-summary-line">{summary}</div>}
       <div className="driver-tabs" role="tablist">
-        {DRIVER_TABS.map(([key, label]) => {
+        {(driver.crew_chief_id ? [...DRIVER_TABS.slice(0, -1), ['chief', 'Crew Chief'], ...DRIVER_TABS.slice(-1)] : DRIVER_TABS).map(([key, label]) => {
           const count = key === 'wins' ? winCount : 0;
           return (
             <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>
@@ -257,11 +262,14 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
         </div>
       )}
 
+      {tab === 'chief' && driver.crew_chief_id && <CrewChiefProfile id={driver.crew_chief_id} inDriver onOpenDriver={onOpenDriver} onOpenTeam={onOpenTeam} />}
       {tab === 'trophies' && <><WonTrophies driver={driver.name} />{trophyCase.on && <OwnedCards driver={driver.name} />}</>}
       {tab === 'stats' && (
         <>
-          {cupStats}
-          <LowerSeriesStatsSections rows={driver.other_series_yearly_stats} totals={driver.other_series_career_totals} />
+          {hasStats && <ExpandStatsButton extra={extra} />}
+          {extra.error && <ErrorBox error={extra.error} />}
+          {hasCup && <CupYearlyStats driver={driver} onOpenTeam={onOpenTeam} extra={extra} />}
+          <LowerSeriesStatsSections extra={extra} rows={driver.other_series_yearly_stats} totals={driver.other_series_career_totals} />
           {(driver.exhibition_results || []).length > 0 && (
             <div>
               <div className="section-heading">EXHIBITION RESULTS</div>
@@ -282,7 +290,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
               </div>
             </div>
           )}
-          {!cupStats && !(driver.other_series_yearly_stats || []).length && !(driver.exhibition_results || []).length && <p className="muted">No starts yet.</p>}
+          {!hasStats && !(driver.exhibition_results || []).length && <p className="muted">No starts yet.</p>}
         </>
       )}
 
@@ -559,51 +567,16 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
 
         {driver && !editing && (
           <div>
-            <DriverSections driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver} onOpenCollege={onOpenCollege}
-              cupStats={(driver.yearly_stats.length > 0 || (driver.career_totals?.starts || 0) > 0) ? ((
-              <div>
-                <div className="section-heading">CUP SERIES STATS</div>
-                <CareerTotalsLine totals={driver.career_totals} />
-                {driver.yearly_stats.length > 0 && (
-                <div className="table-scroll">
-                  <SortTable className="freeze-year">
-                    <thead>
-                      <tr>
-                        <th>Year</th><th>Team</th><th>#</th><th>Pts</th><th>Starts</th>
-                        <th>Wins</th><th>T5</th><th>T10</th>{driver.stages_enabled !== false && <th>Stages</th>}<th>AVG</th><th>Pos</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {driver.yearly_stats.map((y) => (
-                        <tr key={y.year}>
-                          <td>{y.year}{y.in_progress ? '*' : ''}</td>
-                          <td>{y.team}</td>
-                          <td><NumberBadge number={y.number} colors={y.number_colors} size="sm" /></td>
-                          <td>{y.points ? y.points : '—'}</td>
-                          <td>{y.starts}</td>
-                          <td>{y.wins}</td>
-                          <td>{y.top5}</td>
-                          <td>{y.top10}</td>
-                          {driver.stages_enabled !== false && <td>{y.stage_wins ?? 0}</td>}
-                          <td>{typeof y.avg_finish === 'number' ? y.avg_finish.toFixed(1) : '--'}</td>
-                          <td className="pos-num">{y.standings_position}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </SortTable>
-                  {driver.yearly_stats.some((y) => y.in_progress) && (
-                    <p className="muted" style={{ fontSize: '0.85rem', margin: '0.25rem 0 0' }}>* season in progress</p>
-                  )}
-                </div>
-                )}
-              </div>
-            )) : null} />
+            <DriverSections driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver} onOpenCollege={onOpenCollege} />
           </div>
         )}
 
         <div className="cta-row">
           {editable && !editing && (
             <button className="cta secondary" onClick={() => setEditing(true)}>EDIT</button>
+          )}
+          {driver && !editing && (
+            <button className="cta secondary" onClick={() => { onClose(); window.location.hash = `#/history?compare=${encodeURIComponent(driver.name)}&t=${Date.now()}`; }}>COMPARE</button>
           )}
           <button className="cta secondary" onClick={onClose}>CLOSE</button>
         </div>

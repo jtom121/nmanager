@@ -2,12 +2,8 @@ import React, { useState } from 'react';
 import { api } from '../../api/client';
 import { Loading, ErrorBox, EmptyState, LookupIndex } from '../../components/Common';
 import { useApiData } from '../../api/useApiData';
-import { TeamNameLink } from '../../components/TeamCardModal';
 import { DriverSections } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
-import NumberBadge from '../../components/NumberBadge';
-import CareerTotalsLine from '../../components/CareerTotalsLine';
-import SortTable from '../../components/SortTable';
 
 export default function DriverLookup() {
   const [query, setQuery] = useState('');
@@ -90,45 +86,7 @@ export default function DriverLookup() {
           <div className="cta-row" style={{ marginTop: '0.5rem' }}>
             <button className="cta secondary" onClick={() => { setDriver(null); setQuery(''); }}>ALL DRIVERS</button>
           </div>
-          <DriverSections driver={driver} onOpenTeam={openTeam} onOpenDriver={loadDriver}
-            cupStats={(driver.yearly_stats.length > 0 || (driver.career_totals?.starts || 0) > 0) ? ((
-            <div>
-              <div className="section-heading">CUP SERIES STATS</div>
-              <CareerTotalsLine totals={driver.career_totals} />
-              {driver.yearly_stats.length > 0 && (
-              <div className="table-scroll">
-                <SortTable className="freeze-year">
-                  <thead>
-                    <tr>
-                      <th>Year</th><th>#</th><th>Team</th><th>Pts</th><th>Starts</th>
-                      <th>Wins</th><th>T5</th><th>T10</th>{driver.stages_enabled !== false && <th>Stages</th>}<th>AVG</th><th>Pos</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {driver.yearly_stats.map((y) => (
-                      <tr key={y.year}>
-                        <td>{y.year}{y.in_progress ? '*' : ''}</td>
-                        <td><NumberBadge number={y.number} colors={y.number_colors} size="sm" /></td>
-                        <td><TeamNameLink name={y.team} onOpen={openTeam} /></td>
-                        <td>{y.points}</td>
-                        <td>{y.starts}</td>
-                        <td>{y.wins}</td>
-                        <td>{y.top5}</td>
-                        <td>{y.top10}</td>
-                        {driver.stages_enabled !== false && <td>{y.stage_wins ?? 0}</td>}
-                        <td>{typeof y.avg_finish === 'number' ? y.avg_finish.toFixed(1) : '--'}</td>
-                        <td className="pos-num">{y.standings_position}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </SortTable>
-                {driver.yearly_stats.some((y) => y.in_progress) && (
-                  <p className="muted" style={{ fontSize: '0.85rem', margin: '0.25rem 0 0' }}>* season in progress</p>
-                )}
-              </div>
-              )}
-            </div>
-          )) : null} />
+          <DriverSections driver={driver} onOpenTeam={openTeam} onOpenDriver={loadDriver} />
 
           <Modals />
         </div>

@@ -275,6 +275,10 @@ def _more(ref, about):
                 ("Laps led", _whole(total("laps_led"))), ("Best driver", places[0][1] if places and tc.season_over(year) else None),
                 ("Best points finish", tc._ordinal(places[0][0]) if places and tc.season_over(year) else None), ("Stage wins", total("stage_wins")),
                 ("Different winners", len(about["drivers"])), ("Cup champion", champ)]
+    if kind == "chief":   # (say whose numbers they are)
+        row = tc._season_row(name, year)
+        return [(f"{tc._start(tc._last(name))} {label}", row.get(k)) for label, k in (("top 5s", "top5"), ("top 10s", "top10"), ("stage wins", "stage_wins"))] + \
+            [(f"{tc._start(tc._last(name))} laps led", _whole(row.get("laps_led") or 0))]
     if kind == "track":
         return _track_card_lines(about)
     if kind == "home":
@@ -342,7 +346,7 @@ _ORDER = ["Moment", "Event", "Race", "Track", "School", "Conference", "Team", "S
           "Championships", "Career starts", "Career wins", "Career top 5s", "Career top 10s", "Career laps led", "From",
           "Seasons in series", "Series starts", "Series wins", "Series top 5s", "Series top 10s", "Manufacturer"]
 _PLACE = {label: i for i, label in enumerate(_ORDER)}
-_OWN_ORDER = ("team", "maker", "home", "fam", "rivals", "dynasty", "jewels", "king", "journey", "final", "hof", "record", "track")   # (already in a good one)
+_OWN_ORDER = ("team", "maker", "home", "fam", "rivals", "dynasty", "jewels", "king", "journey", "final", "hof", "record", "track", "chief")   # (already in a good one)
 
 
 def _in_order(ref, lines):

@@ -2,6 +2,7 @@ import React from 'react';
 import NumberBadge from './NumberBadge';
 import CareerTotalsLine from './CareerTotalsLine';
 import { useSeriesInfo } from '../api/useApiData';
+import { LapCells, LapHeaders, average } from './ExtraStats';
 import SortTable from './SortTable';
 
 // Every lower series a driver may have raced -- shown even if the series has
@@ -29,7 +30,7 @@ function sectionsFor(seriesInfo) {
  * year-by-year table. `rows` is the driver lookup's other_series_yearly_stats;
  * `totals` is its other_series_career_totals.
  */
-export default function LowerSeriesStatsSections({ rows, totals }) {
+export default function LowerSeriesStatsSections({ rows, totals, extra }) {
   const seriesInfo = useSeriesInfo();
   if (!rows || rows.length === 0) return null;
   return (
@@ -55,11 +56,12 @@ export default function LowerSeriesStatsSections({ rows, totals }) {
               <SortTable className="freeze-year">
                 <thead>
                   <tr>
-                    <th>Year</th><th>#</th>{showPhases && <th>Conf.</th>}<th>Pts</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}<th>Pos</th>
+                    <th>Year</th><th>#</th>{showPhases && <th>Conf.</th>}<th>Pts</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th>{showStages && <th>Stages</th>}
+                    {extra.on && <><th>Avg Start</th><th>Avg Fin</th><th title="Best finish">Best</th></>}{extra.on && LapHeaders()}<th>Pos</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {lines.map((y) => (
+                  {lines.map((y) => ({ ...y, x: extra.of(series, y.key) })).map((y) => (
                     <tr key={`${series}-${y.key}`}>
                       <td>{y.year}{y.in_progress ? '*' : ''}</td>
                       <td><NumberBadge number={y.number} colors={y.number_colors} size="sm" /></td>
@@ -70,6 +72,8 @@ export default function LowerSeriesStatsSections({ rows, totals }) {
                       <td>{y.top5}</td>
                       <td>{y.top10}</td>
                       {showStages && <td>{y.stage_wins ?? '—'}</td>}
+                      {extra.on && <><td>{average(y.x.avg_start)}</td><td>{average(y.x.avg_finish)}</td><td>{y.x.best_finish ?? '--'}</td></>}
+                      {extra.on && LapCells({ x: y.x })}
                       <td className="pos-num">{y.full_time === false && !y.scores_points && !y.points ? '—' : (y.rank ?? '--')}</td>
                     </tr>
                   ))}

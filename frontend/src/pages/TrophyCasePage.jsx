@@ -151,6 +151,7 @@ function SeasonSet({ year, tick, types, onChanged }) {
 
 const SORTS = {
   value: ['Most valuable', (a, b) => b.value - a.value],
+  opened: ['Newest cards', (a, b) => b.order - a.order],
   newest: ['Newest season', (a, b) => b.year - a.year || b.rarity - a.rarity],
   oldest: ['Oldest season', (a, b) => a.year - b.year || b.rarity - a.rarity],
   name: ['Name', (a, b) => a.name.localeCompare(b.name) || a.year - b.year],

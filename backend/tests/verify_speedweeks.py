@@ -2,8 +2,8 @@
 Smoke test for the Speedweeks feature (The Clash -> Qualifying -> Duels ->
 Daytona 500), covering the specific behaviors requested during review:
 
-  - Duel transfer rule: exactly 2 open (non-chartered) cars transfer in
-    from each Duel, not 1.
+  - Who gets in: the two fastest open cars, plus the top other open car
+    in each Duel.
   - Cascading auto-simulation: calling a later step (e.g. Duel 1) before
     an earlier one (The Clash) silently runs the earlier one first.
   - The assembled Daytona 500 grid is exactly 40 cars, no duplicates, no
@@ -56,29 +56,25 @@ def check_cascading_duel1_before_clash():
     return True
 
 
-def check_two_open_cars_transfer_per_duel():
-    """Exactly 2 open (non-chartered) cars should transfer per Duel -- any
-    additional open finishers should be marked DNQ (not transferred)."""
+def check_open_cars_race_in():
+    """The two fastest open cars are in on speed, and each Duel sends its top
+    other open car."""
     pending = fresh_daytona_session(202)
 
     _, pending = api.api_speedweeks_run_duel(pending, 1)
     _, pending = api.api_speedweeks_run_duel(pending, 2)
 
+    order = pending["all_qualifying_results"]
+    fastest = [r["driver"] for r in order if r["entry_status"] != "chartered"][:2]
     for duel_num in (1, 2):
         results = pending[f"duel{duel_num}_results"]
-        open_results = [r for r in results if r["entry_status"] != "chartered" and r["transfer_status"] != "locked_front_row"]
-        transferred = [r for r in open_results if r["transfer_status"] == "transferred"]
-        dnq = [r for r in open_results if r["transfer_status"] == "dnq"]
-
-        if len(transferred) != min(2, len(open_results)):
-            print(
-                f"FAILED: Duel {duel_num} transferred {len(transferred)} open car(s) "
-                f"(expected {min(2, len(open_results))} of {len(open_results)} open entries)."
-            )
+        racing_in = [r for r in results if r["entry_status"] != "chartered" and r["driver"] not in fastest]
+        transferred = [r for r in results if r["transfer_status"] == "transferred"]
+        if transferred != racing_in[:1]:
+            print(f"FAILED: Duel {duel_num} should send exactly its top open car that isn't already in, got {[r['driver'] for r in transferred]}.")
             return False
-        if len(transferred) + len(dnq) != len(open_results):
-            print(f"FAILED: Duel {duel_num} open car(s) unaccounted for -- "
-                  f"{len(open_results)} open, {len(transferred)} transferred, {len(dnq)} dnq.")
+        if any(r["transfer_status"] not in ("speed", "locked_front_row") for r in results if r["driver"] in fastest):
+            print("FAILED: one of the two fastest open cars isn't in on speed.")
             return False
 
         # Chartered finishers (besides whoever is locked into the front row)
@@ -92,7 +88,7 @@ def check_two_open_cars_transfer_per_duel():
             print(f"FAILED: Duel {duel_num} has chartered car(s) with an unexpected transfer_status: {bad_chartered}")
             return False
 
-    print("Transfer rule verified: exactly 2 open cars transfer per Duel, extras marked DNQ, chartered cars untagged.")
+    print("Transfer rule verified: the two fastest open cars are in, plus the top other one in each Duel, chartered cars untagged.")
     return True
 
 
@@ -400,7 +396,7 @@ def check_clash_and_duel_history():
 def main():
     checks = [
         check_cascading_duel1_before_clash,
-        check_two_open_cars_transfer_per_duel,
+        check_open_cars_race_in,
         check_full_grid_assembly,
         check_race_runs_on_assembled_grid,
         check_clash_field_2026_all_chartered_then_eligibility_after,

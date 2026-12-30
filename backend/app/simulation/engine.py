@@ -1442,6 +1442,11 @@ def is_driver_announced_final_season(driver_name):
     return get_pending_announced_retirement_move_for_driver(driver_name) is not None
 
 
+def is_driver_in_final_season(name):
+    """This is the last season of a driver who announced his retirement."""
+    return any(m.get("driver") == name and m.get("retire_after_year") == current_year for m in pending_announced_retirement_moves)
+
+
 def is_driver_pending_retirement_successor(driver_name):
     """True while a prospect/driver has been promised a future retirement seat."""
     if not driver_name:
@@ -8946,9 +8951,11 @@ def _run_lower_series_race(series):
     # QUALIFYING button already ran it): its order is the starting lineup.
     lineup = lower_series_lineup(series) or {}
     rained_out = bool(lineup.get("rained_out"))
+    missed_race = []
     if lineup.get("dnq"):
         # Missed the main event through the heats.
         dnq_set = set(lineup["dnq"])
+        missed_race = [{"driver": e["driver"], "number": e.get("number"), "number_colors": e.get("number_colors")} for e in field if e["driver"] in dnq_set]
         field = [e for e in field if e["driver"] not in dnq_set] or field
     in_field = {e["driver"] for e in field}
     pole_sitter = next((n for n in lineup.get("order") or [] if n in in_field), points_order[0])
@@ -9245,6 +9252,8 @@ def _run_lower_series_race(series):
     for name in new_suspensions:
         if name in driver_suspensions:
             driver_suspensions[name]["count_series"] = lower_series_count_series(name, series)
+    if event_session is not None:
+        rivalry_hook("after_race", series, event_session, race_events, series_race["race_name"])
     advance_injury_recovery_after_race(new_injuries, series=series)
     advance_suspensions_after_race(new_suspensions, series=series)
     result = {
@@ -9262,6 +9271,7 @@ def _run_lower_series_race(series):
         # Results" (results above stays the top 10 everything else reads).
         "full_results": results,
         "field_size": len(results),
+        **({"dnq_results": missed_race} if missed_race else {}),
         "race_laps": race_laps,
         "lap_stats": True,
         "dnf_count": len(dnfs),
@@ -17207,6 +17217,81 @@ def restore_missing_charters():
     return notes
 
 
+CHARTER_TOTAL_RANGE = (10, 43)
+
+
+def _charter_worth(item):
+    team_data, seat = item
+    return (seat.get("prestige", team_data.get("car_rating", 75)), standings.get(seat.get("driver", ""), 0), team_data.get("car_rating", 75), str(seat.get("number")))
+
+
+def _lose_charter(seat):
+    """The car races on as a full-time open one."""
+    set_seat_status(seat, "open")
+    seat["open_full_time"] = True
+
+
+def settle_charter_count():
+    """The league has exactly the number of charters it's set to (Number of
+    Charters in Commissioner), whatever the offseason did: extra ones come
+    off the weakest cars, missing ones go to the best full-time open cars,
+    then to anybody who'd take one. The player's own cars are left alone."""
+    if not charter_system_enabled or league_charter_total is None:
+        return
+    running = [t for t in teams if not t.get("closed") and not is_user_team_data(t)]
+    extra = count_league_charters() - league_charter_total
+    if extra > 0:
+        cars = sorted(((t, s) for t in running for s in t.get("seats", []) if is_chartered_seat(s)), key=_charter_worth)
+        for _t, seat in cars[:extra]:
+            _lose_charter(seat)
+        return
+    if extra == 0:
+        return
+    waiting = sorted(((t, s) for t in running for s in t.get("seats", []) if is_open_seat(s) and s.get("open_full_time") and s.get("driver")), key=_charter_worth, reverse=True)
+    for t, seat in waiting:
+        if count_league_charters() >= league_charter_total:
+            return
+        if get_charter_count(t) < get_team_charter_limit(t):
+            set_seat_status(seat, "chartered")
+            seat["open_full_time"] = False
+    if count_league_charters() < league_charter_total:
+        restore_missing_charters()
+    # Nobody with room under the usual rules: a team that never got started,
+    # then teams over their own limit.
+    for strict in (True, False):
+        for t in sorted(running, key=lambda t: -(t.get("car_rating") or 0)):
+            while count_league_charters() < league_charter_total and len([s for s in t.get("seats", []) if not is_inactive_seat(s)]) <= MAX_TEAM_CARS \
+                    and get_charter_count(t) < (get_team_charter_limit(t) if strict else MAX_TEAM_CARS):
+                seat = next((s for s in t["seats"] if is_open_seat(s)), None) or next((s for s in t["seats"] if is_inactive_seat(s)), None)
+                if seat is None:
+                    seat = {"number": get_available_extra_number(t), "driver": "", "prestige": max(55, t.get("car_rating", 75) - 6)}
+                    t["seats"].append(seat)
+                t.setdefault("founded_year", current_year)
+                set_seat_status(seat, "chartered")
+                seat["open_full_time"] = False
+    normalize_rosters()
+
+
+def set_league_charter_total(total):
+    """Number of Charters in Commissioner. Takes effect right away."""
+    global league_charter_total
+    league_charter_total = int(total)
+    settle_charter_count()
+    ensure_all_chartered_cars_have_drivers()
+
+
+def give_up_charter_to_player():
+    """There are only so many charters: the one the player buys comes from
+    the weakest chartered car, which races on without it. Its team's name."""
+    cars = [(t, s) for t in teams if not t.get("closed") and not is_user_team_data(t) for s in t.get("seats", []) if is_chartered_seat(s)]
+    if not cars:
+        adjust_league_charter_total(1)
+        return None
+    team_data, seat = min(cars, key=_charter_worth)
+    _lose_charter(seat)
+    return f"{team_data['name']}'s #{seat.get('number')}"
+
+
 def maybe_seller_closes_after_charter_sale(seller_team):
     """Small chance a charter seller shuts down and sells remaining charters.
 
@@ -19022,13 +19107,11 @@ def build_pit_crew_swap_news():
 
 
 def build_new_crew_chief_news(sorted_standings):
-    # A crew chief change follows a rough stretch: no wins this season and
-    # nothing better than 11th in the last three races.
-    struggling = [e for e in get_news_struggling_drivers(sorted_standings)
-                  if news_season_wins(e["driver"]) == 0 and all(p > 10 for p in news_recent_finishes(e["driver"], 3))]
-    if struggling:
-        entry = random.choice(struggling)
-        name = entry["driver"]
+    # A team really did change crew chiefs last week (see crew_chiefs.py).
+    move = next((m for m in reversed((cup_crew_chiefs or {}).get("moves") or [])
+                 if m.get("kind") == "change" and m["y"] == current_year and m["w"] == current_race - 1), None)
+    if move and get_driver_data(move.get("driver")):
+        name, old_chief, new_chief = move["driver"], move["old"], move["name"]
         headline = f"{name} has a new crew chief this week; we\u2019ll see if results improve."
         team_name = get_driver_team_name(name) or f"{get_pronoun(name, 'possessive')} team"
         standings_pos = next((i + 1 for i, e in enumerate(sorted_standings) if e.get("driver") == name), None)
@@ -19041,14 +19124,14 @@ def build_new_crew_chief_news(sorted_standings):
         top10 = season_stats.get(name, {}).get("top10", 0)
         versions = [
             [
-                f"Fans of {name} are hoping for a turnaround this weekend, with a new face atop the pit box.",
+                f"Fans of {name} are hoping for a turnaround this weekend, with {new_chief} atop the pit box in place of {old_chief}.",
                 "The need for a change became clear last week after " + _ln(name) + "'s frustrations boiled over on the radio after a disagreement on the team's strategy.",
-                f"\u201cWe've worked together well in the past, but it was time for a change,\u201d {_ln(name)}'s former crew chief, who is now being linked with {other_team}, said to reporters, \u201cWhen you start bickering over the radio, that's a good sign that it's time to move on.\u201d",
+                f"\u201cWe've worked together well in the past, but it was time for a change,\u201d {old_chief}, who is now being linked with {other_team}, said to reporters, \u201cWhen you start bickering over the radio, that's a good sign that it's time to move on.\u201d",
                 f"{name} sits {pos_text} in the Cup Series standings, with {top10} top-tens this year.",
             ],
             [
-                f"Whoever at {team_name} decided a new crew chief was needed this week, it wasn't {name}.",
-                f"\u201cWe've got bigger problems than our crew chief, I'll tell you that,\u201d {_ln(name)} says, \u201che's done a good job this year with what he's had, and I think he's too good at his job to let him go.\u201d The crew chief will move into a new role at {team_name}, and did not comment when contacted by NASCAR News.",
+                f"Whoever at {team_name} decided a new crew chief was needed this week, it wasn't {name}. {new_chief} takes over for {old_chief}.",
+                f"\u201cWe've got bigger problems than our crew chief, I'll tell you that,\u201d {_ln(name)} says, \u201che's done a good job this year with what he's had, and I think he's too good at his job to let him go.\u201d {old_chief} did not comment when contacted by NASCAR News.",
                 (
                     f"{name} is currently {pos_text} in the Cup Series points this season, {news_plural(sorted_standings[standings_pos - 1]['points'] - sorted_standings[standings_pos]['points'], 'point')} ahead of {below_in_points}."
                     if below_in_points else f"{name} is currently {pos_text} in the Cup Series points this season."
@@ -23086,6 +23169,10 @@ def news_event_stories():
             out += [polish_news_story(st, None, names) for st in build() if st]
         except Exception:
             continue
+    # Two drivers who just became rivals, unless one of these already tells it.
+    rivals = rivalry_hook("news_story", True)
+    if rivals and not any(st.get("category") in ("TEMPERS FLARE", "SUSPENSION") for st in out):
+        out.append({**polish_news_story(rivals, None, names), "event": True})
     return out + contracts
 
 
@@ -23153,6 +23240,7 @@ def generate_weekly_nascar_news(count=None, offseason_year=None):
         ("CAREER", build_multi_series_champion_news),
         ("THROWBACK", build_throwback_news),
         ("GARAGE REPORT", build_feud_news),
+        ("RIVALRIES", lambda: rivalry_hook("news_story")),
         ("OFFICIATING", build_penalty_appeal_news),
         ("RACE RESULTS", build_sibling_showdown_news),
         ("MILESTONES", build_start_milestone_news),
@@ -27576,43 +27664,96 @@ def run_speedweeks_clash(session):
     return results
 
 
-def build_daytona_duel_fields(session):
-    """Split the qualified field into the two Duels. Only P1 (pole) and P2
-    (outside pole) are locked into the Daytona 500 grid by qualifying
-    itself; everyone else's qualifying rank decides their starting spot
-    within whichever Duel they land in, with the pole/outside-pole winner
-    leading their own Duel.
+def _daytona_open_car(r):
+    """A car that has to race its way in (without charters, all of them)."""
+    return not charter_system_enabled or r.get("entry_status") != "chartered"
 
-    Chartered and open cars are each split evenly across the two Duels
-    (alternating in qualifying order, fastest first), rather than just
-    following raw qualifying-rank parity for the whole field -- that would
-    let open cars cluster into one Duel purely by qualifying luck. Splitting
-    the two groups separately guarantees open cars are distributed equally
-    between the two Duel lineups."""
+
+def daytona_open_spots(field, chartered):
+    """How many open cars make the Daytona 500: (on speed, from each Duel).
+    With the usual four, the two fastest and the top one in each Duel. Any
+    other number splits about in half the same way; fewer than two can't be
+    split between the Duels, so speed decides."""
+    spots = max(0, field - chartered)
+    from_duels = (spots + 2) // 4 * 2 if spots >= 2 else 0
+    return spots - from_duels, from_duels // 2
+
+
+def daytona_open_plan(session):
+    """Who's in on speed and how many open cars each Duel sends to the 500:
+    {"front": [names], "speed": [names], "duel": [n, n], "spots": n}. Every
+    chartered car is in, so the field grows if there are more of them than
+    the field size, like at any other race."""
+    if session.get("daytona_plan"):
+        return session["daytona_plan"]
+    order = session["all_qualifying_results"]
+    chartered = sum(1 for r in order if not _daytona_open_car(r))
+    on_speed, each = daytona_open_spots(MAX_RACE_FIELD_SIZE, chartered)
+    spots = on_speed + 2 * each
+    # The front row: the two fastest cars that can make the race.
+    front, room = [], spots
+    for r in order:
+        if len(front) == 2:
+            break
+        if _daytona_open_car(r):
+            if not room:
+                continue
+            room -= 1
+        front.append(r["driver"])
+    # An open car on the front row is in on speed, whatever the split.
+    while each and spots - 2 * each < sum(1 for r in order if r["driver"] in front and _daytona_open_car(r)):
+        each -= 1
+    in_front = [r["driver"] for r in order if _daytona_open_car(r) and r["driver"] in front]
+    others = [r["driver"] for r in order if _daytona_open_car(r) and r["driver"] not in front]
+    speed = in_front + others[:spots - 2 * each - len(in_front)]
+    session["daytona_plan"] = {"front": front, "speed": speed, "duel": [each, each], "spots": spots}
+    return session["daytona_plan"]
+
+
+def daytona_rule_text(session):
+    """The rule in words, for the qualifying page."""
+    plan = daytona_open_plan(session)
+    if not any(_daytona_open_car(r) for r in session["all_qualifying_results"]):
+        return ""
+    who = "open cars" if charter_system_enabled else "cars"
+    n, each = len(plan["speed"]) if plan["spots"] else 0, plan["duel"]
+    if not plan["spots"]:
+        return "There's no room for open cars this year. The chartered cars fill the field."
+    text = f"The fastest {who[:-1]} is in on speed." if n == 1 else f"The {n} fastest {who} are in on speed." if n else ""
+    if any(each):
+        top = max(each)
+        text += f" The top {'' if top == 1 else f'{top} '}other {who[:-1] if top == 1 else who} in each Duel {'gets' if top == 1 else 'get'} in too."
+    return text.strip()
+
+
+def build_daytona_duel_fields(session):
+    """Split the qualified field into the two Duels. The front row leads one
+    each. Chartered cars, open cars already in on speed and open cars racing
+    their way in are each split evenly (alternating in qualifying order), so
+    neither Duel is stacked."""
     if session.get("duel1_field") and session.get("duel2_field"):
         return session["duel1_field"], session["duel2_field"]
 
-    all_results = session["all_qualifying_results"]
-    for i, r in enumerate(all_results, start=1):
+    order = session["all_qualifying_results"]
+    for i, r in enumerate(order, start=1):
         r["qualifying_rank"] = i
-
-    front_row = all_results[:2]
-    session["front_row"] = front_row
-
-    remaining = all_results[2:]
-    chartered_remaining = [r for r in remaining if r.get("entry_status") == "chartered"]
-    open_remaining = [r for r in remaining if r.get("entry_status") != "chartered"]
-
-    duel1 = [front_row[0]]
-    duel2 = [front_row[1]]
-    for i, r in enumerate(chartered_remaining):
-        (duel1 if i % 2 == 0 else duel2).append(r)
-    for i, r in enumerate(open_remaining):
-        (duel1 if i % 2 == 0 else duel2).append(r)
-
-    session["duel1_field"] = duel1
-    session["duel2_field"] = duel2
-    return duel1, duel2
+    plan = daytona_open_plan(session)
+    session["front_row"] = front_row = [next(r for r in order if r["driver"] == name) for name in plan["front"]]
+    fields = [[r] for r in front_row]
+    rest = [r for r in order if r["driver"] not in plan["front"]]
+    in_already = [r for r in rest if _daytona_open_car(r) and r["driver"] in plan["speed"]]
+    racing_in = [r for r in rest if _daytona_open_car(r) and r["driver"] not in plan["speed"]]
+    for group in ([r for r in rest if not _daytona_open_car(r)], in_already, racing_in):
+        first = 0 if len(fields[0]) <= len(fields[1]) else 1
+        for i, r in enumerate(group):
+            fields[(first + i) % 2].append(r)
+    # A Duel with fewer cars racing their way in than it has spots gives
+    # what's left to the other one.
+    trying = [sum(1 for r in f if r in racing_in) for f in fields]
+    each = plan["duel"][0]
+    plan["duel"] = [min(trying[n], each + max(0, each - trying[1 - n])) for n in (0, 1)]
+    session["duel1_field"], session["duel2_field"] = fields
+    return fields[0], fields[1]
 
 
 DUEL_LAPS = 60
@@ -27664,13 +27805,9 @@ def apply_duel_dnfs(finish, duel_number):
 def run_daytona_duel(session, duel_number):
     """Run Duel 1 or Duel 2 and mark each finisher's transfer status.
 
-    Charter-era transfer rule: the Duel leader (pole/outside-pole winner)
-    already has their grid spot locked from qualifying, so their own Duel
-    finish doesn't re-affect it. Every OTHER chartered finisher transfers
-    automatically on finishing order. The two highest-finishing OPEN
-    (non-chartered) cars also transfer; any other open finishers do not --
-    they may still fill a leftover grid spot later by qualifying time,
-    same as the real Daytona 500."""
+    The front row and the fastest open cars are in from qualifying, and so
+    is every chartered car. The best of the other open cars take the spots
+    their Duel has (see daytona_open_plan()); the rest go home."""
     global duel_result_cache
     done_key = f"duel{duel_number}_done"
     results_key = f"duel{duel_number}_results"
@@ -27684,17 +27821,26 @@ def run_daytona_duel(session, duel_number):
     finish = simulate_exhibition_finish(field, session["track"])
     finish = apply_duel_dnfs(finish, duel_number)
     duel_events = build_exhibition_race_events(finish, session["track"], DUEL_LAPS)
-    open_transferred = 0
+    plan = daytona_open_plan(session)
+    spots = plan["duel"][duel_number - 1]
+    # Daytona 2027 one-offs (Jimmie Johnson) always make the 500. One who
+    # doesn't race his way in gets an extra spot, like the real rule.
+    guaranteed = {
+        seat.get("driver") for team_data in teams for seat in team_data.get("seats", [])
+        if seat.get("daytona_2027_special") and seat.get("driver")
+    }
     for r in finish:
         if r["driver"] == front_row_driver:
             r["transfer_status"] = "locked_front_row"
-        elif r["entry_status"] == "chartered":
+        elif not _daytona_open_car(r):
             r["transfer_status"] = "chartered"
-        elif open_transferred < 2:
+        elif r["driver"] in plan["speed"]:
+            r["transfer_status"] = "speed"
+        elif spots > 0:
             r["transfer_status"] = "transferred"
-            open_transferred += 1
+            spots -= 1
         else:
-            r["transfer_status"] = "dnq"
+            r["transfer_status"] = "guaranteed" if r["driver"] in guaranteed else "dnq"
 
     # Real-life Duel points: top 10 finishers score DUEL_POINTS_SYSTEM points
     # toward the season standings, same as stage points -- unlike the Clash,
@@ -27742,9 +27888,8 @@ def run_daytona_duel(session, duel_number):
 
 def build_daytona_starting_lineup(session):
     """Assemble the full Daytona 500 grid: front row from qualifying, then
-    alternating inside (Duel 1) / outside (Duel 2) rows from each Duel's
-    transferring finishers, then any remaining open spots filled by the
-    fastest non-transferring open cars by original qualifying time. Writes
+    alternating inside (Duel 1) / outside (Duel 2) rows of everyone who's in,
+    in the order they finished their Duel. Writes
     the result into session["qualifying_results"]/["dnq_results"] in the
     exact shape run_race() already expects, so run_race() itself needs no
     changes at all for Daytona."""
@@ -27758,53 +27903,17 @@ def build_daytona_starting_lineup(session):
     for r in front_row:
         r["set_by"] = "Qualifying — Pole" if r is front_row[0] else "Qualifying — Outside Pole"
 
-    def transferring(results):
-        return [r for r in results if r["transfer_status"] in ("chartered", "transferred")]
+    inside, outside = [[r for r in results if r["transfer_status"] not in ("locked_front_row", "dnq")]
+                       for results in (duel1_results, duel2_results)]
+    for name, rows in (("Duel 1", inside), ("Duel 2", outside)):
+        for r in rows:
+            r["set_by"] = "Guaranteed Start" if r["transfer_status"] == "guaranteed" else name
 
-    inside = transferring(duel1_results)
-    outside = transferring(duel2_results)
-    for r in inside:
-        r["set_by"] = "Duel 1"
-    for r in outside:
-        r["set_by"] = "Duel 2"
-
-    grid = [front_row[0], front_row[1]]
+    grid = list(front_row)
     for i in range(max(len(inside), len(outside))):
-        if len(grid) < MAX_RACE_FIELD_SIZE and i < len(inside):
-            grid.append(inside[i])
-        if len(grid) < MAX_RACE_FIELD_SIZE and i < len(outside):
-            grid.append(outside[i])
-
-    leftover_open = sorted(
-        (r for r in (duel1_results + duel2_results) if r["transfer_status"] == "dnq"),
-        key=lambda r: r["qualifying_rank"],
-    )
-    for r in leftover_open:
-        if len(grid) >= MAX_RACE_FIELD_SIZE:
-            break
-        r["set_by"] = "Fastest Remaining (Open)"
-        grid.append(r)
-
-    # Daytona 2027 one-offs (Jimmie Johnson's #48) always make the 500: if
-    # one didn't race in, he takes the last open car's spot.
-    guaranteed = {
-        seat.get("driver") for team_data in teams for seat in team_data.get("seats", [])
-        if seat.get("daytona_2027_special") and seat.get("driver")
-    }
-    for r in duel1_results + duel2_results:
-        if r["driver"] not in guaranteed or any(g["driver"] == r["driver"] for g in grid):
-            continue
-        r["set_by"] = "Guaranteed Start"
-        if len(grid) < MAX_RACE_FIELD_SIZE:
-            grid.append(r)
-            continue
-        for i in range(len(grid) - 1, 1, -1):
-            bumped = grid[i]
-            if bumped.get("transfer_status") in ("transferred", "dnq") and bumped["driver"] not in guaranteed:
-                bumped["transfer_status"] = "dnq"
-                bumped.pop("set_by", None)
-                grid[i] = r
-                break
+        grid += inside[i:i + 1] + outside[i:i + 1]
+    # (the guaranteed extra car, if there is one, starts last)
+    grid.sort(key=lambda r: r.get("transfer_status") == "guaranteed")
 
     grid_names = {r["driver"] for r in grid}
     session["qualifying_results"] = grid
@@ -28015,6 +28124,10 @@ def create_race_incidents(race_results, track_type, session=None):
         can_dnf = [r for r in involved if r in race_results[8:]]
         if not can_dnf:
             continue
+        involved = involved[:1] + (rivalry_hook("swap_in_rival", involved[0], involved[1:], available_for_crash, race_results) or involved[1:])
+        can_dnf = [r for r in involved if any(r is x for x in race_results[8:])]
+        if not can_dnf:
+            continue
         dnf_count = random.randint(1, min(3, len(can_dnf)))
         dnf_group = random.sample(can_dnf, dnf_count)
         crash_lap = incident_lap(0.20, 0.97, early=EARLY_INCIDENT_CHANCE)
@@ -28045,6 +28158,7 @@ def create_race_incidents(race_results, track_type, session=None):
             return
         most = 3 if track_type == "superspeedway" else 2
         collected = random.sample(pool, min(len(pool), random.choices(range(1, most + 1), weights=[6, 3, 1][:most])[0]))
+        collected = rivalry_hook("swap_in_rival", result, collected, pool, race_results) or collected
         knocked_out = []
         for other in collected:
             other["performance"] -= random.randint(15, 60)
@@ -31041,8 +31155,9 @@ def assign_random_takeouts(session):
         involved = list(inc.get("drivers") or [])
         if kind in ("Crash", "Spin") and inc.get("driver"):
             victims = [n for n in out if n != inc["driver"] and n in involved]
-            if victims and random.random() < 0.18:
-                inc["takeout"] = {"by": inc["driver"], "victim": random.choice(victims)}
+            victim = random.choice(victims) if victims else None
+            if victim and random.random() < (rivalry_hook("takeout_chance", inc["driver"], victim, 0.18) or 0.18):
+                inc["takeout"] = {"by": inc["driver"], "victim": victim}
         elif kind == "Multi-Car Crash" and out and len(involved) >= 2:
             victim = random.choice(out)
             others = [n for n in involved if n != victim]
@@ -31146,6 +31261,66 @@ def _title_contenders(points, entered, most):
     return [d for d in points if leader - points[d] <= (most if d in entered else 0)]
 
 
+def _bubble_field(rules, order, wins):
+    """Who's in the Chase/Playoffs if the regular season ended in this order."""
+    if rules.get("college"):
+        return set(college_playoff_field(order))
+    return set(choose_postseason_field(order, wins, rules["spots"], wild_cards=rules.get("wild_cards") or 0,
+                                       win_and_in=bool(rules.get("win_and_in"))))
+
+
+def _bubble_rules(key, fmt, spots):
+    return {"college": True, "format": fmt} if key == "college" else {
+        "format": fmt, "spots": spots, "win_and_in": fmt == "playoffs" and win_and_in_qualifies(key),
+        "wild_cards": int(get_series_setting(key, "wild_cards") or 0) if fmt == "chase" else 0}
+
+
+def _bubble_drivers(rules, before, wins, entered, payoffs):
+    """Everyone whose Chase/Playoffs spot is still open going into the last
+    regular-season race: could make it, and could miss it. before: points
+    going in (everyone eligible); entered: those who can score in the race;
+    payoffs: the most a winner, a 2nd place ... can earn in it. Close calls
+    count as open."""
+    entered = [d for d in entered if d in before]
+
+    def makes_it(driver, points, winner, edge):
+        points = {**points, driver: points[driver] + edge}
+        order = sorted(points, key=lambda d: (-points[d], d))
+        return driver in _bubble_field(rules, order, {**wins, winner: wins.get(winner, 0) + 1} if winner else wins)
+
+    def could_make_it(d):
+        # His best day, everyone else's worst.
+        return makes_it(d, {**before, d: before[d] + (payoffs[0] if d in entered else 0)}, d if d in entered else None, 0.5)
+
+    def could_miss_it(d):
+        # He scores nothing, and as many as can get past him do.
+        if not makes_it(d, before, None, -0.5):
+            return True
+        for winner in entered:
+            if winner == d:
+                continue
+            points = {**before, winner: before[winner] + payoffs[0]}
+            chasing = sorted((x for x in entered if x not in (d, winner) and before[x] <= before[d]), key=lambda x: before[d] - before[x])
+            i = 0
+            for pay in sorted(payoffs[1:len(entered)]):
+                if i < len(chasing) and before[chasing[i]] + pay >= before[d]:
+                    points[chasing[i]] = before[chasing[i]] + pay
+                    i += 1
+            if not makes_it(d, points, winner, -0.5):
+                return True
+        return False
+
+    return [d for d in before if could_make_it(d) and could_miss_it(d)]
+
+
+def _bubble_payoffs(key, session, rules, count):
+    stages = len([lap for lap in session.get("stage_end_laps") or [] if lap < (session.get("race_laps") or 0)])
+    stage_table, table = series_stage_points_table(key), rules["table"]
+    extra = stages * (stage_table[0] if stage_table else 0) + rules.get("led", 0)
+    first = rules.get("most_led", 0) + int(get_series_setting(key, "fastest_lap_bonus") or 0) + max(rules["known"].values(), default=0)
+    return [((table[i] if i < len(table) else 0) + extra + (first if i == 0 else 0)) * rules["mult"] for i in range(max(1, count))]
+
+
 def build_lower_series_live_standings(series, session, year_standings, results, stage_top10s, pole=None, heats=None):
     """The race events' live points tracker for a National/Truck/ARCA race
     (same shape as get_live_standings_context()), built once the points are
@@ -31191,11 +31366,23 @@ def build_lower_series_live_standings(series, session, year_standings, results, 
         mode = "points"
         drivers = _title_contenders({d: before[d] for d in pool}, set(raced), most)
         drivers.sort(key=lambda d: -before[d])
+    rules = _live_points_rules(series, session.get("double_points"), pole, heats, list(raced))
+    bubble = None
+    fmt, spots, _races = series_postseason(series)
+    if mode == "standings" and fmt != "full_season" and get_lower_series_chase_info(series) is None \
+            and get_lower_series_chase_start_index(series) is not None and get_lower_series_regular_season_races_left(series) == 1:
+        # The last race of its regular season: who's in and who's out.
+        full = {r["driver"] for r in get_lower_series_standings_rows(series) if r.get("full_time")} if get_series_setting(series, "require_full_time") else set()
+        pool = {d: before[d] for d in ordered if not full or d in full}
+        how = _bubble_rules(series, fmt, spots)
+        open_spots = _bubble_drivers(how, pool, {d: tie[d]["wins"] for d in pool}, scorers, _bubble_payoffs(series, session, rules, len(raced)))
+        if open_spots:
+            mode, drivers, label, bubble = "bubble", list(pool), f"{'CHASE' if fmt == 'chase' and series != 'college' else 'PLAYOFFS'} BUBBLE", {**how, "drivers": open_spots}
     return {"mode": mode, "drivers": drivers, "before": {d: before[d] for d in drivers},
-            "scorers": scorers, "stage_points": stage_points, "final": final, "label": label,
+            "scorers": scorers, "stage_points": stage_points, "final": final, "label": label, "bubble": bubble,
             "tie": {"kind": "lower", "stats": tie, "seeds": seeds, "official": [r["driver"] for r in results]},
             "no_bonus": [r["driver"] for r in results if r.get("disqualified")],
-            "rules": _live_points_rules(series, session.get("double_points"), pole, heats, list(raced))}
+            "rules": rules}
 
 
 def get_live_standings_context(session, rows):
@@ -31249,7 +31436,18 @@ def get_live_standings_context(session, rows):
                 most = series_most_points("cup", stages) * rules["mult"]
                 mode = "points"
                 drivers = _title_contenders({d: before.get(d, 0) for d in pool}, entered, most)
-        ctx = {"mode": mode, "drivers": drivers, "before": {d: before.get(d, 0) for d in drivers},
+        label = bubble = None
+        fmt, spots, _races = series_postseason("cup")
+        if mode == "standings" and chase_enabled and not chase_active and fmt != "full_season" and current_race == REGULAR_SEASON_RACES - 1:
+            # The last race of the regular season: who's in and who's out.
+            eligible = get_chase_eligible_driver_names()
+            pool = {d: before[d] for d in drivers if d in eligible}
+            how = _bubble_rules("cup", fmt, spots)
+            open_spots = _bubble_drivers(how, pool, {d: (season_stats.get(d) or {}).get("wins", 0) or 0 for d in pool}, scorers,
+                                         _bubble_payoffs("cup", session, rules, len(rows)))
+            if open_spots:
+                mode, drivers, label, bubble = "bubble", list(pool), f"{'CHASE' if fmt == 'chase' else 'PLAYOFFS'} BUBBLE", {**how, "drivers": open_spots}
+        ctx = {"mode": mode, "label": label, "bubble": bubble, "drivers": drivers, "before": {d: before.get(d, 0) for d in drivers},
                "scorers": scorers, "stage_points": stage_points, "final": final, "rules": rules,
                "tie": {"kind": "cup", "official": [r["driver"] for r in rows],
                        "stats": {d: {k: (season_stats.get(d) or {}).get(k, 0) or 0 for k in ("wins", "top5", "top10", "starts", "finish_total")}
@@ -31372,7 +31570,51 @@ def live_standings_snapshot(session, ctx, order, lap):
         out.sort(key=lambda x: (x[1] not in seeds if seeds else False, -x[2], seeds.get(x[1], 0), _live_tiebreak(ctx, x[1], counted.get(x[1]))))
     if ctx["mode"] == "standings":
         out = out[:LIVE_STANDINGS_TOP]
+    if ctx["mode"] == "bubble":
+        out = _live_bubble(ctx, out, counted, final)
     return out
+
+
+def _live_bubble(ctx, out, place, final=False):
+    """The drivers whose spot is still open, those in right now first:
+    [running position, driver, live points, number badge or None, in (1/0),
+    points to the cutoff ("WIN" when it's a win that has him in, "LEAD" when it's
+    leading this race that does, until the checkered flag), points position (a College driver's in his conference)]."""
+    how, stats = ctx["bubble"], (ctx.get("tie") or {}).get("stats") or {}
+    wins = {x[1]: (stats.get(x[1]) or {}).get("wins", 0) + (place.get(x[1]) == 1) for x in out}
+    order, points = [x[1] for x in out], {x[1]: x[2] for x in out}
+    field = _bubble_field(how, order, wins)
+    by_win = set()
+    if how.get("win_and_in"):
+        by_win = {d for d in field if wins[d]}
+    elif how.get("wild_cards"):
+        by_win = {d for d in field if d not in order[:how["spots"] - how["wild_cards"]] and wins[d]}
+    leading = None
+    if not final:
+        leading = next((d for d in by_win if place.get(d) == 1), None)
+        if leading and wins[leading] > 1 and leading in _bubble_field(how, order, {**wins, leading: wins[leading] - 1}):
+            leading = None   # (a win he already has does it)
+    on_points = [points[d] for d in order if d in field and d not in by_win]
+    outside = [points[d] for d in order if d not in field]
+    groups, standing = {}, {}
+    for d in order:
+        group = groups.setdefault(college_conference_of_driver(d) if how.get("college") else None, [])
+        group.append(d)
+        standing[d] = len(group)
+    rows = []
+    for x in out:
+        d = x[1]
+        if d not in how["drivers"]:
+            continue
+        inside = d in field
+        if how.get("college"):   # (each conference has its own cutoff)
+            gap = None
+        elif inside:
+            gap = "LEAD" if d == leading else "WIN" if d in by_win else points[d] - max(outside) if outside else None
+        else:
+            gap = points[d] - min(on_points) if on_points else None
+        rows.append([x[0], d, x[2], x[3] if len(x) > 3 else None, int(inside), gap, standing[d]])
+    return sorted(rows, key=lambda r: -r[4])
 
 
 def attach_running_orders(session, events, leader_on):
@@ -31918,7 +32160,7 @@ def _post_race_fight(session, winner):
                 if not teammates(a, b):
                     incident_pairs.append((a, b, inc))
     if incident_pairs and random.random() < 0.75:
-        a, b, inc = random.choice(incident_pairs)
+        a, b, inc = rivalry_hook("fight_pair", incident_pairs) or random.choice(incident_pairs)
         dnfs = set(inc.get("dnf_drivers") or [])
         # The driver who got the worse end of it goes after the other.
         if b in dnfs and a not in dnfs:
@@ -31929,7 +32171,7 @@ def _post_race_fight(session, winner):
         pairs = [(x, y) for i, x in enumerate(pool) for y in pool[i + 1:] if not teammates(x, y)]
         if not pairs:
             return None
-        a, b = random.choice(pairs)
+        a, b = rivalry_hook("fight_pair", pairs) or random.choice(pairs)
         inc = None
         when = None
     na, nb = (by_name.get(a) or {}).get("number"), (by_name.get(b) or {}).get("number")
@@ -32182,6 +32424,7 @@ def _run_cup_race(session):
         race_performance += car_gen_variance(track_type)
         # The player's cars: crew chief, chemistry, morale, pit crew.
         race_performance += player_staff_race_bonus(result["team"], result["number"], result["driver"])
+        race_performance += chief_hook("race_bonus", result["team"], result["number"], result["driver"]) or 0
         race_performance += minigame_rival_bonus(result["driver"])
         race_results.append({
             "number": result["number"],
@@ -32374,6 +32617,10 @@ def _run_cup_race(session):
     session["all_time_wins_passed"] = None
     generate_race_article(session)
     session["race_events"] = list(session.get("race_events") or []) + build_post_race_events(session)
+    rivalry_hook("after_race", "cup", session, session["race_events"], session.get("display_race_name") or get_race_display_name(track))
+    rivalry_hook("weekly")
+    chief_hook("after_race", session)
+    pickem_hook("after_race", session)
     advance_injury_recovery_after_race(new_injuries)
     advance_suspensions_after_race(new_suspensions)
     player_people_after_cup_race(session)
@@ -38265,8 +38512,8 @@ def maybe_announce_future_retirement_and_successor():
         if driver.get("age", 0) < 39:
             continue
         team_data, seat = find_team_and_seat(name)
-        if not team_data or not seat or not is_full_time_seat(seat):
-            continue
+        if not team_data or not seat or not is_full_time_seat(seat) or is_user_team_data(team_data):
+            continue   # (nobody names the next driver of the player's car but him)
         if is_protected_driver_owner(name) and driver.get("age", 0) < 43:
             continue
         chance_score = driver.get("age", 0) + career_stats.get(name, {}).get("wins", 0) // 8
@@ -38354,7 +38601,7 @@ def apply_pending_announced_retirement_moves():
         number = move.get("number")
         if retire_driver_for_scripted_move(driver_name, "Retired after announced final season"):
             record_offseason_event("retirement", f"{driver_name} has retired after {get_pronoun(driver_name, 'possessive')} announced final season.", driver=driver_name, event_type="announced_retirement_executed")
-        if force_scripted_driver_into_cup_seat(
+        if successor_name and force_scripted_driver_into_cup_seat(
             team_name, number, successor_name, replaced_driver=driver_name,
             manufacturer=(get_team_by_name(team_name) or {}).get("manufacturer", "Chevrolet"), years=3,
             event_type="announced_successor_move"
@@ -38389,6 +38636,60 @@ DRIVER_RENAME_STATE_VARS.append("rumor_tracker_log")
 # opened (see trading_cards.py).
 trophy_case = {}
 DRIVER_RENAME_STATE_VARS.append("trophy_case")
+
+# Driver rivalries (see rivalries.py).
+driver_rivalries = {}
+DRIVER_RENAME_STATE_VARS.append("driver_rivalries")
+
+
+# Every Cup team's crew chiefs (see crew_chiefs.py).
+cup_crew_chiefs = {}
+DRIVER_RENAME_STATE_VARS.append("cup_crew_chiefs")
+
+
+# Each season's biggest rivalry, for its documentary (see documentary.py).
+season_feuds = {}
+DRIVER_RENAME_STATE_VARS.append("season_feuds")
+
+
+def documentary_hook(name, *args):
+    try:
+        from . import documentary
+        return getattr(documentary, name)(*args)
+    except Exception:
+        return None
+
+
+# Pick 'Em (see pickem.py).
+pickem = {}
+DRIVER_RENAME_STATE_VARS.append("pickem")
+
+
+def pickem_hook(name, *args):
+    """Same idea again: Pick 'Em never stops a race."""
+    try:
+        from . import pickem as game
+        return getattr(game, name)(*args)
+    except Exception:
+        return None
+
+
+def chief_hook(name, *args):
+    """Same idea: a problem with the crew chiefs never stops a race."""
+    try:
+        from . import crew_chiefs
+        return getattr(crew_chiefs, name)(*args)
+    except Exception:
+        return None
+
+
+def rivalry_hook(name, *args):
+    """Rivalries follow the racing; an error there never stops a race."""
+    try:
+        from . import rivalries
+        return getattr(rivalries, name)(*args)
+    except Exception:
+        return None
 
 
 FORM_RACES = 5            # a hot or cold streak is about the last this many races
@@ -38747,6 +39048,11 @@ def contract_news_stories():
     """A story for every contract signed since the last edition: deals the
     other teams announce during the season, and the player's own."""
     stories = []
+    if player_team_exists() and team.get("sale_news"):
+        from . import takeover
+        sold = takeover.story()
+        if sold:
+            stories.append(_contract_story(*sold))
     for d in announced_deals or []:
         if d.get("year") != current_year or d.get("kind") not in ("extension", "replacement") or d.get("in_news") \
                 or d.get("announced_race", -9) < current_race - 1:
@@ -39112,6 +39418,7 @@ def offseason():
         cleanup_redundant_offseason_events(pre_silly_roster_snapshot)
         cleanup_invalid_contract_extension_events()
         keep_promised_seats()
+        settle_charter_count()
         # Absolute final guard: nothing after this should be able to leave an active
         # chartered seat blank. This catches charter vacancies created by late
         # scripted moves, duplicate-driver cleanup, or recap reconciliation.
@@ -45106,10 +45413,14 @@ def ensure_crew_chief_market():
     return keep
 
 
-def crew_chief_asking_terms(cc):
+def crew_chief_asking_terms(cc, employed=False):
+    """What he wants to work for the player. One with a job has to like the
+    player's team a little more to leave it."""
     value = crew_chief_market_value(cc)
+    if employed:
+        value = max(value * 1.1, cc.get("salary") or 0)
     appeal = player_team_appeal()
-    short = required_appeal(crew_chief_overall(cc)) - appeal
+    short = required_appeal(crew_chief_overall(cc)) + (8 if employed else 0) - appeal
     if short > 12:
         return None, None, f"{cc['name']} wants to work for a contender (team appeal {appeal})."
     if short > 0:
@@ -45232,12 +45543,23 @@ def _player_seat_from_entry(team_name, number):
     return next((s for s in player_active_seats() if str(s.get("number")) == str(number)), None)
 
 
+def _normal_staff_rating():
+    """What a crew chief has to beat to help the player's car: an average
+    one, or on a team he just took over, one as good as the car (its rating
+    already counts the people who came with it; see takeover.py)."""
+    from . import crew_chiefs, takeover
+    share = takeover.inherited()
+    if not share:
+        return NEUTRAL_STAFF_RATING
+    return NEUTRAL_STAFF_RATING + share * max(0, crew_chiefs.expected((player_team_data() or {}).get("car_rating")) - NEUTRAL_STAFF_RATING)
+
+
 def player_staff_qualifying_bonus(team_name, number, driver):
     seat = _player_seat_from_entry(team_name, number)
     if seat is None:
         return 0
     cc = player_crew_chief(seat)
-    bonus = (driver_backed_setup(cc, driver) - NEUTRAL_STAFF_RATING) * 0.15 + minigame_effect("qual")
+    bonus = (driver_backed_setup(cc, driver) - _normal_staff_rating()) * 0.15 + minigame_effect("qual")
     if ((_minigame_record() or {}).get("effects") or {}).get("rear"):
         bonus -= 1000  # failed inspection: to the rear
     return bonus
@@ -45253,8 +45575,9 @@ def player_staff_race_bonus(team_name, number, driver):
     cc = player_crew_chief(seat)
     pit = (team.get("pit_crews") or {}).get(_car_key(seat), {}).get("rating", NEW_PIT_CREW_RATING) + minigame_effect("pit")
     morale = (team.get("morale") or {}).get(driver, NEUTRAL_MORALE)
-    bonus = (driver_backed_setup(cc, driver) - NEUTRAL_STAFF_RATING) * 0.06
-    bonus += (cc.get("strategy", 50) - NEUTRAL_STAFF_RATING) * 0.05
+    normal = _normal_staff_rating()
+    bonus = (driver_backed_setup(cc, driver) - normal) * 0.06
+    bonus += (cc.get("strategy", 50) - normal) * 0.05
     bonus += (crew_chief_chemistry(cc, driver) - 50) * 0.02
     bonus += (morale - NEUTRAL_MORALE) * 0.04
     bonus += (pit - NEUTRAL_STAFF_RATING) * 0.03
@@ -45452,8 +45775,8 @@ def rival_offers_for_player_drivers():
     ai_teams = [t for t in teams if not t.get("closed") and not is_user_team_data(t)]
     for name in player_team_driver_names():
         c = signed_contract(name) or {}
-        if c.get("starts_next_season") or c.get("owner_stake"):
-            continue  # just signed, or part owner (he isn't going anywhere)
+        if c.get("starts_next_season") or c.get("owner_stake") or is_driver_in_final_season(name) or signed_elsewhere_next_season(name):
+            continue  # just signed, part owner (he isn't going anywhere), or already on his way out
         rng = _offer_rng(name)
         expiring = c.get("years", 1) <= 1
         morale = (team.get("morale") or {}).get(name, NEUTRAL_MORALE)
@@ -45583,8 +45906,9 @@ def restore_player_seats(snapshot):
         if name in free_agents:
             free_agents.remove(name)
         seat["driver"] = name
-    if charter_delta and "adjust_league_charter_total" in globals():
-        adjust_league_charter_total(-charter_delta)
+    if charter_delta:   # (one the AI took from him went to another team)
+        settle_charter_count()
+        ensure_all_chartered_cars_have_drivers()
 
 
 def player_people_new_season():
@@ -45617,17 +45941,9 @@ def player_people_new_season():
 
 
 def crew_chief_season_results(completed_year):
-    """Credit the player's crew chiefs with their drivers' wins and titles."""
-    if not player_team_exists():
-        return
-    races = race_winner_history.get(completed_year) or []
-    champion = (season_recap_history.get(completed_year) or {}).get("champion")
-    for car, cc in (team.get("crew_chiefs") or {}).items():
-        wins = sum(1 for r in races if r and str(r.get("winner_number")) == car and r.get("winner") in player_team_driver_names())
-        cc["cup_wins"] = cc.get("cup_wins", 0) + wins
-        seat = next((s for s in player_active_seats() if _car_key(s) == car), None)
-        if seat and champion and seat.get("driver") == champion:
-            cc["titles"] = cc.get("titles", 0) + 1
+    """The season goes on every crew chief's record, the player's too
+    (wins are counted race by race)."""
+    chief_hook("season_end")
 
 
 # --- Repair / conversion --------------------------------------------------------
@@ -45958,7 +46274,7 @@ def player_offseason_preview():
             else:
                 staying.append({"name": name, "why": "under contract (offer not accepted)"})
         elif expiring:
-            leaving.append({"name": name, "why": "contract ends"})
+            leaving.append({"name": name, "why": "retires" if is_driver_in_final_season(name) else "contract ends"})
     cc_leaving = [{"name": cc.get("name"), "car": car} for car, cc in (team.get("crew_chiefs") or {}).items()
                   if cc.get("years", 1) <= 1 and not cc.get("starts_next_season")]
     dev_ending = [n for n, c in (team.get("dev_contracts") or {}).items()
@@ -45988,8 +46304,10 @@ def auto_keep_player_people():
         if name in offers or c.get("years", 1) > 1 or c.get("starts_next_season"):
             continue
         d = get_driver_data(name) or {}
-        if d.get("age", 30) >= 45:
+        if d.get("age", 30) >= 45 or is_driver_in_final_season(name) or signed_elsewhere_next_season(name):
             continue  # let the veterans go
+        if any(str(p.get("car")) == str((player_seat_for_driver(name) or {}).get("number")) for p in (team.get("poach_deals") or {}).values()):
+            continue  # somebody's already signed for his car
         salary = max(_round_money(driver_market_value(name)), c.get("salary", 0))
         if team.get("budget", 0) < salary // 4:
             continue
@@ -46077,7 +46395,7 @@ def resolve_poach_deals():
         if seat is None:
             add_team_news(f"{name}'s move falls through: none of your cars is free for {get_pronoun(name, 'object')}.")
             continue
-        if not get_driver_data(name):
+        if not get_driver_or_prospect_record(name)[0]:
             add_team_news(f"{name}'s move falls through: {get_pronoun(name, 'subject')}'s no longer racing.")
             continue
         fee = deal.get("fee", 0)
@@ -46516,7 +46834,8 @@ def player_mfr_discount():
 
 
 def player_mfr_race_bonus():
-    return MFR_TIERS[player_mfr_tier()]["race_bonus"] if player_team_exists() else 0
+    from . import takeover
+    return MFR_TIERS[player_mfr_tier()]["race_bonus"] * (1 - takeover.inherited()) if player_team_exists() else 0
 
 
 def pay_manufacturer_support():

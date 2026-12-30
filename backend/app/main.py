@@ -36,7 +36,7 @@ from app import db
 from app.simulation import state
 from app.simulation import engine
 from app.simulation import api_adapters as api
-from app.simulation import collectibles, trading_cards, trophies
+from app.simulation import collectibles, crew_chiefs, documentary, driver_stats, pickem, takeover, trading_cards, trophies
 
 app = FastAPI(title="NManager API")
 
@@ -649,6 +649,32 @@ def create_team(req: CreateTeamRequest):
     return result
 
 
+class TakeOverRequest(BaseModel):
+    team_name: str
+
+
+@app.get("/api/team/takeover")
+def takeover_options():
+    """The teams the player can take over, what each costs and who's there."""
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return takeover.page()
+
+
+@app.post("/api/team/takeover")
+def take_over_team(req: TakeOverRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        error = takeover.take_over(req.team_name)
+        if error:
+            raise HTTPException(status_code=409, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+        return api.api_team_status()
+
+
 @app.post("/api/team/recreate")
 def recreate_team(req: CreateTeamRequest):
     global CURRENT_STATE
@@ -1114,6 +1140,40 @@ def race_weekend_overview(history: str = "cup"):
         if result is None:
             raise HTTPException(status_code=409, detail="Season is complete. Proceed to offseason.")
         return result
+
+
+class PickRequest(BaseModel):
+    win: str
+    longshot: str
+
+
+def _cup_session():
+    pending = CURRENT_STATE.get(state.PENDING_RACE_SESSION_KEY)
+    return pending if api.is_current_race_session(pending) else None
+
+
+@app.get("/api/pickem")
+def pickem_page():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result = pickem.view(_cup_session())
+    if result is None:
+        raise HTTPException(status_code=409, detail="The season is over.")
+    return result
+
+
+@app.post("/api/pickem")
+def pickem_lock(req: PickRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        error = pickem.lock(_cup_session(), req.win, req.longshot)
+        if error:
+            raise HTTPException(status_code=409, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+        return pickem.view(_cup_session())
 
 
 @app.post("/api/race-weekend/next-weekend")
@@ -1889,6 +1949,14 @@ def history_driver_search(q: str):
         return api.api_search_drivers_for_lookup(q)
 
 
+@app.get("/api/history/driver/{driver_name}/extra")
+def history_driver_extra(driver_name: str):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_driver_extra_stats(driver_name)
+
+
 @app.get("/api/history/driver/{driver_name}")
 def history_driver(driver_name: str):
     require_active_game()
@@ -2023,6 +2091,21 @@ def history_race_winner_by_race_name(q: str):
     with game_lock:
         state.load_state(CURRENT_STATE)
         return api.api_race_winner_lookup_by_race_name(q)
+
+
+@app.get("/api/history/documentary")
+def history_documentary(year: Optional[int] = None):
+    """A finished season's documentary (the latest one without a year)."""
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        have = documentary.years()
+        if not have:
+            return {"years": []}
+        result = documentary.documentary(year or have[0])
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"There's no documentary for {year}.")
+    return result
 
 
 @app.get("/api/history/season-recap-latest")
@@ -2334,6 +2417,66 @@ def history_misc_six_degrees(first: Optional[str] = None, second: Optional[str] 
     with game_lock:
         state.load_state(CURRENT_STATE)
         return api.api_misc_six_degrees(first, second)
+
+
+@app.get("/api/history/compare")
+def history_compare(a: str = "", b: str = ""):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        pairs = driver_stats.suggestions()
+        if not a and not b:
+            return {"suggestions": pairs, "comparison": driver_stats.compare(*pairs[0]) if pairs else None}
+        result = driver_stats.compare(a, b)
+        if not result:
+            raise HTTPException(status_code=404, detail="Pick two different drivers from the list.")
+        return {"suggestions": pairs, "comparison": result}
+
+
+@app.get("/api/history/record-watch")
+def history_record_watch():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return driver_stats.record_watch()
+
+
+@app.get("/api/crew-chiefs")
+def crew_chiefs_page():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return crew_chiefs.page()
+
+
+@app.get("/api/crew-chiefs/{cc_id}")
+def crew_chief_profile(cc_id: str):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result = crew_chiefs.profile(cc_id)
+        if not result:
+            raise HTTPException(status_code=404, detail="That crew chief has left the sport.")
+        return result
+
+
+@app.get("/api/rivalries")
+def rivalries_page():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return api.api_rivalries()
+
+
+@app.get("/api/rivalries/{pair_id}")
+def rivalry_story(pair_id: int):
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        result = api.api_rivalry(pair_id)
+        if not result:
+            raise HTTPException(status_code=404, detail="That rivalry isn't around anymore.")
+        return result
 
 
 @app.get("/api/history/misc/families")

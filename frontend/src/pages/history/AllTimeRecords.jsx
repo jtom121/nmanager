@@ -5,8 +5,10 @@ import { Loading, ErrorBox } from '../../components/Common';
 import { DriverNameLink } from '../../components/DriverCardModal';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import SortTable from '../../components/SortTable';
+import RecordWatch from './RecordWatch';
 
 const SUB_TABS = [
+  'Record Watch',
   'Most Wins (Career)',
   'Most Championships',
   'Most Starts',
@@ -14,7 +16,7 @@ const SUB_TABS = [
 
 export default function AllTimeRecords() {
   const seriesInfo = useSeriesInfo();
-  const [subTab, setSubTab] = useState('Most Wins (Career)');
+  const [subTab, setSubTab] = useState('Record Watch');
   const { data, error, loading, refetch } = useApiData(() => api.allTimeRecords(), []);
   const { openDriver, Modals } = useNameCardModals();
 
@@ -36,6 +38,8 @@ export default function AllTimeRecords() {
           </button>
         ))}
       </div>
+
+      {subTab === 'Record Watch' && <RecordWatch onOpenDriver={openDriver} />}
 
       {subTab === 'Most Wins (Career)' && (
         <div>

@@ -8,6 +8,7 @@ import { useNameCardModals } from '../components/useNameCardModals';
 import { CollegeNameLink } from '../components/CollegeCardModal';
 import NumberBadge from '../components/NumberBadge';
 import { useOwnTeam } from '../components/YourTeam';
+import { LapCells, LapHeaders } from '../components/ExtraStats';
 import SortTable from '../components/SortTable';
 
 // ---------------------------------------------------------------------------
@@ -74,7 +75,6 @@ function StandingsViewToggle({ grid, view, onChange, extra }) {
 }
 
 const cell = (v) => v ?? '--';
-const count = (v) => (v == null ? '--' : v.toLocaleString('en-US'));
 
 // The extra columns, in three places: points back after Pts, the averages
 // around Avg Fin, and laps and DNFs at the end.
@@ -83,10 +83,6 @@ function BehindCell({ rows, row, scores = true }) {
   const back = leader - row.points;
   return <td>{!scores ? '—' : back > 0 ? `-${back}` : 0}</td>;
 }
-const LapHeaders = () => <><th title="Laps led">Led</th><th title="Laps completed">Laps</th><th title="Share of all laps completed">Lap %</th><th title="Did not finish">DNF</th></>;
-const LapCells = ({ x }) => (
-  <><td>{count(x.laps_led)}</td><td>{count(x.laps)}</td><td>{x.laps_pct == null ? '--' : `${x.laps_pct.toFixed(1)}%`}</td><td>{cell(x.dnfs)}</td></>
-);
 
 function RaceGridHeaders({ grid }) {
   return grid.races.map((race) => (

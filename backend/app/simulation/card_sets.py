@@ -13,7 +13,7 @@ the user has never goes away later in the season.
 from . import engine
 
 KINDS = ("jewels", "maker", "throw", "prospect", "home", "fam", "final", "king", "record", "rivals", "upset", "dynasty", "journey", "patriot",
-         "college", "breakout", "comeback", "track")
+         "college", "breakout", "comeback", "track", "chief")
 END = 999
 KING_WINS = 4               # at one track, and more than anyone else
 RIVAL_MEETINGS = 3          # fights, photo finishes, last-lap passes and title races between two drivers
@@ -110,6 +110,7 @@ def _build(tc):
     _patriotic(add, races)
     _college_stars(tc, add)
     _breakouts(tc, add, years, races)
+    _chiefs(add)
     for y in years:
         for rank, p in enumerate(prospects(y), 1):
             add(y, 1, "prospect", {**p, "rank": rank}, d=p["name"])
@@ -596,6 +597,18 @@ def _college_stars(tc, add):
                                     "conference_champion": d in conferences, "place": order.index(d) + 1 if d in order else None,
                                     "car": {"number": r.get("number"), "colors": r.get("number_colors")},
                                     **{k: r.get(k) or 0 for k in ("starts", "wins", "top5", "top10")}}, d=d)
+
+
+CHIEFS = 12                  # at most this many a season
+
+
+def _chiefs(add):
+    """Crew chiefs: the champion's, and every one who won at least twice."""
+    for year, rows in ((engine.cup_crew_chiefs or {}).get("seasons") or {}).items():
+        good = [r for r in rows if r[10] or (r[6] or 0) >= 2]
+        for r in sorted(good, key=lambda r: (not r[10], -(r[6] or 0), r[7] or 99))[:CHIEFS]:
+            add(int(year), END, "chief", {"name": r[1], "team": r[2], "races": r[5], "wins": r[6], "place": r[7], "career": r[8], "titles": r[9], "champion": r[10]},
+                d=r[4], m=r[1])
 
 
 # --- Breakout and comeback seasons ---------------------------------------------------

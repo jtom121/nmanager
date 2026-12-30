@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import CompareDrivers from './history/CompareDrivers';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo } from '../api/useApiData';
 import { Loading, ErrorBox, EmptyState } from '../components/Common';
@@ -16,6 +18,7 @@ import AllTimeRecords from './history/AllTimeRecords';
 import HallOfFame from './history/HallOfFame';
 import ManufacturerHistory from './history/ManufacturerHistory';
 import TrackHistory from './history/TrackHistory';
+import Documentaries from './history/Documentaries';
 
 // ---------------------------------------------------------------------------
 // NASCAR Classics: rows of races worth watching again. Clicking one opens its
@@ -154,10 +157,12 @@ function NascarClassics() {
 const TABS = {
   'NASCAR History': SeriesHistory,
   'Driver Lookup': DriverLookup,
+  'Compare Drivers': CompareDrivers,
   'Team Lookup': TeamLookup,
   'Race Winners': RaceWinnerLookup,
   'Manufacturers': ManufacturerHistory,
   'Track History': TrackHistory,
+  'Documentaries': Documentaries,
   'Silly Seasons': SeasonRecapLookup,
   'All-Time Records': AllTimeRecords,
   'Misc. Stats': MiscStats,
@@ -166,7 +171,10 @@ const TABS = {
 };
 
 export default function HistoryPage() {
-  const [tab, setTab] = useState('NASCAR History');
+  const [params] = useSearchParams();
+  const compare = params.get('compare');   // (COMPARE on a driver's pop-up)
+  const [tab, setTab] = useState(compare ? 'Compare Drivers' : params.get('documentary') ? 'Documentaries' : 'NASCAR History');
+  useEffect(() => { if (compare) setTab('Compare Drivers'); }, [params]);
   const Component = TABS[tab];
 
   return (
@@ -182,7 +190,7 @@ export default function HistoryPage() {
           </button>
         ))}
       </div>
-      <Component />
+      <Component {...(tab === 'Compare Drivers' ? { start: compare, key: `${compare}|${params.get('t')}` } : tab === 'Documentaries' ? { start: Number(params.get('documentary')) || null } : {})} />
     </div>
   );
 }

@@ -120,6 +120,10 @@ STATE_VARS = [
     "player_contract_news",
     "driver_personality",
     "personality_changed",
+    "driver_rivalries",
+    "cup_crew_chiefs",
+    "pickem",
+    "season_feuds",
     "personality_version",
     "trophy_case",
     "real_mpd_names",
@@ -274,6 +278,10 @@ SNAPSHOT_DEFAULT_VARS = {
     "player_contract_news",
     "driver_personality",
     "personality_changed",
+    "driver_rivalries",
+    "cup_crew_chiefs",
+    "pickem",
+    "season_feuds",
     "personality_version",
     "trophy_case",
     "real_mpd_names",
@@ -915,6 +923,7 @@ def _load_state(state: dict):
     # The player's team: contracts, crew chiefs and pit crews match the
     # seats (and saves from before the people system are converted).
     engine.sync_player_people()
+    engine.chief_hook("ensure")
     engine.ensure_prospect_potentials()
     engine.ensure_personalities()
     engine.affiliate_series_prospects()

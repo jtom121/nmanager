@@ -14,6 +14,7 @@ import RaceResultSummary, { RaceEventsModal } from '../../components/RaceResultS
 import { LowerRaceResultBox } from './RaceWinnerLookup';
 import { SpecialEventResultsModal } from '../../components/SpecialEvents';
 import { ManufacturerNameLink } from '../../components/ManufacturerCardModal';
+import StartingLineupButton from '../../components/StartingLineup';
 import SortTable from '../../components/SortTable';
 
 const MISC_TABS = [
@@ -1848,6 +1849,7 @@ export function ExhibitionResultsModal({ kind, year, onClose, openDriver, autoEv
               {(section.race_events || []).length > 0 && (
                 <div className="cta-row" style={{ marginTop: 0, marginBottom: '0.5rem' }}>
                   <button className="cta secondary" onClick={() => setEventsFor(sectionIndex)}>RACE EVENTS</button>
+                  <StartingLineupButton title={`${year} ${section.title}`.toUpperCase()} rows={section.rows} />
                 </div>
               )}
               <div className="table-scroll">
@@ -1872,8 +1874,10 @@ export function ExhibitionResultsModal({ kind, year, onClose, openDriver, autoEv
                         {section.kind === 'duel' && !section.note && (
                           <td>
                             {r.status && r.status.startsWith('DNF') && <span className="tag dnf" title={r.status}>DNF</span>}{' '}
-                            {r.entry_status === 'open' && r.transfer_status === 'transferred' && <span className="tag win">TRANSFERRED</span>}
-                            {r.entry_status === 'open' && r.transfer_status === 'dnq' && <span className="tag dnq">DNQ</span>}
+                            {r.transfer_status === 'transferred' && <span className="tag win">TRANSFERRED</span>}
+                            {r.transfer_status === 'speed' && <span className="tag">IN ON SPEED</span>}
+                            {r.transfer_status === 'guaranteed' && <span className="tag">GUARANTEED</span>}
+                            {r.transfer_status === 'dnq' && <span className="tag dnq">DNQ</span>}
                           </td>
                         )}
                         {section.kind !== 'duel' && section.rows.some((x) => x.status) && <td className="muted">{r.status || '—'}</td>}

@@ -1,3 +1,5 @@
+import TakeOver from '../components/TakeOver';
+import CrewChiefLink, { ChiefStars } from '../components/CrewChiefs';
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
@@ -136,7 +138,8 @@ function AddCarModal({ cost, budget, onAdded, onClose }) {
   );
 }
 
-function TeamForm({ mode, onSubmit, onCancel }) {
+function TeamForm({ mode, onSubmit, onCancel, onTakenOver }) {
+  const [way, setWay] = useState('new');
   const [teamName, setTeamName] = useState('');
   const [carNumber, setCarNumber] = useState('');
   const [numberColors, setNumberColors] = useState(null);
@@ -184,7 +187,12 @@ function TeamForm({ mode, onSubmit, onCancel }) {
 
   return (
     <div className="box">
-      <div className="box-title">{mode === 'recreate' ? 'START A NEW TEAM' : 'CREATE YOUR TEAM'}</div>
+      <div className="box-title">{mode === 'recreate' ? 'CHANGE TEAMS' : 'YOUR TEAM'}</div>
+      <div className="seg-toggle">
+        <button className={way === 'new' ? 'active' : ''} onClick={() => setWay('new')}>START A NEW TEAM</button>
+        <button className={way === 'take' ? 'active' : ''} onClick={() => setWay('take')}>TAKE OVER A TEAM</button>
+      </div>
+      {way === 'take' ? <TakeOver onDone={onTakenOver} onCancel={onCancel} /> : <>
       <p className="muted" style={{ marginTop: 0 }}>
         {mode === 'recreate'
           ? 'Your drivers become free agents, your crew chiefs go back on the market, and your old cars open up for the AI. '
@@ -243,6 +251,7 @@ function TeamForm({ mode, onSubmit, onCancel }) {
         </button>
         {onCancel && <button className="cta secondary" onClick={onCancel} disabled={submitting}>CANCEL</button>}
       </div>
+      </>}
     </div>
   );
 }
@@ -701,17 +710,17 @@ function CrewChiefMarketModal({ car, onClose, onHired }) {
   };
 
   const current = car.crew_chief && !car.crew_chief.interim ? car.crew_chief : null;
-  const rows = (market?.crew_chiefs || []).filter((cc) => filter === 'all' || cc.interested);
+  const rows = (market?.crew_chiefs || []).filter((cc) => (filter === 'teams' ? cc.team : filter === 'all' || cc.interested));
 
   return (
     <Modal title={`HIRE A CREW CHIEF — #${car.number}`} onClose={onClose}>
       <p className="muted" style={{ marginTop: 0 }}>
         Setup helps qualifying and race pace, strategy helps on race day, and leadership keeps the driver happy
-        and builds chemistry faster. Hired at his asking terms.
+        and builds chemistry faster. Hired at his asking terms. One who works for another team costs a release fee, too.
         {current && ` ${current.name} would be let go (${money(current.buyout)} buyout).`}
       </p>
       <div className="seg-toggle">
-        {[['interested', 'INTERESTED'], ['all', 'ALL']].map(([k, label]) => (
+        {[['interested', 'INTERESTED'], ['teams', 'OTHER TEAMS'], ['all', 'ALL']].map(([k, label]) => (
           <button key={k} className={filter === k ? 'active' : ''} onClick={() => setFilter(k)}>{label}</button>
         ))}
       </div>
@@ -722,17 +731,19 @@ function CrewChiefMarketModal({ car, onClose, onHired }) {
           {rows.map((cc) => (
             <div key={cc.id} className={`market-row${cc.interested ? '' : ' blocked'}`}>
               <div className="market-main">
-                <div className="market-name">{cc.name} <span className="overall-pill">{cc.overall}</span></div>
+                <div className="market-name">{cc.name} <ChiefStars value={cc.overall} /></div>
                 <div className="market-sub">
-                  Age {cc.age} · SET {cc.setup} · STR {cc.strategy} · LDR {cc.leadership}
+                  {[cc.age && `Age ${cc.age}`, cc.experience != null && `${cc.experience} yrs exp`, cc.cup_wins > 0 && `${cc.cup_wins} Cup win${cc.cup_wins === 1 ? '' : 's'}`, cc.titles > 0 && `${cc.titles} title${cc.titles === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}
                 </div>
-                <div className="market-sub muted">
-                  {cc.experience} yrs exp{cc.cup_wins ? ` · ${cc.cup_wins} Cup win${cc.cup_wins === 1 ? '' : 's'}` : ''}{cc.titles ? ` · ${cc.titles} title${cc.titles === 1 ? '' : 's'}` : ''}
+                <div className="chief-stars">
+                  {[['Setup', cc.setup], ['Strategy', cc.strategy], ['Leadership', cc.leadership]].map(([l, v]) => <span key={l}>{l} <ChiefStars value={v} /></span>)}
                 </div>
+                {cc.team && <div className="market-sub muted">{cc.driver}'s #{cc.car} at {cc.team}</div>}
                 {!cc.interested && <div className="market-note">{cc.note}</div>}
               </div>
               <div className="market-side">
                 {cc.interested && <div className="market-ask">{moneyShort(cc.asking_salary)}<span className="muted"> × {cc.asking_years}</span></div>}
+                {cc.interested && cc.fee > 0 && <div className="muted">+ {moneyShort(cc.fee)} fee</div>}
                 <button className="cta secondary small" disabled={!cc.interested || busy !== null} onClick={() => hire(cc)}>
                   {busy === cc.id ? '...' : 'HIRE'}
                 </button>
@@ -909,10 +920,11 @@ function CarCard({ car, status, onAction, openDriver }) {
             <div className="person-line"><StarRating value={d.skill} size="sm" /> <span className="muted">{d.skill} overall</span></div>
             <div className="person-line">
               {money(d.salary)} / season · {d.starts_next_season ? `${seasons(d.years)} from next season` : `${seasons(d.years)} left`}
-              {d.expiring && <span className="tag small warn">EXPIRING</span>}
+              {d.final_season ? <span className="tag small">FINAL SEASON</span> : d.expiring && <span className="tag small warn">EXPIRING</span>}
             </div>
             <div className="person-line">Morale <b className={`morale ${moraleClass(d.morale)}`}>{d.morale_label}</b> <span className="muted">({d.morale})</span></div>
-            {d.expiring && <div className="market-note warn-text">Leaves after this season unless you re-sign him.</div>}
+            {d.final_season ? <div className="market-note">Retiring after this season.</div>
+              : d.expiring && <div className="market-note warn-text">Leaves after this season unless you re-sign him.</div>}
             {d.owner_stake ? (
               <div className="person-line">
                 <span className="tag small">{d.owner_stake}% OWNER</span>
@@ -920,7 +932,7 @@ function CarCard({ car, status, onAction, openDriver }) {
               </div>
             ) : (
               <div className="person-actions">
-                <button className="cta secondary small" onClick={() => onAction('extend', car)}>RE-SIGN</button>
+                {!d.final_season && <button className="cta secondary small" onClick={() => onAction('extend', car)}>RE-SIGN</button>}
                 <button className="cta secondary small" onClick={() => onAction('release', car)}>RELEASE</button>
               </div>
             )}
@@ -955,11 +967,11 @@ function CarCard({ car, status, onAction, openDriver }) {
         <div className="person-role">CREW CHIEF</div>
         {cc ? (
           <>
-            <div className="person-name">{cc.name} <span className="overall-pill">{cc.overall}</span> <span className="muted">· {cc.age}</span></div>
-            <RatingBar label="SETUP" value={cc.setup} />
-            <RatingBar label="STRATEGY" value={cc.strategy} />
-            <RatingBar label="LEADERSHIP" value={cc.leadership} />
-            {car.driver && cc.chemistry !== undefined && <RatingBar label="CHEMISTRY" value={cc.chemistry} />}
+            <div className="person-name"><CrewChiefLink chief={cc} onOpenDriver={openDriver} /> <ChiefStars value={cc.overall} />{cc.age ? <span className="muted"> · {cc.age}</span> : null}</div>
+            <div className="chief-stars rows">
+              {[['Setup', cc.setup], ['Strategy', cc.strategy], ['Leadership', cc.leadership]].map(([l, v]) => <span key={l}>{l} <ChiefStars value={v} /></span>)}
+              {car.driver && cc.chemistry !== undefined && <span>Chemistry <StarRating value={cc.chemistry} /></span>}
+            </div>
             <div className="person-line">
               {money(cc.salary)} / season · {cc.starts_next_season ? `${seasons(cc.years)} from next season` : `${seasons(cc.years)} left`}
               {cc.expiring && <span className="tag small warn">EXPIRING</span>}
@@ -1350,13 +1362,16 @@ function TeamStatusView({ status, onRecreateClick, onRefresh }) {
       <NewsBox news={status.news} openDriver={openDriver} />
 
       <div className="box">
-        <div className="box-title">START A DIFFERENT TEAM</div>
-        <p className="muted">
-          Start over with a new team. Your drivers become free agents, your crew chiefs go back on the market,
-          and your old cars open up for the AI.
-        </p>
+        <div className="box-title">CHANGE TEAMS</div>
+        {(status.past_teams || []).length > 0 && (
+          <div className="past-teams">
+            {status.past_teams.map((t, i) => <div key={i} className="driver-profile-row"><strong>{t.from === t.to ? t.from : `${t.from}\u2013${t.to}`}</strong>: {t.team} {t.sold ? <span className="muted">(sold for {moneyShort(t.sold)})</span> : null}</div>)}
+            <div className="driver-profile-row"><strong>{`${status.since}\u2013now`}</strong>: {status.team_name}</div>
+          </div>
+        )}
+        <p className="muted">Take over another team, or start over with a new one.</p>
         <div className="cta-row">
-          <button className="cta danger" onClick={onRecreateClick}>START A NEW TEAM</button>
+          <button className="cta secondary" onClick={onRecreateClick}>CHANGE TEAMS</button>
         </div>
       </div>
 
@@ -1463,11 +1478,11 @@ export default function MyTeamPage() {
   if (checking) return <Loading />;
 
   if (recreating) {
-    return <TeamForm mode="recreate" onSubmit={handleRecreate} onCancel={() => setRecreating(false)} />;
+    return <TeamForm mode="recreate" onSubmit={handleRecreate} onTakenOver={async () => { await refreshTeamStatus(); setRecreating(false); window.scrollTo(0, 0); }} onCancel={() => setRecreating(false)} />;
   }
 
   if (!teamStatus) {
-    return <TeamForm mode="create" onSubmit={handleCreate} />;
+    return <TeamForm mode="create" onSubmit={handleCreate} onTakenOver={async () => { await refreshTeamStatus(); window.scrollTo(0, 0); }} />;
   }
 
   return <TeamStatusView status={teamStatus} onRecreateClick={() => setRecreating(true)} onRefresh={refreshTeamStatus} />;

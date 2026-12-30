@@ -10,6 +10,7 @@ import RaceResultSummary, { RaceEventsModal } from '../components/RaceResultSumm
 import NumberBadge from '../components/NumberBadge';
 import { LowerSeriesResultView } from './RaceWeekendPage';
 import { SpecialEventResultsModal } from '../components/SpecialEvents';
+import StartingLineupButton from '../components/StartingLineup';
 import SortTable from '../components/SortTable';
 
 function ClashResultsSummary({ onClose }) {
@@ -27,6 +28,7 @@ function ClashResultsSummary({ onClose }) {
       {(data.race_events || []).length > 0 && (
         <div className="cta-row" style={{ marginTop: 0, marginBottom: '0.875rem' }}>
           <button className="cta secondary" onClick={() => setShowEvents(true)}>RACE EVENTS</button>
+          <StartingLineupButton title="THE CLASH" rows={data.results} />
         </div>
       )}
       {showEvents && (

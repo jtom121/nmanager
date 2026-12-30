@@ -16,7 +16,7 @@ import flags from '../flags/flags.webp';
 const KIND_LABELS = { base: 'CUP SERIES', team: 'TEAM', win: 'RACE WINNER', pole: 'POLE WINNER', exh: 'EXHIBITION', mile: 'MILESTONE', mpd: 'MOST POPULAR', moment: 'MOMENT', champ: 'CHAMPION', hof: 'HALL OF FAME',
   jewels: 'CROWN JEWELS', maker: 'MANUFACTURER', throw: 'THROWBACK', prospect: 'TOP PROSPECT', home: 'HOMETOWN', fam: 'FAMILY TIES', final: 'FINAL SEASON',
   king: 'TRACK KING', record: 'RECORD BREAKER', rivals: 'RIVALS', upset: 'UPSET', dynasty: 'DYNASTY', journey: 'CAREER JOURNEY', paint: 'PAINT SCHEME', patriot: 'PATRIOTIC',
-  college: 'COLLEGE STAR', breakout: 'BREAKOUT SEASON', comeback: 'COMEBACK SEASON', track: 'TRACK' };
+  college: 'COLLEGE STAR', breakout: 'BREAKOUT SEASON', comeback: 'COMEBACK SEASON', track: 'TRACK', chief: 'CREW CHIEF' };
 const kindLabel = (card) => (card.series ? card.series.toUpperCase() : KIND_LABELS[card.kind]);
 
 export const cardPrice = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString()}` : `$${Number(v || 0).toFixed(2)}`);
@@ -177,6 +177,23 @@ function WonTrophy({ card }) {
   return <span className="tcard-won"><Trophy race={race} /></span>;
 }
 
+// On a crew chief's card, in the corner beside his driver's number.
+function Headset() {
+  return (
+    <svg className="tcard-headset" viewBox="0 0 64 64" aria-hidden="true">
+      <g stroke="#0f1a1f" strokeLinejoin="round" strokeLinecap="round">
+        <path d="M12 36V30a20 20 0 0 1 40 0v6" fill="none" strokeWidth="10" />
+        <path d="M12 36V30a20 20 0 0 1 40 0v6" fill="none" stroke="#e9eef0" strokeWidth="4.5" />
+        <path d="M50 46c0 8-6 11-15 11" fill="none" strokeWidth="7" />
+        <path d="M50 46c0 8-6 11-15 11" fill="none" stroke="#e9eef0" strokeWidth="2.6" />
+        <rect x="5" y="31" width="14" height="19" rx="6" fill="#2f4c57" strokeWidth="3" />
+        <rect x="45" y="31" width="14" height="19" rx="6" fill="#2f4c57" strokeWidth="3" />
+        <rect x="26" y="52.5" width="12" height="8" rx="4" fill="#d94a3a" strokeWidth="3" />
+      </g>
+    </svg>
+  );
+}
+
 function CardArt({ card }) {
   if (card.track) return <div className="tcard-art tcard-track"><TrackOutline outline={card.track.outline} /></div>;
   if (card.maker) return <MakerArt card={card} />;
@@ -208,6 +225,7 @@ function CardArt({ card }) {
       <CarNumber car={cars[0]} size={card.signature ? (digits > 2 ? '40cqw' : '56cqw') : digits > 2 ? '46cqw' : digits > 1 ? '64cqw' : '80cqw'} />
       {card.rookie && <span className="tcard-rookie">ROOKIE</span>}
       {card.badge && <span className="tcard-badge">{card.badge}</span>}
+      {card.kind === 'chief' && <Headset />}
       {card.signature && <Signature sig={card.signature} />}
     </div>
   );

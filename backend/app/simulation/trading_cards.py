@@ -36,7 +36,7 @@ MIN_STARTS = 10             # for a driver's own card in a finished season
 KINDS = ("base", "lower", "team", "pole", "win", "exh", "moment", "mile", "mpd", "champ", "lchamp", "hof", "paint") + card_sets.KINDS
 RARITY = {"paint": 1, "base": 0, "lower": 0, "team": 1, "pole": 2, "moment": 2, "exh": 3, "win": 3, "lchamp": 3, "mile": 4, "mpd": 4, "hof": 4, "champ": 5,
           "maker": 1, "throw": 2, "patriot": 1, "prospect": 2, "home": 2, "fam": 3, "final": 3, "journey": 3, "rivals": 3, "upset": 3, "king": 4, "dynasty": 4, "record": 5, "jewels": 5,
-          "college": 2, "breakout": 3, "comeback": 3, "track": 1}
+          "college": 2, "breakout": 3, "comeback": 3, "track": 1, "chief": 3}
 LOWER_SERIES = ("national", "truck", "arca")   # every full-time driver gets a card; other series, their champion
 
 # Special versions: {finish: (chance a pulled card is one, how many exist, times its value, and plus)}.
@@ -153,7 +153,7 @@ def award_race_pack(race_index):
     race = engine.race_history[race_index] if race_index < len(engine.race_history) else None
     name = (race or {}).get("race_name") or f"Race {race_index + 1}"
     pack = {"y": engine.current_year, "r": race_index + 1, "label": f"{engine.current_year} {name}"}
-    if any(p.get("y") == pack["y"] and p.get("r") == pack["r"] for p in tc["packs"]):
+    if any(p.get("y") == pack["y"] and p.get("r") == pack["r"] and not p.get("pick") for p in tc["packs"]):
         return
     if engine.is_crown_jewel_race(name):
         pack["big"] = True
@@ -223,6 +223,18 @@ def finish_of(ref):
     return (name, int(n or 0)) if name in FINISHES else (None, 0)
 
 
+def number_worth(finish, n):
+    """How much more a numbered card is worth for its number: number 1 goes
+    for three times what the last one does."""
+    copies = FINISHES[finish][1]
+    return 1 + 2 * (1 / n - 1 / copies) / (1 - 1 / copies) if copies and n else 1
+
+
+def _average_number_worth(finish):
+    copies = FINISHES[finish][1]
+    return sum(number_worth(finish, n) for n in range(1, copies + 1)) / copies if copies else 1
+
+
 def _finished(ref, owned):
     """Now and then the card pulled is a special version of itself."""
     roll = _rng.random()
@@ -247,10 +259,14 @@ def add_card(ref, owned=None):
     owned_map() as `owned` when adding many.)"""
     owned = owned_map() if owned is None else owned
     mine = owned.get(_key(ref))
+    # (when it came, counting up: the binder's Newest Cards)
+    tc = case()
+    tc["count"] = tc.get("count", 0) + 1
     if mine:
         mine["n"] += 1
+        mine["o"] = tc["count"]
         return False
-    new = {**{k: v for k, v in ref.items() if v}, "n": 1, "got": engine.current_year}
+    new = {**{k: v for k, v in ref.items() if v}, "n": 1, "got": engine.current_year, "o": tc["count"]}
     case()["cards"].append(new)
     owned[_key(ref)] = new
     return True
@@ -756,10 +772,10 @@ def value(ref, year=None):
     """What a collector would pay for it (in the given season; now)."""
     year = engine.current_year if year is None else year
     kind = ref["k"]
-    finish, _n = finish_of(ref)
+    finish, number = finish_of(ref)
     if finish:
         _chance, _copies, times, plus = FINISHES[finish]
-        return round(value(plain(ref), year) * times + plus, 2)
+        return round((value(plain(ref), year) * times + plus) * number_worth(finish, number), 2)
     if kind in card_sets.KINDS:
         price = _extra_value(ref, year)
     elif kind == "team":
@@ -824,6 +840,8 @@ def _extra_value(ref, year):
         return 0.6 + 0.08 * max(0, 11 - about.get("rank", 11)) + mine * 2.4
     if kind == "college":   # (like any young driver's: it's about who he turns into)
         return 0.6 + 0.35 * about.get("wins", 0) + (6 if about.get("champion") else 1.5 if about.get("conference_champion") else 0) + mine * 2.2
+    if kind == "chief":
+        return 1.5 + 0.5 * about.get("wins", 0) + (8 if about.get("champion") else 0) + 0.05 * about.get("career", 0) + mine * 0.5
     base, share = {"breakout": (3, 1.1), "comeback": (3, 1.0), "jewels": (20, 1.3), "record": (16, 0.9), "king": (5, 0.6), "final": (2, 0.8), "journey": (3, 0.9),
                    "upset": (3, 0.8), "throw": (1, 0.45), "patriot": (1, 0.45)}[kind]
     return base + mine * share
@@ -1016,6 +1034,9 @@ def _extra_card(ref, out):
                           "label": _TRACK_TYPE_NAMES.get(about.get("type"), "Oval")})
     elif kind == "college":
         out.update(cars=[about["car"]], sub=about["school"], right="National champion" if about["champion"] else f"{about['conference']} champion" if about["conference_champion"] and about.get("conference") else _plural(about["wins"], "win"))
+    elif kind == "chief":
+        out.update(name=about["name"], cars=[_car(name, year)], team=about["team"], drivers=[name], sub=f"{name}'s crew chief",
+                   right="Champion" if about["champion"] else _plural(about["wins"], "win"))
     elif kind in ("breakout", "comeback"):
         out.update(cars=[_car(name, year)], team=_season_row(name, year).get("team"), badge=f"+{about['gained']}",
                    sub=f"{_ordinal(about['was'])} to {_ordinal(about['place'])} in points", right=_plural(about["new"]["wins"], "win") if about["new"]["wins"] else "")
@@ -1133,6 +1154,9 @@ def _extra_back(ref):
         cup = sorted(int(y) for y in engine.driver_yearly_stats.get(name) or {})
         return [("School", about["school"]), ("Conference", about.get("conference") or "\u2014")] + ([("In points", _ordinal(about["place"]))] if about.get("place") else []) + \
             [("Starts", about["starts"]), ("Wins", about["wins"]), ("Top 10s", about["top10"])] + ([("Reached Cup", cup[0])] if cup and cup[0] > year else []), ""
+    if kind == "chief":
+        return [("Team", about["team"]), ("Driver", name), ("Races", about["races"]), ("Wins", about["wins"]), ("Points finish", _ordinal(about["place"]) if about.get("place") else "\u2014"),
+                ("Career wins", about["career"]), ("Championships", about["titles"])], f"{about['name']} won the {year} Cup Series championship." if about["champion"] else ""
     if kind in ("breakout", "comeback"):
         old, new = about["old"], about["new"]
         lines = [("In points", f"{_ordinal(about['was'])} to {_ordinal(about['place'])}"), ("Wins", f"{old['wins']} to {new['wins']}"),
@@ -1178,7 +1202,7 @@ TYPES = (("base", "Cup Drivers", ("base",)), ("lower", "National, Truck and ARCA
          ("exh", "Exhibitions", ("exh",)), ("moment", "Moments", ("moment",)), ("patriot", "Patriotic", ("patriot",)),
          ("throw", "Throwbacks", ("throw",)), ("prospect", "Top Prospects", ("prospect",)), ("college", "College Stars", ("college",)),
          ("track", "Tracks", ("track",)), ("breakout", "Breakout Seasons", ("breakout",)), ("comeback", "Comeback Seasons", ("comeback",)), ("maker", "Manufacturers", ("maker",)),
-         ("mpd", "Most Popular Drivers", ("mpd",)), ("hof", "Hall of Fame", ("hof",)), ("mile", "Milestones", ("mile",)),
+         ("chief", "Crew Chiefs", ("chief",)), ("mpd", "Most Popular Drivers", ("mpd",)), ("hof", "Hall of Fame", ("hof",)), ("mile", "Milestones", ("mile",)),
          ("record", "Record Breakers", ("record",)), ("jewels", "Crown Jewels", ("jewels",)), ("king", "Track Kings", ("king",)),
          ("dynasty", "Dynasties", ("dynasty",)), ("rivals", "Rivals", ("rivals",)), ("upset", "Upsets", ("upset",)),
          ("home", "Hometowns", ("home",)), ("fam", "Family Ties", ("fam",)), ("journey", "Career Journeys", ("journey",)),
@@ -1443,7 +1467,7 @@ SHOP_MARKUP = 1.20
 SHOP_CARDS = 6
 SHOP_ODDS = {"base": 22, "lower": 10, "team": 6, "win": 16, "moment": 9, "champ": 5, "lchamp": 4, "hof": 5, "pole": 5, "exh": 4, "mile": 3, "mpd": 2,
              "jewels": 1, "record": 1, "dynasty": 1, "king": 2, "final": 3, "journey": 3, "rivals": 2, "upset": 2, "home": 4, "fam": 3, "throw": 4, "patriot": 4, "prospect": 4, "maker": 2, "paint": 4,
-             "track": 5, "college": 3, "breakout": 2, "comeback": 2}
+             "track": 5, "college": 3, "breakout": 2, "comeback": 2, "chief": 3}
 SHOP_FINISH = 0.12          # how many are a special version
 SHOP_RACES = 4              # new stock every this many races
 PACK_MARKUP = 1.05
@@ -1452,7 +1476,7 @@ PACK_DISCOUNT = 0.5
 SLOT_ODDS = {"win": 0.06, "pole": 0.06, "team": 0.10, "maker": 0.03, "throw": 0.04, "patriot": 0.03, "prospect": 0.05, "track": 0.05, "base": 0.58}
 HIT_ODDS = {"champ": 0.06, "hof": 0.05, "mile": 0.03, "mpd": 0.02, "lchamp": 0.07, "moment": 0.15, "win": 0.19, "exh": 0.05, "pole": 0.05, "base": 0.06,
             "jewels": 0.01, "record": 0.02, "dynasty": 0.02, "king": 0.03, "final": 0.03, "journey": 0.03, "rivals": 0.02, "upset": 0.03,
-            "home": 0.05, "fam": 0.04, "throw": 0.02, "prospect": 0.02, "college": 0.03, "breakout": 0.03, "comeback": 0.03}
+            "home": 0.05, "fam": 0.04, "throw": 0.02, "prospect": 0.02, "college": 0.03, "breakout": 0.03, "comeback": 0.03, "chief": 0.03}
 BIG_HIT_ODDS = {**HIT_ODDS, "champ": 0.10, "hof": 0.08, "mile": 0.05, "win": 0.23, "jewels": 0.03, "record": 0.04, "king": 0.05, "dynasty": 0.04, "base": 0.02, "pole": 0.02, "throw": 0.01}   # after a crown jewel
 
 
@@ -1495,8 +1519,8 @@ def pack_price(year):
             odds = {k: p for k, p in odds.items() if k in average} or {spare: 1}
             return sum(p * average.get(k, average["base"]) for k, p in odds.items()) / sum(odds.values())
 
-        special = 1 + sum(chance * (times - 1) for chance, _n, times, _plus in FINISHES.values())
-        plus = PACK_SIZE * sum(chance * plus for chance, _n, _times, plus in FINISHES.values())
+        special = 1 + sum(f[0] * (f[2] * _average_number_worth(name) - 1) for name, f in FINISHES.items())
+        plus = PACK_SIZE * sum(f[0] * f[3] * _average_number_worth(name) for name, f in FINISHES.items())
         if year == LEGENDS:
             _price_cache["prices"][year] = _pack_cost(special * ((LEGENDS_PACK_CARDS - 1) * worth(LEGEND_SLOTS, "win") + worth(LEGEND_HIT, "champ")) + plus)
             return _price_cache["prices"][year]
@@ -1531,8 +1555,8 @@ def shop_packs():
     own = {y: pack_price(y) for y in seasons}   # (also adds up every season's cards)
     if _price_cache["shop"] is not None:
         return _price_cache["shop"]
-    special = 1 + sum(chance * (times - 1) for chance, _n, times, _plus in FINISHES.values())
-    plus = sum(chance * p for chance, _n, _times, p in FINISHES.values())
+    special = 1 + sum(f[0] * (f[2] * _average_number_worth(name) - 1) for name, f in FINISHES.items())
+    plus = sum(f[0] * f[3] * _average_number_worth(name) for name, f in FINISHES.items())
     cost = lambda average: _pack_cost(PACK_SIZE * (average * special + plus))
     averages = {}   # {type: {season: (average value, how many)}}
     for y in seasons:
@@ -1700,11 +1724,28 @@ def status():
     return {"on": bool(is_on()), "packs": packs_waiting() if is_on() else 0}
 
 
+COLLECTION_GOALS = (10_000, 50_000, 100_000)
+
+
+def reached_goals():
+    """{collection value: [season, races run]} for each one the user's cards
+    have been worth: kept once reached, even if the cards are sold."""
+    tc = case()
+    goals = tc.setdefault("goals", {})
+    if len(goals) < len(COLLECTION_GOALS):
+        worth = sum(value(c) * c["n"] for c in tc["cards"])
+        for goal in COLLECTION_GOALS:
+            if worth >= goal and str(goal) not in goals:
+                goals[str(goal)] = [engine.current_year, sum(1 for r in _races(engine.current_year) if r)]
+    return goals
+
+
 def overview():
     """The Trading Cards page: packs waiting, every season's set and how
     much of it is owned."""
     award_exhibition_packs()
     tc = case()
+    reached_goals()
     owned = owned_map()
     years = finished_seasons() + ([engine.current_year] if engine.current_year not in finished_seasons() else [])
     mine, legends = {}, {_key(r) for r in _legend_refs()}
@@ -1736,6 +1777,9 @@ def set_cards(year):
 def my_cards(driver=None, team=None):
     """Owned cards (of one driver, or one team), most valuable first."""
     cards = _render(case()["cards"])
+    came = {card_id(c): (c.get("o") or 0, i) for i, c in enumerate(case()["cards"])}
+    for i, c in enumerate(sorted(cards, key=lambda c: came.get(c["id"]) or (0, 0))):
+        c["order"] = i
     if driver:
         cards = [c for c in cards if driver == c["driver"] or driver in (c.get("drivers") or [])]
     if team:

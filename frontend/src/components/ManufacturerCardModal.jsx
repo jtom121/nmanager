@@ -97,7 +97,7 @@ export default function ManufacturerCardModal({ manufacturer, onClose, onOpenDri
               <div>
                 <div className="section-heading">CURRENT TEAMS</div>
                 <ul className="list-clean">
-                  {[...mfr.current_teams].sort((a, b) => a.team.localeCompare(b.team)).map((t, i) => (
+                  {[...mfr.current_teams].sort((a, b) => (b.car_rating || 0) - (a.car_rating || 0) || a.team.localeCompare(b.team)).map((t, i) => (
                     <li key={i}>
                       <TeamNameLink name={t.team} onOpen={onOpenTeam} />{t.is_player && <span className="gold"> (you)</span>}
                       {' '}<StarRating value={t.car_rating} />
