@@ -341,6 +341,8 @@ export const api = {
   recreateTeam: (teamName, carNumber, numberColors, manufacturer) =>
     post('/api/team/recreate', { team_name: teamName, car_number: carNumber, number_colors: numberColors, manufacturer }),
   documentary: (year) => get(`/api/history/documentary${year ? `?year=${year}` : ''}`),
+  leagueEvolution: () => get('/api/league-evolution'),
+  updateLeagueEvolution: (changes) => post('/api/league-evolution', { changes }),
   pickem: () => get('/api/pickem'),
   lockPicks: (win, longshot) => post('/api/pickem', { win, longshot }),
   takeoverOptions: () => get('/api/team/takeover'),

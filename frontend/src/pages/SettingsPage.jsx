@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { ErrorBox } from '../components/Common';
 import { useGame } from '../GameContext';
+import LeagueEvolution from '../components/LeagueEvolution';
 import { getSettings, saveSettings, resetSetting, TEXT_SIZES, BG_COLORS, TEXT_COLORS, HEADING_COLORS, HEADING_FONTS, TEXT_FONTS } from '../settings';
 
 function ExportLeaguePanel() {
@@ -437,6 +438,8 @@ export default function SettingsPage() {
           is a game setting, so it applies wherever you play.
         </p>
       </div>
+
+      <LeagueEvolution />
 
       <WatchRacesPanel />
       <NextWeekendPanel />

@@ -3422,6 +3422,8 @@ def api_run_silly_season():
     engine.player_people_season_end(completed_year)
     engine.resolve_poach_deals()
     engine.resolve_manufacturer_switch()
+    from . import evolution
+    evolution.before_offseason()   # (field size, charters, series, if the league lets them change)
     player_seats = engine.snapshot_player_seats()
     engine.offseason()
     engine.restore_player_seats(player_seats)

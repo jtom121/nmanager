@@ -36,7 +36,7 @@ from app import db
 from app.simulation import state
 from app.simulation import engine
 from app.simulation import api_adapters as api
-from app.simulation import collectibles, crew_chiefs, documentary, driver_stats, pickem, takeover, trading_cards, trophies
+from app.simulation import collectibles, crew_chiefs, documentary, driver_stats, evolution, pickem, takeover, trading_cards, trophies
 
 app = FastAPI(title="NManager API")
 
@@ -3250,6 +3250,31 @@ def update_commissioner_rules(req: CommissionerRulesRequest):
             raise HTTPException(status_code=400, detail=error)
         CURRENT_STATE = dump_state_keeping_race_weekend()
     return result
+
+
+class EvolutionRequest(BaseModel):
+    changes: dict
+
+
+@app.get("/api/league-evolution")
+def league_evolution_settings():
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        return evolution.settings()
+
+
+@app.post("/api/league-evolution")
+def update_league_evolution(req: EvolutionRequest):
+    global CURRENT_STATE
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        error = evolution.update(req.changes or {})
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        CURRENT_STATE = dump_state_keeping_race_weekend()
+        return evolution.settings()
 
 
 class CommissionerFormatRequest(BaseModel):

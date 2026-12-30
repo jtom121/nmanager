@@ -2200,3 +2200,8 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .doc-credits > div:not(.doc-label){ display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 0.25rem 0; }
 .doc-credits > div:not(.doc-label) > :first-child{ text-align: right; }
 .doc-credits .doc-label{ text-align: center; margin-bottom: 0.6rem; }
+.evolution-row{ display: flex; gap: 0.8rem; align-items: flex-start; padding: 0.7rem 0; border-top: 1px solid var(--panel-light); cursor: pointer; }
+.evolution-row input{ width: 1.25rem; height: 1.25rem; margin: 0.1rem 0 0; flex: none; accent-color: var(--gold); cursor: inherit; }
+.evolution-row b, .evolution-row .muted{ display: block; }
+.evolution-row .muted{ font-size: 0.9rem; margin-top: 0.15rem; }
+.evolution-row.off{ opacity: 0.55; cursor: default; }

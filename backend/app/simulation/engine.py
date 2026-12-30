@@ -17606,6 +17606,8 @@ def maybe_manufacturer_poaches_team():
 
 def process_manufacturers_with_zero_charters():
     """Officially remove any manufacturer that has lost all charters."""
+    if not evolves("manufacturers"):
+        return   # (evolution.keep_makes() finds it a team instead)
     active_manufacturers = {
         team_data.get("manufacturer")
         for team_data in teams
@@ -37295,6 +37297,8 @@ def add_new_team_directly_no_charter_system(new_team):
 
 
 def maybe_new_manufacturer_enters():
+    if not evolves("manufacturers"):
+        return None
     # Rare event: a new manufacturer arrives with one existing partner and one new chartered team.
     if random.uniform(0, 100) > 5 * car_gen_factor("new_mfr"):
         return None
@@ -37480,7 +37484,7 @@ def maybe_manufacturer_leaves_nascar():
     This can only happen if at least four manufacturers are active, so the Cup
     Series never falls below three competing manufacturers.
     """
-    if random.randint(1, 100) > 4:
+    if not evolves("manufacturers") or random.randint(1, 100) > 4:
         return None
 
     counts = get_active_manufacturer_counts()
@@ -37592,6 +37596,8 @@ def refresh_driver_makes_after_exits():
 
 def maybe_introduce_new_car_generation():
     global current_car_generation, current_car_generation_start_year
+    if not evolves("car_generations"):
+        return False
     # Only allow a new generation after the current generation has been used
     # for at least 10 seasons. Once eligible, there is a small yearly chance.
     next_season = current_year + 1
@@ -38647,6 +38653,15 @@ cup_crew_chiefs = {}
 DRIVER_RENAME_STATE_VARS.append("cup_crew_chiefs")
 
 
+# League Evolution Settings: what the offseason may change (see evolution.py).
+league_evolution = {}
+
+
+def evolves(key):
+    from . import evolution
+    return evolution.on(key)
+
+
 # Each season's biggest rivalry, for its documentary (see documentary.py).
 season_feuds = {}
 DRIVER_RENAME_STATE_VARS.append("season_feuds")
@@ -39104,6 +39119,9 @@ def offseason():
     global is_offseason_running
     current_offseason_events = []
     is_offseason_running = True
+    from . import evolution
+    evolution.tell()
+    makes_before = list(evolution.makes_now())
     # The College Series' season (who drove where) before anyone moves on.
     try:
         if college_def() and is_series_enabled(COLLEGE_KEY) and extra_series_has_raced(COLLEGE_KEY):
@@ -39419,6 +39437,7 @@ def offseason():
         cleanup_invalid_contract_extension_events()
         keep_promised_seats()
         settle_charter_count()
+        evolution.keep_makes(makes_before)
         # Absolute final guard: nothing after this should be able to leave an active
         # chartered seat blank. This catches charter vacancies created by late
         # scripted moves, duplicate-driver cleanup, or recap reconciliation.

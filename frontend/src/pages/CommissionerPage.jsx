@@ -1,3 +1,4 @@
+import LeagueEvolution from '../components/LeagueEvolution';
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo, refreshSeriesInfo } from '../api/useApiData';
@@ -49,44 +50,6 @@ function RulesPanel({ status, onRefresh }) {
       <div className="cta-row">
         <button className="cta" onClick={handleSave} disabled={busy}>{busy ? 'SAVING...' : 'SAVE RULES'}</button>
       </div>
-    </div>
-  );
-}
-
-// League tab: Silly Season on/off (the other league-wide formats live with
-// each series on the Series tab).
-function SillySeasonPanel({ status, onRefresh }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-  const on = status.silly_season_enabled;
-  const save = async (value) => {
-    setBusy(true); setError(null);
-    try { await api.updateCommissionerFormat({ silly_season_enabled: value }); await onRefresh(); }
-    catch (err) { setError(err); }
-    finally { setBusy(false); }
-  };
-  return (
-    <div className="box">
-      <div className="box-title">SILLY SEASON</div>
-      <div className="cta-row" style={{ marginBottom: '0.625rem' }}>
-        <button className={`nav-btn${on ? ' active' : ''}`} disabled={busy} onClick={() => !on && save(true)}>ON</button>
-        <button className={`nav-btn${!on ? ' active' : ''}`} disabled={busy} onClick={() => on && save(false)}>OFF</button>
-      </div>
-      {on ? (
-        <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-          Each offseason, the AI decides driver movement, prospect promotions and affiliations, manufacturer
-          changes, the charter market, and team closures/new entries.
-        </p>
-      ) : (
-        <p className="muted" style={{ marginTop: 0, marginBottom: 0 }}>
-          None of that happens automatically. Age-ups, contract-year countdowns, already-committed
-          retirements, and contract expirations still occur, but nobody gets moved, signed, promoted, or
-          reassigned by the AI. Instead of "Run Silly Season," the Offseason page shows "Customize Silly
-          Season" — completing the offseason and handing control to you, with the Editor's tools to make
-          whatever roster changes you want.
-        </p>
-      )}
-      <ErrorBox error={error} />
     </div>
   );
 }
@@ -1896,7 +1859,7 @@ export default function CommissionerPage() {
       {tab === 'Exhibitions' && <ExhibitionsPanel />}
       {tab === 'League' && (
         <>
-          <SillySeasonPanel status={status} onRefresh={refetch} />
+          <LeagueEvolution onChanged={refetch} />
           <RulesPanel status={status} onRefresh={refetch} />
           <AuditLogPanel />
         </>
