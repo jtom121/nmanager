@@ -16,7 +16,7 @@ This is the ONLY thing you need to run to play the game. It will, in order:
      point it shuts the server down cleanly.
 
 You should not need to look at or understand any of the code below to play
-the game -- just run this file (see README.txt for exactly how, on your
+the game -- just run this file (see PUBLISHING.txt for exactly how, on your
 operating system) and everything else happens automatically.
 """
 
@@ -78,7 +78,7 @@ def fail(message):
     print("=" * 64)
     print(message)
     print()
-    print("See README.txt for troubleshooting help, or share this message")
+    print("See PUBLISHING.txt for troubleshooting help, or share this message")
     print("if you're asking for help getting it fixed.")
     print()
     if IS_WINDOWS:

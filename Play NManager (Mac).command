@@ -4,7 +4,7 @@
 # NManager. It just runs play.py using whichever python3 is on your system.
 #
 # If double-clicking does nothing or shows a text editor instead of running
-# it, see README.txt -- you can also just open Terminal, drag this project
+# it, see PUBLISHING.txt -- you can also just open Terminal, drag this project
 # folder in, and type: python3 play.py
 
 cd "$(dirname "$0")"

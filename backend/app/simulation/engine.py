@@ -16378,8 +16378,11 @@ def expand_new_team_with_extra_charters(new_team):
             "entry_status": "chartered",
             "founded_year": current_year,
         })
-        note = (f"{new_team['name']} purchases a second charter (#{new_number}) from "
-                f"{seller_team['name']}, expanding to a multi-car operation.")
+        count = max(2, get_charter_count(new_team))
+        nth = {2: "second", 3: "third", 4: "fourth"}.get(count, "new")
+        size = {2: "two", 3: "three", 4: "four"}.get(count, str(count))
+        note = (f"{new_team['name']} purchases a {nth} charter (#{new_number}) from "
+                f"{seller_team['name']}, expanding to a {size}-car operation.")
         record_offseason_event("charter", note)
         charter_transfer_history.setdefault(current_year, []).append(note)
     trim_all_teams_to_four_cars()

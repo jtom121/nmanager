@@ -2,7 +2,7 @@
 REM Double-click this file to start NManager. It just runs play.py using
 REM whichever Python is on your system.
 REM
-REM If double-clicking does nothing, see README.txt -- you can also open
+REM If double-clicking does nothing, see PUBLISHING.txt -- you can also open
 REM Command Prompt, navigate into this project folder, and type: python play.py
 
 cd /d "%~dp0"

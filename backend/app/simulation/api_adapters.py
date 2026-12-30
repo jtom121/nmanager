@@ -5300,16 +5300,26 @@ def _recap_no_hash(text):
 
 
 def _recap_split(text):
-    """(headline, detail): the first sentence and the rest."""
+    """(headline, detail): the first sentence and the rest. A period inside
+    a team's name ("Church Bros. Racing") doesn't end the sentence."""
     text = " ".join(_recap_no_hash(text).split())
-    parts = _re.split(r"(?<=[a-z0-9\)])\. (?=[A-Z0-9])", text, maxsplit=1)
+    dot = "\0"
+    for name in sorted((n for n in _get_all_known_team_names() if n and ". " in n), key=len, reverse=True):
+        # (Not the last period of a name that ends in one: that can also
+        # be the end of the sentence.)
+        text = text.replace(name, name[:-1].replace(".", dot) + name[-1])
+    # Teams the game no longer knows by name.
+    text = _re.sub(r"\b(Bros|Co|St|Mt|Ft|Dr|No)\. (?=[A-Z0-9])", lambda m: m.group(1) + dot + " ", text)
+    parts = _re.split(r"(?<=[a-z0-9\)])\.+ (?=[A-Z0-9])", text, maxsplit=1)
     head = parts[0].rstrip(".") + "."
-    return head, (parts[1].strip() if len(parts) > 1 else "")
+    detail = parts[1].strip() if len(parts) > 1 else ""
+    return head.replace(dot, "."), detail.replace(dot, ".")
 
 
 def _recap_last_name(name):
-    parts = [p for p in (name or "").split() if p not in ("Jr.", "Sr.", "II", "III", "IV")]
-    return parts[-1] if parts else (name or "")
+    """(Every use starts a sentence: "Van Gisbergen becomes...")"""
+    last = engine.get_driver_last_name(name or "")
+    return last[:1].upper() + last[1:]
 
 
 def _recap_plural(n, word):
@@ -5529,7 +5539,12 @@ def _recap_career_line(driver, crown_jewels):
     return ""
 
 
-def _recap_charter_card(text, lineups):
+_RECAP_ORDINALS = ("second", "third", "fourth")
+
+
+def _recap_charter_card(text, lineups, extra_charters=None):
+    """`extra_charters` counts each new team's extra charters so far in this
+    recap: older saves call every one of them the "second"."""
     t = " ".join(_recap_no_hash(text).split())
     head, detail, team, number = None, None, None, None
     m = _re.match(r"CHARTER SALE: (.+?) buys a charter for the (\w+) car\. (.+?) (?:shuts down|keeps) the (\w+)(?: car)? (.*)$", t)
@@ -5594,6 +5609,26 @@ def _recap_charter_card(text, lineups):
             team, number = m.group(2), m.group(3)
             head = f"{m.group(1)} buys a stake in {team}."
             detail = f"{_recap_last_name(m.group(1))} becomes a driver-owner, locked into the {number} car."
+    if head is None:
+        m = _re.match(r"(.+?) purchases a (\w+) charter \((\w+)\) from (.+), expanding to an? [\w-]+ operation\.$", t)
+        if m:
+            team, number = m.group(1), m.group(3)
+            nth = m.group(2)
+            if extra_charters is not None and nth in _RECAP_ORDINALS:
+                bought = extra_charters.get(team, 0)
+                nth = _RECAP_ORDINALS[min(max(bought, _RECAP_ORDINALS.index(nth)), 2)]
+                extra_charters[team] = bought + 1
+            head = f"{team} buys a {nth} charter."
+            detail = f"{m.group(4)} sells the charter, and it goes to the new {number} car."
+    if head is None:
+        m = _re.match(r"Retired star (.+?) starts (.+?), using (\w+) after purchasing a charter from (.+)$", t)
+        if m:
+            team, number = m.group(2), m.group(3)
+            head = f"Retired star {m.group(1)} starts {team}."
+            seller, rest = _recap_split(m.group(4))
+            detail = f"{seller[:-1]} sells the charter, and it goes to the new {number} car."
+            if rest:
+                detail += " " + rest
     if head is None:
         head, detail = _recap_split(text)
         m = _re.search(r"the (\w+) car", head)
@@ -5719,7 +5754,7 @@ def build_offseason_recap(year, events, recap):
             heir = _re.search(r"announces (.+?) will drive the", m.group(3))
             spot = seat_after.get(heir.group(1)) if heir else None
             if spot and int(m.group(2)) == year + 1:
-                detail += f" First, {_recap_last_name(heir.group(1))} drives the {spot[1]} car for {spot[0]} in {year + 1}."
+                detail += f" First, {engine.get_driver_last_name(heir.group(1))} drives the {spot[1]} car for {spot[0]} in {year + 1}."
             retirements.append({"driver": driver, "headline": f"{driver} announces {m.group(2)} will be {engine.get_pronoun(driver, 'possessive')} final season.",
                                 "detail": detail,
                                 "sort": (1, 0, driver), **_recap_last_number(driver, year)})
@@ -5885,7 +5920,8 @@ def build_offseason_recap(year, events, recap):
                       **_recap_car_badge(team, number, (after, before))})
 
     lineups = (after, before)
-    charter = [_recap_charter_card(ev.get("text"), lineups)
+    extra_charters = {}
+    charter = [_recap_charter_card(ev.get("text"), lineups, extra_charters)
                for ev in texts_by_cat.get("charter", []) + texts_by_cat.get("ownership", [])]
     manufacturer = [_recap_manufacturer_card(ev.get("text")) for ev in texts_by_cat.get("manufacturer", [])]
     development = [_recap_promotion_card(ev.get("text"), year) for ev in texts_by_cat.get("lower_series_promotion", [])
