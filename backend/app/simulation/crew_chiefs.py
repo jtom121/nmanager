@@ -491,7 +491,8 @@ def lost_to_player(cc):
 # by index): enough to add up his seasons from the saved results.
 
 def _log_race(cc, row):
-    rows = cc.setdefault("log", {}).setdefault(str(engine.current_year), [])
+    cc["log"] = cc.get("log") or {}
+    rows = cc["log"].setdefault(str(engine.current_year), [])
     where, at = [row["team"], str(row["number"]), row["driver"]], engine.current_race
     if rows and rows[-1][:3] == where and rows[-1][4] == at - 1:
         rows[-1][4] = at
@@ -517,10 +518,43 @@ def _spans(where, races):
     return out
 
 
+def _merged(rows):
+    """A season's log rows with every race in there once."""
+    races, order = {}, []
+    for team, car, driver, first, last in rows:
+        where = (team, str(car), driver)
+        if where not in races:
+            races[where] = set()
+            order.append(where)
+        races[where].update(range(first, last + 1))
+    return sorted((r for where in order for r in _spans(where, sorted(races[where]))), key=lambda r: r[3])
+
+
+def _clean_log():
+    """Once per league: before NMBeta 0.0.26.3, a pop-up that crashed left the
+    older seasons in everybody's log, and the next one added them again (576
+    starts in a season)."""
+    d = data()
+    if d.get("log_clean"):
+        return
+    for cc in [p[0] for p in everyone()] + d["retired"]:
+        for year, rows in (cc.get("log") or {}).items():
+            cc["log"][year] = _merged(rows or [])
+    d["log_clean"] = True
+    # A Hall of Famer's top tens were added up from it.
+    for h in engine.hall_of_fame_inductees:
+        bio = h.get("biography") or {}
+        if bio.get("crew_chief"):
+            cc = next((c for c in d["retired"] if c.get("name") == h.get("driver")), None)
+            if cc:
+                bio["top10"] = seasons_of(cc)[1]["top10"]
+
+
 def _fill_log():
     """Once per league: the seasons from before the log was kept, worked out
     from his stints and the results. The chief who finished the season on a
     car gets its last races; one who was replaced, the ones before those."""
+    _clean_log()
     d = data()
     if d.get("log_filled"):
         return
@@ -534,6 +568,7 @@ def _fill_log():
             for r in race.get("results") or []:
                 raced.setdefault((year, r.get("team"), str(r.get("number")), r.get("driver")), []).append(at)
     ended = {(int(y), r[0], r[2], str(r[3]), r[4]): r[5] for y, rows in d["seasons"].items() for r in rows or []}
+    todo = []   # (written down all at once, so an error can't leave it half done)
     for cc in [p[0] for p in everyone()] + d["retired"]:
         found = {}
         now = on_car(*next(((p[1], p[2]) for p in everyone() if p[0] is cc and p[1]), (None, None)))
@@ -555,11 +590,13 @@ def _fill_log():
                 else:
                     races = races[-n:] if n else []
                 found.setdefault(str(y), []).extend(_spans(where, races))
+        todo.append((cc, found))
+    for cc, found in todo:
         # (one who retired before the log was filled in has an empty one)
         log = cc["log"] = cc.get("log") or {}
         for y, rows in found.items():
             if rows:
-                log[y] = sorted(rows + (log.get(y) or []), key=lambda r: r[3])
+                log[y] = _merged(rows + (log.get(y) or []))
     d["log_filled"] = True
 
 

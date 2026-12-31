@@ -68,7 +68,7 @@ export function CrewChiefProfile({ id, inDriver = false, onOpenDriver, onOpenTea
         </div>
       </div>
       {c.yearly_stats.length > 0 && <ExpandStatsButton extra={{ open: more, toggle: () => setMore(!more) }} />}
-      <CupYearlyStats driver={{ career_totals: c.totals, yearly_stats: c.yearly_stats, stages_enabled: c.stages_enabled }} title={`CREW CHIEF STATS SINCE ${c.since}`}
+      <CupYearlyStats driver={{ career_totals: c.totals, yearly_stats: c.yearly_stats, stages_enabled: c.stages_enabled }} title="CREW CHIEF STATS"
         extra={{ on: more }} onOpenTeam={onOpenTeam} driverCell={(name) => <Link name={name} onOpen={onOpenDriver} />} />
       {c.yearly_stats.length === 0 && <p className="muted">No races as a Cup crew chief yet.</p>}
     </div>

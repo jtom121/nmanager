@@ -2,7 +2,7 @@ import React from 'react';
 
 const SITE = 'https://jtom121.github.io/nmanager/';
 
-/** Whose game this is and where the real one lives (Welcome screen and Settings). */
+/** Whose game this is and where the real one lives (at the bottom of Settings). */
 export default function OwnerNotice() {
   return (
     <p className="muted" style={{ fontSize: '0.85rem' }}>
