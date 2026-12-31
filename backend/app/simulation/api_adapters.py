@@ -15151,18 +15151,24 @@ def api_college(name):
     # History: titles, conference titles, wins and the drivers who raced here.
     history = engine.college_history()
     titles, conf_titles, alumni = [], [], {}
-    for y, rec in sorted(history.items()):
-        college_of = rec.get("college_of") or {}
+    for y, college_of in sorted(engine.college_rosters().items()):
         for d, col in college_of.items():
             if col == name:
                 alumni.setdefault(d, []).append(int(y))
+    # Somebody whose record says he went here, but no season does.
+    for p in list(engine.prospects) + list(engine.drivers) + list(engine.retired_drivers_history):
+        if p.get("former_college") == name:
+            alumni.setdefault(p["name"], [])
+    for y, rec in sorted(history.items()):
+        college_of = rec.get("college_of") or {}
         if rec.get("champion") and college_of.get(rec["champion"]) == name:
             titles.append({"year": int(y), "driver": rec["champion"]})
         for conf, d in (rec.get("conference_champions") or {}).items():
             if college_of.get(d) == name:
                 conf_titles.append({"year": int(y), "driver": d, "conference": conf})
     for p in engine.college_drivers(name):
-        alumni.setdefault(p["name"], []).append(year)
+        if year not in alumni.setdefault(p["name"], []):
+            alumni[p["name"]].append(year)
     wins = sum(int(n) for rec in history.values() for d, n in (rec.get("wins_of") or {}).items()
                if (rec.get("college_of") or {}).get(d) == name)
     if str(year) not in history:
@@ -15191,8 +15197,8 @@ def api_college(name):
         "name": c["name"], "conference": c.get("conference"), "location": c.get("location"),
         "home_track": c.get("home_track"), "colors": engine.college_colors(c),
         "drivers": drivers, "national_titles": titles, "conference_titles": conf_titles, "wins": wins,
-        "alumni": [{"driver": d, **badge(d), "years": f"{min(ys)}" + (f"-{max(ys)}" if max(ys) != min(ys) else ""),
-                    "now": where_now.get(d)} for d, ys in sorted(alumni.items(), key=lambda kv: (-max(kv[1]), kv[0]))],
+        "alumni": [{"driver": d, **badge(d), "years": (f"{min(ys)}" + (f"-{max(ys)}" if max(ys) != min(ys) else "")) if ys else "-",
+                    "now": where_now.get(d)} for d, ys in sorted(alumni.items(), key=lambda kv: (-max(kv[1], default=0), kv[0]))],
     }, None
 
 
@@ -15252,7 +15258,7 @@ def api_set_college_settings(data):
                     col["conference"] = confs[0]
             d["conferences"] = confs
         if "colleges" in data:
-            out, seen = [], set()
+            out, seen, moved = [], set(), []
             for c in data["colleges"] or []:
                 name = " ".join(str(c.get("name") or "").split())[:30]
                 if not name:
@@ -15271,9 +15277,13 @@ def api_set_college_settings(data):
                             "bg": _hex(c.get("bg"), f"{name}'s background"), "fg": _hex(c.get("fg"), f"{name}'s number color")})
                 old = c.get("old_name")
                 if old and old != name:
-                    for p in engine.college_drivers(old):
-                        p["college"] = name
+                    moved.append((old, name))
             d["colleges"] = out
+            # (through a stand-in, in case two of them swapped names)
+            for i, (old, _name) in enumerate(moved):
+                engine.rename_college(old, f"\0{i}")
+            for i, (_old, name) in enumerate(moved):
+                engine.rename_college(f"\0{i}", name)
             given = {str(c.get("home_track") or "").strip(): c for c in data["colleges"] or []}
             for c in out:
                 tracks = d.setdefault("tracks", {})

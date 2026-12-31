@@ -53508,6 +53508,7 @@ def ensure_college_rosters():
             prospects.remove(p)
             add_retired_driver_record(p, reason="Stepped away from racing")
     st["full_time"][current_year] = sorted(p["name"] for p in college_drivers() if p.get("college"))
+    note_college_roster()
 
 
 def college_set_number_colors():
@@ -53593,6 +53594,77 @@ def college_driver_college_history(year):
     return rec.get("college_of") or {}
 
 
+def note_college_roster():
+    """This season's drivers and their colleges, written down while they're
+    there, so one who leaves before the season's over still counts."""
+    d = college_def()
+    if d:
+        d.setdefault("rosters", {}).setdefault(str(current_year), {}).update({p["name"]: p["college"] for p in college_drivers() if p.get("college")})
+
+
+def college_rosters():
+    """{year: {driver: college}}: everybody who's raced for a college. Someone
+    who raced but wasn't written down (he left partway through a season, or
+    it's from an older version) goes by the college on his record."""
+    d = college_def()
+    _find_renamed_colleges()
+    out = {str(y): {**((d.get("rosters") or {}).get(str(y)) or {}), **(rec.get("college_of") or {})} for y, rec in (d.get("history") or {}).items()}
+    for y, names in (d.get("rosters") or {}).items():
+        if str(y) not in out:
+            out[str(y)] = dict(names or {})
+    known = {}
+    for names in out.values():
+        known.update(names)
+    went = {}
+    for p in list(retired_drivers_history) + list(prospects) + list(drivers):
+        college = p.get("former_college") or p.get("college")
+        if p.get("name") and college:
+            went[p["name"]] = college
+    for y, table in lower_series_standings_dict(COLLEGE_KEY).items():
+        for name, row in (table or {}).items():
+            if (row or {}).get("starts") and name not in out.get(str(y), {}):
+                college = went.get(name) or known.get(name)
+                if college:
+                    out.setdefault(str(y), {})[name] = college
+    return out
+
+
+def _find_renamed_colleges():
+    """Before NMBeta 0.0.26.3, a renamed college left its history under the
+    old name. Its drivers went on to the new one, and the two never had a
+    season at the same time."""
+    d = college_def()
+    years = {int(y): rec.get("college_of") or {} for y, rec in (d.get("history") or {}).items()}
+    years[max(years, default=current_year) + 1] = {p["name"]: p["college"] for p in college_drivers() if p.get("college")}
+    now, seen = {c.get("name") for c in college_list()}, {}
+    for y, names in years.items():
+        for college in names.values():
+            seen.setdefault(college, set()).add(y)
+    for old in [c for c in seen if c and c not in now]:
+        last = max(seen[old])
+        after = {years.get(last + 1, {}).get(n) for n, c in years[last].items() if c == old} - {None, old}
+        if len(after) == 1:
+            new = after.pop()
+            if new in now and min(seen.get(new) or {0}) == last + 1:
+                rename_college(old, new)
+
+
+def rename_college(old, new):
+    """A college with a new name keeps its drivers and its history."""
+    for p in list(prospects) + list(drivers) + list(retired_drivers_history):
+        for key in ("college", "former_college"):
+            if p.get(key) == old:
+                p[key] = new
+    d = college_def()
+    for names in list((d.get("rosters") or {}).values()) + [rec.get("college_of") for rec in (d.get("history") or {}).values()]:
+        for name, college in (names or {}).items():
+            if college == old:
+                names[name] = new
+    for rec in (d.get("history") or {}).values():
+        if rec.get("champion_college") == old:
+            rec["champion_college"] = new
+
+
 def record_college_season():
     """At the season's end: who drove for whom, the conference champions
     and the national champion (for history, college pages and news)."""
@@ -53601,7 +53673,7 @@ def record_college_season():
         return
     hist = d.setdefault("history", {})
     rec = hist.setdefault(str(current_year), {})
-    rec["college_of"] = {**(rec.get("college_of") or {}),
+    rec["college_of"] = {**((d.get("rosters") or {}).get(str(current_year)) or {}), **(rec.get("college_of") or {}),
                          **{p["name"]: p.get("college") for p in college_drivers() if p.get("college")}}
     rec["conference_of"] = {**(rec.get("conference_of") or {}),
                             **{p["name"]: (college_by_name(p.get("college")) or {}).get("conference")

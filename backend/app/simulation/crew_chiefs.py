@@ -555,7 +555,8 @@ def _fill_log():
                 else:
                     races = races[-n:] if n else []
                 found.setdefault(str(y), []).extend(_spans(where, races))
-        log = cc.setdefault("log", {})
+        # (one who retired before the log was filled in has an empty one)
+        log = cc["log"] = cc.get("log") or {}
         for y, rows in found.items():
             if rows:
                 log[y] = sorted(rows + (log.get(y) or []), key=lambda r: r[3])

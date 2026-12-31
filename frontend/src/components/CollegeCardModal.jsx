@@ -93,8 +93,8 @@ export default function CollegeCardModal({ college, onClose, onOpenDriver }) {
 
             {c.alumni.length > 0 && (
               <div>
-                <div className="section-heading">DRIVERS IN COLLEGE HISTORY</div>
-                <div className="table-scroll" style={{ maxHeight: '16rem', overflowY: 'auto' }}>
+                <div className="section-heading">DRIVERS IN COLLEGE HISTORY ({c.alumni.length})</div>
+                <div className="table-scroll">
                   <SortTable>
                     <thead><tr><th>Driver</th><th>Years</th><th>Now</th></tr></thead>
                     <tbody>
