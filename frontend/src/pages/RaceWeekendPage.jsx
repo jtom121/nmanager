@@ -2,7 +2,7 @@ import { TrackOutline } from '../components/TrackOutline';
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
-import { useApiData, useSeriesInfo } from '../api/useApiData';
+import { useApiData, useSeriesInfo, seriesName } from '../api/useApiData';
 import { useGame } from '../GameContext';
 import { Loading, ErrorBox, OpenCarDot } from '../components/Common';
 import { DriverNameLink, ChaseDriversContext } from '../components/DriverCardModal';
@@ -78,7 +78,7 @@ export function EntryListView({ data, openDriver, openTeam, cupTitle }) {
     <div>
       {lowerLists.length > 0 && (
         <div className="nav-row" style={{ marginBottom: '1rem' }}>
-          <button className={`nav-btn${series === 'cup' ? ' active' : ''}`} onClick={() => setSeries('cup')}>Cup Series</button>
+          <button className={`nav-btn${series === 'cup' ? ' active' : ''}`} onClick={() => setSeries('cup')}>{seriesName('cup')}</button>
           {lowerLists.map((l) => (
             <button key={l.series} className={`nav-btn${series === l.series ? ' active' : ''}`} onClick={() => setSeries(l.series)}>
               {l.label}

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../../api/client';
-import { useApiData, useSeriesInfo } from '../../api/useApiData';
+import { useApiData, useSeriesInfo, seriesName } from '../../api/useApiData';
 import { Loading, ErrorBox, EmptyState } from '../../components/Common';
 import { DriverNameLink } from '../../components/DriverCardModal';
 import { TeamNameLink } from '../../components/TeamCardModal';
@@ -16,6 +16,7 @@ import { SpecialEventResultsModal } from '../../components/SpecialEvents';
 import { ManufacturerNameLink } from '../../components/ManufacturerCardModal';
 import StartingLineupButton from '../../components/StartingLineup';
 import SortTable from '../../components/SortTable';
+import Rivalries from '../../components/Rivalries';
 
 const MISC_TABS = [
   // Win-related records
@@ -37,6 +38,7 @@ const MISC_TABS = [
   'Most Dominant Races',
   'Most Wins (Season)',
   // On-track incidents/drama
+  'Rivalry Tracker',
   'Photo Finishes',
   'Flips',
   'Injuries',
@@ -1100,7 +1102,7 @@ function SixDegrees() {
   React.useEffect(() => { find(); }, []);
   if (error && !data) return <ErrorBox error={error} onRetry={() => find()} />;
   if (!data) return <Loading />;
-  if (!data.drivers.length) return <EmptyState>No Cup Series drivers yet.</EmptyState>;
+  if (!data.drivers.length) return <EmptyState>No {seriesName('cup')} drivers yet.</EmptyState>;
   const steps = data.chain ? data.chain.length - 1 : null;
   const reach = data.reach;
   return (
@@ -1162,7 +1164,7 @@ function FemaleDrivers() {
   const { openDriver, openTeam, Modals } = useNameCardModals();
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
-  if (!data || data.length === 0) return <EmptyState>No female drivers have raced in the Cup Series yet.</EmptyState>;
+  if (!data || data.length === 0) return <EmptyState>No female drivers have raced in the {seriesName('cup')} yet.</EmptyState>;
   return (
     <div className="table-scroll">
       <SortTable>
@@ -1378,7 +1380,7 @@ function OtherFormatChampions() {
   const { openDriver, Modals } = useNameCardModals();
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} />;
-  if (!data || data.rows.length === 0) return <EmptyState>No Cup Series season has finished yet.</EmptyState>;
+  if (!data || data.rows.length === 0) return <EmptyState>No {seriesName('cup')} season has finished yet.</EmptyState>;
   const cell = (c, champ) => (c ? (
     <span style={{ whiteSpace: 'nowrap' }}>
       <NumberBadge number={c.number} colors={c.number_colors} driverName={c.driver} size="sm" />{' '}
@@ -1390,7 +1392,7 @@ function OtherFormatChampions() {
   return (
     <div>
       <p className="muted">
-        Each Cup Series title as it was won ({data.current_label}), and who would have won it under the other two formats, replayed from that season's results. * = a different champion.
+        Each {seriesName('cup')} title as it was won ({data.current_label}), and who would have won it under the other two formats, replayed from that season's results. * = a different champion.
       </p>
       <p className="muted">
         {data.formats.map((f) => `${f.label}: ${f.note} (${diff(f)} different of ${data.rows.length})`).join(' · ')}
@@ -2065,6 +2067,7 @@ function DefunctSeries() {
 }
 
 const MISC_COMPONENTS = {
+  'Rivalry Tracker': Rivalries,
   'Flips': Flips,
   'Photo Finishes': PhotoFinishes,
   'Injuries': Injuries,

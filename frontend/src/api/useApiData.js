@@ -83,6 +83,9 @@ export function refreshSeriesInfo() {
   return seriesInflight;
 }
 
+/** The player's name for a series, for a line of text (no need to redraw when it changes). */
+export const seriesName = (key) => seriesCache?.series?.find((row) => row.key === key)?.name || SERIES_DEFAULT_NAMES[key] || key;
+
 export function useSeriesInfo() {
   const [info, setInfo] = useState(seriesCache);
   useEffect(() => {

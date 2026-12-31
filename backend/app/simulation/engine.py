@@ -1975,6 +1975,9 @@ crown_jewel_race_names = list(DEFAULT_CROWN_JEWEL_RACE_NAMES)
 TALLADEGA_CROWN_JEWEL_YEARS = (1970, 1993)
 TALLADEGA_CROWN_JEWEL_RACE = "Talladega 500"
 
+# False in a league created without real-life history (real_history.py).
+real_history = True
+
 HOF_HISTORICAL_CLASSES = [
     {"year": 2010, "driver": "Dale Earnhardt", "biography": {
         "teams": [("Rod Osterlund Racing", "1979–1981"), ("Richard Childress Racing", "1981"), ("Bud Moore Engineering", "1982–1983"), ("Richard Childress Racing", "1984–2001")],
@@ -12120,7 +12123,7 @@ ROSTER_2027_TRUCK = [
     ('22', 'Josh Reaume', None),
     ('33', 'Frankie Muniz', None),
     ('34', 'Layne Riggs', 'Front Row Motorsports'),
-    ('38', 'Jake Garcia', 'Front Row Motorsports'),
+    ('38', 'Brad Keselowski', 'Front Row Motorsports'),
     ('44', 'Andres Perez de Lara', None),
     ('52', 'Stewart Friesen', None),
     ('77', 'Kasey Kahne', 'Spire Motorsports'),
@@ -12130,13 +12133,17 @@ ROSTER_2027_TRUCK = [
 ]
 
 # Daytona 500 week only: Jimmie Johnson's one start, in Legacy Motor Club's
-# fourth car. It runs #48 at Daytona (Hendrick's #48 runs #55 that week) and
+# fourth car, and Brad Keselowski's (a Truck Series regular that year) in Front
+# Row's #36, which Layne Riggs has the rest of the season. Legacy's runs #48 at Daytona (Hendrick's #48 runs #55 that week) and
 # becomes the #13 afterwards; Johnson retires after the 500.
 DAYTONA_2027_SPECIAL_ENTRIES = [
     # (team, Daytona number, number after the 500, driver, retires after the 500)
     ("Hendrick Motorsports", "55", "48", "Alex Bowman", False),
     ("Legacy Motor Club", "48", "13", "Jimmie Johnson", True),
+    ("Front Row Motorsports", "36", "36", "Brad Keselowski", False),
 ]
+# Who gets the car back once the 500's over: {(team, number after): driver}.
+DAYTONA_2027_REGULARS = {("Front Row Motorsports", "36"): "Layne Riggs"}
 DAYTONA_2027_SPECIAL_YEAR = 2027
 
 # Drivers new to the game in 2027. Age = 2027 minus birth year; ratings from
@@ -12240,7 +12247,7 @@ ARCA_DRIVERS_2027 = [
 ]
 
 # Retired before the 2027 season: {name: reason}.
-RETIRED_BEFORE_2027 = {"Brad Keselowski": "Retired after 2026"}
+RETIRED_BEFORE_2027 = {}
 # Filled in below with each of those drivers' records (2026 age), so a new
 # league can list them among retired drivers (record_opening_roster_retirements()).
 RETIRED_BEFORE_2027_RECORDS = []
@@ -12351,6 +12358,14 @@ def _open_2027_driver_pools():
         else:
             record.setdefault("cup_veteran", True)
         record.setdefault("contract_years", random.randint(1, 4))
+
+    # Brad Keselowski gave up his full-time Cup ride after 2026 and races a
+    # truck (and the Daytona 500, see DAYTONA_2027_SPECIAL_ENTRIES).
+    keselowski = by_name.get("Brad Keselowski")
+    if keselowski:
+        keselowski["done_full_time"] = True
+        for key in ("skill",) + RATED_TRACK_KEYS:
+            keselowski[key] -= 7   # (19th in points and no wins in his last Cup season)
 
     # New drivers: lower-series regulars, on the free-agent market like
     # every other lower-series driver 25 and over.
@@ -12487,7 +12502,7 @@ PRE_2026_CUP_CAREER_STATS = {
     
     "Ricky Stenhouse Jr.": {"starts": 472, "wins": 4, "top5": 26, "top10": 63, "laps_led": 597, "dnqs": 1, "championships": 0},
     
-    "Austin Dillon": {"starts": 440, "wins": 5, "top5": 25, "top10": 80, "laps_led": 800, "dnqs": 0, "championships": 0},
+    "Austin Dillon": {"starts": 440, "wins": 6, "top5": 25, "top10": 80, "laps_led": 800, "dnqs": 0, "championships": 0},
     
     "Todd Gilliland": {"starts": 144, "wins": 0, "top5": 2, "top10": 15, "laps_led": 164, "dnqs": 0, "championships": 0},
     
@@ -12554,7 +12569,7 @@ LATE_CUP_CAREER_SEEDS = ("Kasey Kahne",)
 
 # Real drivers whose Cup wins from before the league were wrong in older
 # versions: {name: (was, is)}.
-CAREER_WIN_FIXES = {"Chris Buescher": (5, 6)}
+CAREER_WIN_FIXES = {"Chris Buescher": (5, 6), "Austin Dillon": (5, 6)}
 
 
 def fix_real_career_wins():
@@ -12848,6 +12863,8 @@ def is_real_life_history_year(year):
     """A season shown from real life in NASCAR History: before the league's
     first simulated season (2027 for leagues opening with the 2027 rosters,
     2026 for older ones) and not simulated."""
+    if not real_history:
+        return False
     first_sim_year = globals().get("opening_roster_year") or 2026
     return year < first_sim_year and year not in standings_history
 
@@ -13104,7 +13121,7 @@ def uses_real_2026_season():
     """Leagues that open with the 2027 rosters start after the real 2026
     season, so their real-life seeds include it; older saves (2026 rosters)
     play 2026 themselves."""
-    return uses_2027_opening_rosters()
+    return real_history and uses_2027_opening_rosters()
 
 
 def get_pre_2026_cup_stats(driver_name):
@@ -13226,44 +13243,92 @@ def ordinal(value):
 
 
 
-ALL_TIME_WINS_BASELINE = {
-    "Richard Petty": 200,
-    "David Pearson": 105,
-    "Jeff Gordon": 93,
-    "Bobby Allison": 85,
-    "Darrell Waltrip": 84,
-    "Jimmie Johnson": 83,
-    "Cale Yarborough": 83,
-    "Dale Earnhardt": 76,
-    "Kyle Busch": 63,
-    "Denny Hamlin": 60,
-    "Kevin Harvick": 60,
-    "Rusty Wallace": 55,
-    "Lee Petty": 54,
-    "Ned Jarrett": 50,
-    "Junior Johnson": 50,
-    "Tony Stewart": 49,
-    "Herb Thomas": 48,
-    "Buck Baker": 46,
-    "Bill Elliott": 44,
-    "Mark Martin": 40,
-    "Tim Flock": 39,
-    "Matt Kenseth": 39,
-    "Joey Logano": 37,
-    "Bobby Isaac": 37,
-    "Brad Keselowski": 36,
+# Every Cup Series winner and his career wins entering 2026 (the names under
+# each total). The real 2026 season's wins are added below.
+_WINS_ENTERING_2026 = {
+    200: ["Richard Petty"],
+    105: ["David Pearson"],
+    93: ["Jeff Gordon"],
+    85: ["Bobby Allison"],
+    84: ["Darrell Waltrip"],
+    83: ["Jimmie Johnson", "Cale Yarborough"],
+    76: ["Dale Earnhardt"],
+    63: ["Kyle Busch"],
+    60: ["Denny Hamlin", "Kevin Harvick"],
+    55: ["Rusty Wallace"],
+    54: ["Lee Petty"],
+    50: ["Ned Jarrett", "Junior Johnson"],
+    49: ["Tony Stewart"],
+    48: ["Herb Thomas"],
+    46: ["Buck Baker"],
+    44: ["Bill Elliott"],
+    40: ["Mark Martin"],
+    39: ["Tim Flock", "Matt Kenseth"],
+    37: ["Joey Logano", "Bobby Isaac"],
+    36: ["Brad Keselowski"],
+    34: ["Kurt Busch", "Martin Truex Jr."],
+    33: ["Fireball Roberts"],
+    32: ["Kyle Larson", "Dale Jarrett"],
+    28: ["Carl Edwards", "Rex White"],
+    26: ["Dale Earnhardt Jr.", "Fred Lorenzen"],
+    25: ["Jim Paschal", "Joe Weatherly"],
+    23: ["Ricky Rudd"],
+    22: ["Terry Labonte"],
+    21: ["Chase Elliott", "Jeff Burton", "Bobby Labonte", "Benny Parsons", "Jack Smith"],
+    20: ["Speedy Thompson"],
+    19: ["Davey Allison", "Buddy Baker", "Greg Biffle", "Fonty Flock"],
+    18: ["Geoff Bodine", "Neil Bonnett", "Harry Gant", "Kasey Kahne", "Ryan Newman"],
+    17: ["Ryan Blaney", "Marvin Panch", "Curtis Turner"],
+    16: ["William Byron"],
+    15: ["Ernie Irvan"],
+    14: ["Dick Hutcherson", "LeeRoy Yarbrough"],
+    13: ["Christopher Bell", "Dick Rathmann", "Tim Richmond"],
+    10: ["Donnie Allison", "Clint Bowyer", "Sterling Marlin"],
+    9: ["Paul Goldsmith", "Cotton Owens", "Bob Welborn"],
+    8: ["Tyler Reddick", "Alex Bowman", "Kyle Petty"],
+    7: ["Darel Dieringer", "A.J. Foyt", "Jamie McMurray", "Jim Reed", "Marshall Teague"],
+    6: ["Shane van Gisbergen", "Chris Buescher", "Ross Chastain", "Austin Dillon"],
+    5: ["Chase Briscoe", "Ward Burton", "Dan Gurney", "Alan Kulwicki", "Tiny Lund", "Dave Marcis",
+        "Jeremy Mayfield", "Ralph Moody"],
+    4: ["Lloyd Dane", "Bob Flock", "Charlie Glotzbach", "Eddie Gray", "Bobby Hamilton", "Pete Hamilton",
+        "Parnelli Jones", "Hershel McGriff", "Joe Nemechek", "Eddie Pagan", "Ken Schrader", "Morgan Shepherd",
+        "Nelson Stacy", "Ricky Stenhouse Jr.", "Billy Wade", "Michael Waltrip", "Glen Wood"],
+    3: ["A.J. Allmendinger", "Aric Almirola", "Bill Blair", "Austin Cindric", "Robby Gordon", "Erik Jones",
+        "Dick Linder", "Frank Mundy", "Elliott Sadler", "Gwyn Staley", "Brian Vickers", "Bubba Wallace"],
+    2: ["Daniel Suarez", "Marcos Ambrose", "John Andretti", "Johnny Beauchamp", "Red Byron", "Derrike Cope",
+        "Ricky Craven", "Ray Elder", "James Hylton", "Bobby Johns", "Joe Lee Johnson", "Al Keller",
+        "Elmo Langley", "Danny Letner", "Michael McDowell", "Juan Pablo Montoya", "Billy Myers",
+        "Jimmy Pardue", "Steve Park", "Tom Pistone", "Marvin Porter", "David Ragan", "David Reutimann",
+        "Gober Sosebee", "Jimmy Spencer", "Emanuel Zervakis"],
+    1: ["Johnny Allen", "Bill Amick", "Mario Andretti", "Earl Balmer", "Trevor Bayne", "Johnny Benson Jr.",
+        "Josh Berry", "Brett Bodine", "Ron Bouchard", "Richard Brickhouse", "Dick Brooks", "Bob Burdick",
+        "Marvin Burke", "Harrison Burton", "Neil Cole", "Jim Cook", "Cole Custer", "Mark Donohue",
+        "Joe Eubanks", "Lou Figaro", "Jimmy Florian", "Larry Frank", "Danny Graves", "Royce Hagerty",
+        "Justin Haley", "Bobby Hillin Jr.", "Jim Hurtubise", "John Kieper", "Harold Kite", "Paul Lewis",
+        "Johnny Mantz", "Sam McQuagg", "Casey Mears", "Paul Menard", "Lloyd Moore", "Jerry Nadeau",
+        "Norm Nelson", "Bill Norton", "Phil Parsons", "Dick Passwater", "Lennie Pond", "Bill Rexford",
+        "Jody Ridley", "Shorty Rollins", "Jim Roper", "Earl Ross", "John Rostek", "Johnny Rutherford",
+        "Greg Sacks", "Leon Sales", "Frankie Schneider", "Wendell Scott", "Buddy Shuman", "Regan Smith",
+        "John Soares", "Lake Speed", "Chuck Stevenson", "Donald Thomas", "Tommy Thompson", "Art Watts",
+        "Danny Weinberg", "Jack White"],
 }
+ALL_TIME_WINS_BASELINE = {name: wins for wins, names in _WINS_ENTERING_2026.items() for name in names}
+
+# Real winners the player has renamed: {real name: his name in this league}.
+renamed_cup_winners = {}
 
 
 def get_all_time_wins_baseline():
     """ALL_TIME_WINS_BASELINE (wins entering 2026), plus the real 2026
     season's wins for leagues that open in 2027."""
-    if not uses_real_2026_season():
-        return ALL_TIME_WINS_BASELINE
     baseline = dict(ALL_TIME_WINS_BASELINE)
-    for name, season in CUP_STATS_2026.items():
-        if name in baseline and season.get("wins"):
-            baseline[name] += season["wins"]
+    if uses_real_2026_season():
+        for name, season in CUP_STATS_2026.items():
+            if season.get("wins"):
+                baseline[name] = baseline.get(name, 0) + season["wins"]
+    for real, name in renamed_cup_winners.items():
+        if real in baseline:
+            baseline[name] = max(baseline.pop(real), baseline.get(name, 0))
     return baseline
 
 
@@ -16094,8 +16159,9 @@ def meets_hof_criteria(driver_name, cup_wins, cup_titles, dev_titles, lower_wins
 def get_hof_ballot_candidates():
     """Return eligible HOF ballot candidates — retired drivers or seed candidates
     who meet the criteria (20+ Cup wins OR 1+ Cup championship OR 2+ dev
-    championships with more than 25 lower-series wins -- meets_hof_criteria())
-    and haven't been inducted yet."""
+    championships with more than 25 lower-series wins -- meets_hof_criteria()),
+    and retired crew chiefs with 40+ Cup wins, who
+    haven't been inducted yet."""
     already_inducted = {e["driver"] for e in hall_of_fame_inductees}
     candidates = []
     win_totals = all_lower_series_career_wins()
@@ -16135,6 +16201,21 @@ def get_hof_ballot_candidates():
             bio = build_driver_hof_biography(name, retired_record=retired)
             candidates.append({"driver": name, "biography": bio,
                                 "score": titles * 60 + wins * 5 + dev_champs * 15})
+
+    # Retired crew chiefs with 40 Cup wins. One who used to race goes in for
+    # both: what he won on the pit box is on the same plaque.
+    for name, bio in chief_hook("hof_candidates") or []:
+        if name in already_inducted:
+            continue
+        score = bio["titles"] * 60 + bio["wins"] * 5
+        known = next((c for c in candidates if c["driver"] == name), None)
+        if known:
+            known["score"] += score
+            continue
+        retired = retired_record_of(name)
+        if retired and (retired.get("stats") or {}).get("starts"):
+            bio = {**build_driver_hof_biography(name, retired_record=retired), "chief_wins": bio["wins"]}
+        candidates.append({"driver": name, "biography": bio, "score": score})
 
     candidates.sort(key=lambda c: -c["score"])
     return candidates
@@ -16434,6 +16515,8 @@ def add_sibling_co_owners(new_team, siblings):
     """List the founder's siblings as co-owners of the new team."""
     ensure_team_owners(new_team)
     for sibling in siblings:
+        if chief_hook("works_for_player", sibling):
+            continue
         add_team_owner(new_team, sibling)
         record_driver_team_ownership(sibling, new_team.get("name"), "co-founded")
 
@@ -16597,6 +16680,8 @@ def maybe_hof_driver_starts_team():
         induction_year = entry.get("year")
         if not name or induction_year is None:
             continue
+        if (entry.get("biography") or {}).get("crew_chief"):
+            continue
         if entry.get("pre_existing"):
             # A real-world historical Hall of Famer, seeded in at game
             # start -- not someone actually inducted during this save.
@@ -16726,6 +16811,8 @@ def get_retired_driver_current_age(name):
 
 
 def is_too_old_to_found_team(name):
+    if chief_hook("works_for_player", name):   # (a crew chief can't own a team too)
+        return True
     age = get_retired_driver_current_age(name)
     return age is not None and age > MAX_RETIRED_FOUNDER_AGE
 
@@ -17986,7 +18073,7 @@ def _open_2027_teams():
             # Same organization: its real-world history (titles, colors)
             # carries over under the new name.
             team_data["former_names"] = [old_name]
-        if team_data.get("driver_owner") in RETIRED_BEFORE_2027:
+        if team_data.get("driver_owner") in RETIRED_BEFORE_2027 or team_data.get("driver_owner") == "Brad Keselowski":
             team_data["driver_owner"] = None
     for name, info in NEW_CUP_TEAMS_2027.items():
         if not any(t["name"] == name for t in teams):
@@ -17997,7 +18084,10 @@ def _open_2027_teams():
     wanted = {}
     for number, driver, team_name, status in ROSTER_2027_CUP:
         wanted.setdefault(team_name, []).append((number, driver, status))
-    for team_name, number, _after, driver, _retires in DAYTONA_2027_SPECIAL_ENTRIES:
+    for team_name, number, after, driver, _retires in DAYTONA_2027_SPECIAL_ENTRIES:
+        regular = DAYTONA_2027_REGULARS.get((team_name, after))
+        if regular:
+            wanted[team_name] = [e for e in wanted.get(team_name, []) if e[1] != regular]
         if not any(driver == d for _n, d, _s in wanted.get(team_name, [])):
             wanted.setdefault(team_name, []).append((number, driver, "open"))
     drivers_by_name = {d["name"]: d for d in drivers}
@@ -18993,7 +19083,8 @@ def build_family_legacy_news():
     headline = random.choice(variations)
     son_team = news_prospect_team(prospect)
     article = [
-        f"They say NASCAR is a family sport, and soon the {_ln(son_name)}s might join the Petty, Earnhardt, Jarrett and Elliott families as one of its most iconic.",
+        f"They say NASCAR is a family sport, and soon the {_ln(son_name)}s might join the Petty, Earnhardt, Jarrett and Elliott families as one of its most iconic." if real_history
+        else f"They say NASCAR is a family sport, and the {_ln(son_name)}s are about to find out.",
         f"All eyes have been on {son_name} this season in the {series_name}" + (f" as {child_subj} competes for {son_team}." if son_team else ".") + (f" {news_lower_series_summary(son_name)}" if news_lower_series_summary(son_name) else ""),
         f"{father_full} talked this week about watching {son_name.split(' ')[0]} come up through the ranks.",
         f"\u201cIt\u2019s pretty surreal honestly. I remember taking {get_pronoun(son_name, 'object')} to the track in a go-kart and getting ice cream afterwards. I remember holding {get_pronoun(son_name, 'object')} on pit road before races. I\u2019m really proud of what {child_subj}\u2019s been able to do so far. {child_subj.capitalize()}\u2019s going to do great things.\u201d",
@@ -19546,7 +19637,7 @@ def build_rookie_of_year_battle_news(sorted_standings):
                     "The future of the NASCAR Cup Series is looking bright, " + leader_name + " and " + challenger_name + " might be the ones to lead the way.",
                     f"This year's top rookies are {leader_pos}{get_ordinal_suffix(leader_pos)} and {challenger_pos}{get_ordinal_suffix(challenger_pos)} in points, respectively, and can't seem to stay away from one another on the track.",
                     f"\u201cI've seen a lot of {leader_name} this year,\u201d {_ln(challenger['driver'])} told NASCAR News, \u201cI think we race each other a little harder knowing what's at stake. It's a good time.\u201d Both drivers are having strong rookie years, bringing some comparisons out of {_ln(leader['driver'])}.",
-                    f"\u201cEarnhardt and Labonte. Hamlin and Truex. Reddick and Bell. {_ln(leader['driver'])} and {_ln(challenger['driver'])}? Maybe.\u201d",
+                    f"\u201c{'Earnhardt and Labonte. Hamlin and Truex. Reddick and Bell. ' if real_history else ''}{_ln(leader['driver'])} and {_ln(challenger['driver'])}? Maybe.\u201d",
                 ]
             else:
                 article = [
@@ -24977,6 +25068,14 @@ def _rename_driver_everywhere(old_name, new_name):
     history_revision += 1
     if not old_name or not new_name or old_name == new_name:
         return
+    # The real all-time wins list follows him (and back again, if undone).
+    real = next((r for r, now in renamed_cup_winners.items() if now == old_name), None)
+    if real is None and old_name in get_all_time_wins_baseline():
+        real = old_name
+    if real:
+        renamed_cup_winners.pop(real, None)
+        if real != new_name:
+            renamed_cup_winners[real] = new_name
     ensure_personalities()
     # Most Popular Driver awards follow him too, real-life ones included.
     ensure_mpd_history()
@@ -34592,6 +34691,8 @@ def can_driver_sign_cup_seat(driver_data, allow_rare_under_21=True):
     """
     if not driver_data:
         return False
+    if driver_data.get("done_full_time"):   # (left full-time Cup racing on his own)
+        return False
     if is_driver_pending_retirement_successor(driver_data.get("name", "")):
         return False
     age = driver_data.get("age", 99)
@@ -36845,6 +36946,8 @@ def get_manufacturer_joined_year(manufacturer):
     otherwise the season it entered NASCAR in this league."""
     if manufacturer in MANUFACTURER_FIRST_CUP_YEAR:
         return MANUFACTURER_FIRST_CUP_YEAR[manufacturer]
+    if not real_history and manufacturer in ("Chevrolet", "Ford", "Dodge", "Toyota"):
+        return league_start_year
     raced = [int(y) for yearly in (team_manufacturer_history or {}).values()
              for y, make in yearly.items() if make == manufacturer and str(y).isdigit()]
     if raced:
@@ -37909,7 +38012,8 @@ def get_default_team_owners(team_data):
             if not any(x["name"] == o["name"] for x in owners):
                 owners.append(dict(o))
     for name in [team_data.get("name")] + list(team_data.get("former_names") or []):
-        add(get_real_owners_for_team_name(name))
+        gone = SCHEDULED_RENAME_OWNER_EXITS.get((name, team_data.get("name")), [])
+        add([o for o in get_real_owners_for_team_name(name) if o["name"] not in gone])
     merged = bool(team_data.get("merged_from"))
     for name in team_data.get("merged_from") or []:
         add([{"name": o["name"], "since": None} for o in get_real_owners_for_team_name(name)])
@@ -37927,6 +38031,10 @@ def ensure_team_owners(team_data=None):
     for t in ([team_data] if team_data is not None else teams):
         if t is None:
             continue
+        for old in t.get("former_names") or []:   # (Keselowski used to be kept on by mistake)
+            gone = SCHEDULED_RENAME_OWNER_EXITS.get((old, t.get("name")), [])
+            if gone and isinstance(t.get("owners"), list):
+                t["owners"] = [o for o in t["owners"] if o.get("name") not in gone]
         if not isinstance(t.get("owners"), list):
             t["owners"] = get_default_team_owners(t)
             t["owners_merge_checked"] = True
@@ -38452,6 +38560,20 @@ def apply_daytona_2027_special_changes():
             reason = f"Retired after the {year} Daytona 500" if league_start_year == year else "Retired"
             if retire_driver_after_special_start(driver_name, reason):
                 changed.append(f"{driver_name} retired")
+        regular = DAYTONA_2027_REGULARS.get((team_data.get("name"), str(after)))
+        if regular and entry and driver_name == entry[3]:
+            # The one-off's done: back to the car's regular, unless he's found
+            # a better ride since.
+            young = next((p for p in prospects if p.get("name") == regular), None)
+            if young and not get_driver_data(regular):   # (back in the prospects while he had no Cup car)
+                remove_promoted_driver_from_prospects(regular)
+                drivers.append(young)
+            free = get_driver_data(regular) is not None and get_seat_for_driver(regular) is None
+            seat["driver"] = regular if free else ""
+            if free and regular in free_agents:
+                free_agents.remove(regular)
+            if get_driver_data(driver_name) and driver_name not in free_agents:
+                free_agents.append(driver_name)
         record_number_color_history(seat.get("number"), seat.get("number_colors"))
         seat["number"] = int(after) if str(after).isdigit() and not str(after).startswith("0") else after
         seat.pop("owner_number", None)
@@ -53905,6 +54027,8 @@ def car_generations_overview():
         starts[8 + i] = y
     if cur not in starts:
         starts[cur] = current_car_generation_start_year
+    if not real_history:
+        starts = {g: max(y, league_start_year) for g, y in starts.items()}
     numbers = sorted(g for g in starts if g <= cur)
     for i, g in enumerate(numbers):
         start = starts[g]

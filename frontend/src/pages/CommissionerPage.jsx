@@ -1,7 +1,7 @@
 import LeagueEvolution from '../components/LeagueEvolution';
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
-import { useApiData, useSeriesInfo, refreshSeriesInfo } from '../api/useApiData';
+import { useApiData, useSeriesInfo, refreshSeriesInfo, seriesName } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
 import { useYearSort, sortByYear, YearSortToggle } from '../components/YearSort';
 import { ScheduleEditor } from './EditorPage';
@@ -562,9 +562,9 @@ function SeriesSettingsCard({ row, data, open, onToggle, onUpdate, onPopup }) {
         <SettingRow label="Promotes To">
           <select className="setting-select" value={st.promotion_dest || 'arca'}
             onChange={(e) => set({ promotion_dest: e.target.value })}>
-            <option value="arca">ARCA Series</option>
-            <option value="truck">Truck Series</option>
-            <option value="national">National Series</option>
+            <option value="arca">{seriesName('arca')}</option>
+            <option value="truck">{seriesName('truck')}</option>
+            <option value="national">{seriesName('national')}</option>
           </select>
         </SettingRow>
       )}
@@ -1789,7 +1789,7 @@ function MakeColors({ rows, busy, save }) {
         <div style={{ marginTop: '0.5rem', maxWidth: '26rem' }}>
           <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 0.4rem' }}>Each make's car color in the Manufacturers Challenge (from the next race on).</p>
           {active.map((r) => <MakeColor key={r.make} row={r} busy={busy} save={save} />)}
-          {others.length > 0 && <div className="muted" style={{ fontSize: '0.85rem', margin: '0.6rem 0 0.2rem' }}>Not in the Cup Series right now:</div>}
+          {others.length > 0 && <div className="muted" style={{ fontSize: '0.85rem', margin: '0.6rem 0 0.2rem' }}>Not in the {seriesName('cup')} right now:</div>}
           {others.map((r) => <MakeColor key={r.make} row={r} busy={busy} save={save} />)}
         </div>
       )}

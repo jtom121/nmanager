@@ -66,6 +66,11 @@ def _pool():
     return sorted(out, key=lambda x: (-x[1], x[0]))
 
 
+def racing_names():
+    return {d.get("name") for d in engine.drivers} | {p.get("name") for p in engine.prospects} | {r.get("name") for r in engine.retired_drivers_history} \
+        | {p[0]["name"] for p in engine.chief_hook("everyone") or []}
+
+
 def _experts(d):
     """This season's three. One stays until he's 80 or, after three seasons,
     until somebody who just retired takes the job."""
@@ -73,7 +78,8 @@ def _experts(d):
         return d["experts"]
     year, rng = engine.current_year, random.Random(f"{engine.league_rng_key()}:pickem:{engine.current_year}")
     pool = _pool()
-    ages = {**{n: year - b for n, b in REAL.items()}, **{n: engine.get_retired_driver_current_age(n) or 99 for n, _w, _y in pool}}
+    real_ones = REAL if engine.real_history else {}
+    ages = {**{n: year - b for n, b in real_ones.items()}, **{x["name"]: year - x["born"] for x in d.get("experts") or [] if x.get("born")}, **{n: engine.get_retired_driver_current_age(n) or 99 for n, _w, _y in pool}}
     now = [dict(x) for x in d.get("experts") or [] if ages.get(x["name"], 99) < MAX_AGE]
     fresh = [n for n, wins, retired in pool if n not in {x["name"] for x in now} and wins >= 5 and year - retired <= 4]
     old = [x for x in now if year - x["since"] >= 3]
@@ -84,10 +90,14 @@ def _experts(d):
             continue
         taken = {x["name"] for x in now}
         league = [n for n, _w, _y in pool[:12] if n not in taken]
-        real = [n for n, b in REAL.items() if year - b < MAX_AGE and n not in taken]
+        real = [n for n, b in real_ones.items() if year - b < MAX_AGE and n not in taken]
         pick = next((n for n in fresh if n not in taken), None) or (rng.choice(league) if league else rng.choice(real) if real else None)
         if pick:
             now.append({"name": pick, "style": style, "since": year})
+        elif not engine.real_history:   # (nobody has retired yet, so a made-up one)
+            known = racing_names() | taken
+            name = next(n for n in (f"{rng.choice(engine.PROSPECT_FIRST_NAMES)} {rng.choice(engine.PROSPECT_LAST_NAMES)}" for _ in range(9999)) if n not in known)
+            now.append({"name": name, "style": style, "since": year, "born": year - rng.randint(50, 68)})
     return sorted(now, key=lambda x: STYLES.index(x["style"]))
 
 

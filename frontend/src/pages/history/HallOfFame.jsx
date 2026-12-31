@@ -7,8 +7,11 @@ import { useNameCardModals } from '../../components/useNameCardModals';
 import HofVoteModal from '../../components/HofVoteModal';
 import NumberBadge from '../../components/NumberBadge';
 import SortTable from '../../components/SortTable';
+import CrewChiefLink from '../../components/CrewChiefs';
 
-function Plaque({ entry, knownNames, openDriver }) {
+const ChiefTag = () => <span className="muted" style={{ fontSize: '0.85em' }}> (Crew Chief)</span>;
+
+function Plaque({ entry, knownNames, openDriver, openTeam }) {
   const bio = entry.biography || {};
   const teams = Array.isArray(bio.teams) ? bio.teams : [];
   const accomplishments = Array.isArray(bio.accomplishments) ? bio.accomplishments : [];
@@ -37,9 +40,11 @@ function Plaque({ entry, knownNames, openDriver }) {
       }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6rem', justifyContent: 'center' }}>
           <NumberBadge number={entry.number} colors={entry.number_colors} driverName={entry.driver} />
-          {hasDriverPage ? <DriverNameLink name={entry.driver} onOpen={openDriver} /> : entry.driver}
+          {entry.chief ? <CrewChiefLink chief={entry.chief} onOpenDriver={openDriver} onOpenTeam={openTeam} />
+            : hasDriverPage ? <DriverNameLink name={entry.driver} onOpen={openDriver} /> : entry.driver}
         </span>
       </div>
+      {entry.chief && <div className="muted" style={{ textAlign: 'center', margin: '-0.4rem 0 0.8rem' }}>Crew Chief</div>}
 
       {/* Stats row */}
       {(bio.starts || bio.wins || bio.titles !== undefined) && (
@@ -98,7 +103,7 @@ export default function HallOfFame() {
   const { data, error, loading } = useApiData(() => api.historyHallOfFame(), []);
   const { data: knownNamesList } = useApiData(() => api.knownDriverNames(), []);
   const { data: voteAvailable, refetch: refetchVoteAvailable } = useApiData(() => api.hofVoteAvailable(), []);
-  const { openDriver, Modals } = useNameCardModals();
+  const { openDriver, openTeam, Modals } = useNameCardModals();
   const [selectedYear, setSelectedYear] = useState(null);
   const [voteOpen, setVoteOpen] = useState(false);
 
@@ -157,7 +162,7 @@ export default function HallOfFame() {
           <SortTable>
             <thead>
               <tr>
-                <th>#</th><th>Driver</th><th>Class</th>
+                <th>#</th><th>Name</th><th>Class</th>
                 <th>Cup Wins</th><th>Cup Titles</th><th>NNS Wins</th><th>NNS Titles</th>
                 <th>NTS Wins</th><th>NTS Titles</th><th>ARCA Wins</th><th>ARCA Titles</th>
               </tr>
@@ -168,7 +173,8 @@ export default function HallOfFame() {
                 return (
                   <tr key={`${entry.classYear}-${entry.driver}`}>
                     <td><NumberBadge number={entry.number} colors={entry.number_colors} driverName={entry.driver} size="sm" /></td>
-                    <td>{knownNames.has(entry.driver) ? <DriverNameLink name={entry.driver} onOpen={openDriver} /> : entry.driver}</td>
+                    <td>{entry.chief ? <><CrewChiefLink chief={entry.chief} onOpenDriver={openDriver} onOpenTeam={openTeam} /><ChiefTag /></>
+                      : knownNames.has(entry.driver) ? <DriverNameLink name={entry.driver} onOpen={openDriver} /> : entry.driver}</td>
                     <td>
                       <button className="driver-name-link" onClick={() => setSelectedYear(entry.classYear)}>{entry.classYear}</button>
                     </td>
@@ -201,7 +207,7 @@ export default function HallOfFame() {
             CLASS OF {activeYear}
           </div>
           {activeClass.inductees.map(entry => (
-            <Plaque key={entry.driver} entry={entry} knownNames={knownNames} openDriver={openDriver} />
+            <Plaque key={entry.driver} entry={entry} knownNames={knownNames} openDriver={openDriver} openTeam={openTeam} />
           ))}
         </div>
       )}

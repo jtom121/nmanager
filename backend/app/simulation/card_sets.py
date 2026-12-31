@@ -185,7 +185,8 @@ def _kings(add, wins):
 
 def _records(tc, add, years, wins, before):
     from . import api_adapters as api
-    best = dict(REAL_RECORDS)
+    real = engine.real_history
+    best = dict(REAL_RECORDS) if real else {**{k: 0 for k in REAL_RECORDS}, "young": 99}
     best["season"] = max(best["season"], max((r["cup"][2] or 0 for y, r in engine.REAL_LIFE_CHAMPIONS.items()
                                               if r.get("cup") and engine.is_real_life_history_year(y)), default=0))
     best["career"] = max([best["career"]] + list(before.values()))
@@ -195,7 +196,8 @@ def _records(tc, add, years, wins, before):
         """The first time he passes the old record, not each time after."""
         better = amount < best[key] if key == "young" else amount > best[key]
         if better:
-            if holder.get(key) != (d, y if key == "season" else 0) and not (key != "season" and (holder.get(key) or ("",))[0] == d):
+            # (Without real-life history, a record needs some years behind it.)
+            if (real or y >= engine.league_start_year + LEAGUE_RECORD_SEASONS) and holder.get(key) != (d, y if key == "season" else 0) and not (key != "season" and (holder.get(key) or ("",))[0] == d):
                 add(y, at, "record", {"record": RECORD_NAMES.get(key) or extra, "amount": amount, "old": best[key], "was": (holder.get(key) or (REAL_HOLDERS.get(key),))[0]}, d=d, r=number, m=key)
             best[key], holder[key] = amount, (d, y if key == "season" else 0)
 
@@ -210,9 +212,11 @@ def _records(tc, add, years, wins, before):
         for name, n in rows.items():
             row = jewels.setdefault(race, {})
             row[name] = max(row.get(name, 0), n)
+    for race in engine.crown_jewel_race_names if not real else ():
+        jewels.setdefault(race, {})
     for race, rows in jewels.items():
         if race in engine.crown_jewel_race_names:
-            best[race] = max(rows.values())
+            best[race] = max(rows.values(), default=0)
     for y, number, d, race in wins:
         total[d] = total.get(d, 0) + 1
         season[(d, y)] = season.get((d, y), 0) + 1
@@ -244,7 +248,8 @@ def _records(tc, add, years, wins, before):
             starts[d] = {int(y): (r or {}).get("starts") or 0 for y, r in rows.items()}
             after = (stats["starts"] or 0) - ((engine.season_stats.get(d) or {}).get("starts") or 0 if now_only(d) else 0)
             starts[d]["before"] = max(0, after - sum(starts[d].values()))
-    for y in years:
+    # (Without real-life history a whole field shares it, trading it back and forth.)
+    for y in years if real else ():
         for d in sorted(starts, key=lambda d: -(starts[d].get(y) or 0)):
             if starts[d].get(y):
                 starts[d]["before"] += starts[d][y]

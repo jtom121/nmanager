@@ -58,6 +58,7 @@ class Season:
             self.wins.setdefault(r.get("winner"), []).append(i)
         self.rng = random.Random(f"{engine.league_rng_key()}:doc:{year}")
         self.spoken = set()
+        self.told = set()   # what's been said already: (driver, "year") or ("race", index)
 
     def pick(self, key, options):
         """One of the ways to say it. Two seasons in a row never use the same."""
@@ -111,7 +112,96 @@ def _how(race):
     return None
 
 
+# --- A little more about it. Each returns a paragraph (or None), once per film. ----
+
+def _once(s, key, options):
+    """One of these, but only the first time in a film."""
+    if key in s.told:
+        return None
+    s.told.add(key)
+    return s.pick(key, options)
+
+
+def _race_more(s, i, intro=False):
+    """How a race went: who else was up there, and who led (intro: and who
+    won, when the chapter's about somebody else)."""
+    if ("race", i) in s.told:
+        return None
+    s.told.add(("race", i))
+    race, w = s.races[i], s.races[i]["winner"]
+    last, second, led = engine._ln(w), race["results"][1]["driver"], s.result(w, i).get("laps_led") or 0
+    most, n, laps = race.get("most_laps_led_driver"), race.get("most_laps_led") or 0, race.get("race_laps") or 0
+    out = [f"{w} won the race."] if intro else []
+    if most and most != w and n >= 20 and s.finish(most, i):
+        his = f"{last} {'only ' if led * 3 < n else ''}led {_n(led)}" if led else f"{last} wasn't out front for long"
+        if most == second:
+            out.append(f"{most} led {n} laps, which was the most of anybody, and finished second. {his}.")
+        else:
+            out.append(f"{most} led the most laps with {n}, but {_he(most)} finished {_ord(s.finish(most, i))}. {his}, and {second} finished second.")
+    elif led and laps:
+        out.append(f"{last} led {_n(led)} of the {laps} laps, and {second} finished second.")
+    else:
+        out.append(f"{second} finished second.")
+    changes = race.get("lead_changes") or 0
+    if changes >= 30:
+        out.append(f"The lead changed hands {changes} times.")
+    elif 0 < changes <= 8 and laps:
+        out.append(f"There were only {_count(changes, 'lead change')} all day.")
+    return " ".join(out)
+
+
+def _year_more(s, d, wins=False):
+    """The kind of season he had."""
+    row = s.row.get(d)
+    if not row or (d, "year") in s.told or (row.get("starts") or 0) < 10:
+        return None
+    s.told.add((d, "year"))
+    last, five, ten = engine._ln(d), row.get("top5") or 0, row.get("top10") or 0
+    ran = [f for f in (s.finish(d, i) for i in range(len(s.races))) if f]
+    if not ran:
+        return None
+    if not ten:
+        first = f"{last} didn't have a top ten all year. {_His(d)} best finish was {_ord(min(ran))}."
+    elif not five:
+        first = f"{last} had {_count(ten, 'top ten')}, but none of them were top fives."
+    else:
+        first = [f"{last} had {_count(five, 'top five')} and {_count(ten, 'top ten')}.",
+                 f"In {_n(len(ran))} races, {last} had {_count(five, 'top five')} and {_count(ten, 'top ten')}.",
+                 f"{last} finished with {_count(ten, 'top ten')}, and {'all' if five == ten and ten > 1 else _n(five)} of those {'was a top five' if five == 1 else 'were top fives'}." if ten > 1
+                 else f"{last} had one top ten, and it was a top five."]
+        first = first[(sum(map(ord, d)) + s.year) % 3]
+    out = [first]
+    if wins and len(s.wins.get(d, [])) > 1:
+        out.append(f"{_He(d)} won {_count(len(s.wins[d]), 'race')}.")
+    average = sum(ran) / len(ran)
+    before = next((x.get("position") or i for i, x in enumerate(engine.standings_history.get(s.year - 1) or [], start=1) if x["driver"] == d and (x.get("starts") or 0) >= 20), None)
+    now = s.place.get(d)
+    if before and now and abs(before - now) >= 6:
+        out.append(f"{_He(d)} was {_ord(before)} in points the year before, so it was {'a step up' if now < before else 'a step back'}.")
+    else:
+        joke = _once(s, "good", [f"{_He(d)} was usually around at the end."]) if average <= 12 \
+            else _once(s, "bad", ["There were some long afternoons in there.", "Some of those Sundays took a while.", "It wasn't always a fun ride home."]) if average >= 20 else None
+        out.append(f"{_His(d)} average finish was {average:.1f}." + (f" {joke}" if joke else ""))
+    return " ".join(out)
+
+
+def _plus(paras, *more):
+    return paras + [m for m in more if m]
+
+
 # --- The chapters. Each returns (how good, when, chapter) or None. ----------------
+
+def _spread(s):
+    """The first few weeks after the opener."""
+    early = [r["winner"] for r in s.races[1:5]]
+    if len(early) < 4:
+        return None
+    if len(set(early)) == 4:
+        return f"{_and(early)} won the next four."
+    top = max(early, key=early.count)
+    others = list(dict.fromkeys(n for n in early if n != top))
+    return f"{top} won {'all four' if not others else _n(early.count(top))} of the next four" + (f", and {_and(others)} got the other{'s' if len(others) > 1 else ''}." if others and early.count(top) + len(others) == 4 else ".")
+
 
 def _opening(s):
     race, w = s.races[0], s.races[0]["winner"]
@@ -148,7 +238,7 @@ def _opening(s):
         paras.append(f"{hot} already had {_count(count[hot], 'win')} after {_n(len(early))} races.")
     return {"when": 0, "about": {w}, "title": s.pick("open-title", [f"{last} gets there first", "Off to the races", f"A good start for {last}", "One down"]),
             "art": {"kind": "wins", "rows": [{**s.badge(r["winner"], i), "track": r["track"]} for i, r in enumerate(s.races[:5])]},
-            "paragraphs": paras,
+            "paragraphs": paras[:1] + _plus([], _race_more(s, 0)) + paras[1:] + _plus([], _spread(s)),
             "quote": s.quote("open-q", w, [
                 ("You want to win this one more than any of them", "The other ones are nice too"),
                 ("I haven't stopped smiling since the checkered flag", "My face is starting to hurt"),
@@ -181,9 +271,9 @@ def _first_win(s):
     elif how == "photo":
         text.append("It was a photo finish, just to make it harder.")
     elif how == "yellow":
-        text.append("It ended under yellow. It still counts.")
+        text.append("It ended under yellow.")
     elif race.get("weather_note") and "short" in race["weather_note"]:
-        text.append("Rain ended it early. It still counts.")
+        text.append("Rain ended it early.")
     paras = [" ".join(text)]
     end = s.place.get(w)
     if end:
@@ -196,7 +286,7 @@ def _first_win(s):
     return {"score": 55 + min(40, odds(i) * 0.6), "when": i, "about": {w},
             "title": s.pick("first-title", [f"{last} finally wins one", f"First time for {last}", "Somebody new", f"Who had {last}?"]),
             "art": {"kind": "climb", "car": s.badge(w, i), "from": _ord(start), "to": "1st", "note": race.get("race_name")},
-            "paragraphs": paras,
+            "paragraphs": lambda: paras[:1] + _plus([], _race_more(s, i)) + paras[1:2] + _plus([], _year_more(s, w)) + paras[2:],
             "quote": s.quote("first-q", w, [
                 ("I kept waiting for somebody to pass me", "I'm glad nobody did"),
                 ("I've got about 400 texts on my phone", "I think I know half of those people"),
@@ -220,7 +310,7 @@ def _drought(s):
     race, w = s.races[i], s.races[i]["winner"]
     last = engine._ln(w)
     paras = [s.pick("drought", [
-        f"{w} went {n} races without a win. That's a lot of Sundays.",
+        f"{w} went {n} races without a win.",
         f"It had been {n} races since {w} won one.",
         f"{w} hadn't won in {n} races, and people had started to bring it up."]) + " " + s.pick("drought-end", [
             f"It ended at {_race(race)}.", f"{_cap(_race(race))} took care of that.", f"Then {_he(w)} won {_race(race)}."])]
@@ -228,7 +318,7 @@ def _drought(s):
     if start:
         paras.append(f"{last} started {_ord(start)} that day" + (f" and finished the season {_ord(end)} in points." if end else "."))
     return {"score": 45 + min(45, n * 0.3), "when": i, "about": {w}, "title": s.pick("drought-title", [f"{n} races later", f"{last} remembers how", "It's been a while"]),
-            "art": {"kind": "big", "car": s.badge(w, i), "number": str(n), "label": "races between wins"}, "paragraphs": paras,
+            "art": {"kind": "big", "car": s.badge(w, i), "number": str(n), "label": "races between wins"}, "paragraphs": lambda: paras[:1] + _plus([], _race_more(s, i)) + paras[1:] + _plus([], _year_more(s, w, wins=True)),
             "quote": s.quote("drought-q", w, [
                 ("I forgot how heavy these trophies are", "I'm not complaining"),
                 ("Everybody kept telling me it'd happen when I least expected it", "I'd been expecting it every week"),
@@ -284,11 +374,33 @@ def _rivalry(s):
         up, down = sorted(places, key=lambda p: p[1])
         paras.append(f"{engine._ln(up[0])} finished {_ord(up[1])} in points and {engine._ln(down[0])} finished {_ord(down[1])}. " + s.pick("feud-end", [
             "They haven't had dinner since.", "Neither one is getting a Christmas card.", "The two cars made it to the end of the year, which nobody would have bet on."]))
+    both = [(s.finish(a, i), s.finish(b, i)) for i in range(len(s.races)) if s.finish(a, i) and s.finish(b, i)]
+    if len(both) >= 10:
+        won = sum(x < y for x, y in both)
+        ahead, n = (la, won) if won * 2 >= len(both) else (lb, len(both) - won)
+        paras.insert(len(paras) - (1 if len(places) == 2 else 0),
+                     f"They were in {len(both)} races together. {ahead} finished in front in {n} of them." if n * 2 != len(both) else f"They were in {len(both)} races together, and each one beat the other in half of them.")
     said = next(((who, text) for e in reversed(f["events"]) for who, text in e["quotes"] if who in (a, b)), None)
     last = f["events"][-1]
     return {"score": 60 + min(35, f["heat"] * 0.15), "when": max(0, last["w"] - 0.5), "about": {a, b}, "title": s.pick("feud-title", [f"{la} vs. {lb}", f"{la} and {lb} have a problem", "Rubbin's racing"]),
             "art": {"kind": "feud", "cars": [s.badge(a), s.badge(b)], "from": f["from"], "to": f["to"]}, "paragraphs": paras,
             "quote": {"by": engine._ln(said[0]), "first": said[1].rstrip(".,"), "then": None} if said else None}
+
+
+def _filled_in(s, d, at, n):
+    """Who drove his car while he was gone."""
+    number, team = s.row[d].get("number"), s.row[d].get("team")
+    subs = {}
+    for i in range(at, min(len(s.races), at + n + 1)):
+        if s.finish(d, i):
+            continue
+        for place, r in enumerate(s.races[i]["results"], start=1):
+            if str(r.get("number")) == str(number) and r.get("team") == team and r.get("driver") != d:
+                subs.setdefault(r["driver"], []).append(place)
+    if not subs:
+        return None
+    who, places = max(subs.items(), key=lambda kv: len(kv[1]))
+    return f"{who} drove the #{number} in the meantime and finished {_and([_ord(p) for p in places])}." if len(places) <= 3 else f"{who} drove the #{number} in the meantime. {_His(who)} best finish was {_ord(min(places))}."
 
 
 def _suspended(s):
@@ -307,7 +419,7 @@ def _suspended(s):
             "It was for an off-track incident, and that's about all anybody would say.", "The league called it an off-track incident and didn't take many questions."]),
             f"{last} was gone for {_count(n, 'race')}. {end}"]
     return {"score": 42 + n * 5 + max(0, 20 - s.place[d]), "when": (x.get("race_index") or 0) + 0.2, "about": {d}, "title": s.pick("susp-title", [f"{last} gets some time off", "The hammer drops", f"{last} stays home"]),
-            "art": {"kind": "big", "car": s.badge(d), "number": str(n), "label": f"race{'' if n == 1 else 's'} suspended"}, "paragraphs": paras,
+            "art": {"kind": "big", "car": s.badge(d), "number": str(n), "label": f"race{'' if n == 1 else 's'} suspended"}, "paragraphs": lambda: _plus(paras, _filled_in(s, d, x.get("race_index") or 0, n), _year_more(s, d, wins=True)),
             "quote": s.quote("susp-q", d, [
                 ("I got a lot better at golf", "I'd rather be bad at it"),
                 ("I watched the races from my couch", "I'd have won most of them"),
@@ -333,11 +445,21 @@ def _injured(s):
             f"{_He(sub)} finished as high as {_ord(min(runs))}" + (", so the car didn't seem to mind." if min(runs) <= 10 else ".")))
     paras.append(f"{last} came back and finished {_ord(s.place[d])} in points.")
     return {"score": 40 + n * 2 + max(0, 24 - s.place[d]), "when": i + 0.2, "about": {d}, "title": s.pick("hurt-title", [f"{last} has to sit", "Doctor's orders", f"Somebody else in the #{x.get('number')}"]),
-            "art": {"kind": "big", "car": s.badge(d), "number": str(n), "label": "races missed"}, "paragraphs": paras,
+            "art": {"kind": "big", "car": s.badge(d), "number": str(n), "label": "races missed"}, "paragraphs": lambda: _plus(paras, _year_more(s, d, wins=True)),
             "quote": s.quote("hurt-q", d, [
                 ("The doctors told me to sit still", "I'm not very good at that"),
                 ("It's hard watching somebody else drive your car", "I kept hitting the brake on the couch"),
                 ("I asked if I could race anyway", "They didn't laugh")])}
+
+
+def _best_day(s, d, wins):
+    """The win he led the most of."""
+    i = max(wins, key=lambda j: s.result(d, j).get("laps_led") or 0)
+    led, laps = s.result(d, i).get("laps_led") or 0, s.races[i].get("race_laps") or 0
+    if ("race", i) in s.told or not laps or led < laps * 0.35:
+        return None
+    s.told.add(("race", i))
+    return f"The easiest one was probably {_race(s.races[i])}. {engine._ln(d)} led {led} of the {laps} laps."
 
 
 def _winner(s):
@@ -369,13 +491,22 @@ def _winner(s):
         rows, when, score, title = s.wins[top], s.wins[top][-1] - 0.3, 48 + n * 4, s.pick("most-title", [f"{last} wins again", f"{_cap(_n(n))} trophies", f"{last} needs a bigger shelf"])
     else:
         return None
-    return {"score": score, "when": when, "about": {top}, "title": title, "art": {"kind": "wins", "rows": [{**s.badge(top, i), "track": s.races[i]["track"]} for i in rows[:12]]}, "paragraphs": paras,
+    return {"score": score, "when": when, "about": {top}, "title": title, "art": {"kind": "wins", "rows": [{**s.badge(top, i), "track": s.races[i]["track"]} for i in rows[:12]]}, "paragraphs": lambda: _plus(paras, _best_day(s, top, rows), _year_more(s, top)),
             "quote": s.quote("most-q", top, [
                 ("People ask me what the secret is", "The car goes fast. That's the secret"),
                 ("I don't keep count", "It's {n}"),
                 ("We're going to keep doing this until somebody tells us to stop", "Nobody has yet"),
                 ("I'd tell you what we're doing differently", "But then everybody would do it"),
                 ("I'm running out of places to put these trophies", "One of them is holding a door open")], n=_n(len(s.wins[top])))}
+
+
+def _last_chance(s, d, other, i):
+    """The last race before the Chase."""
+    x, y = s.finish(d, i), s.finish(other, i)
+    if not x:
+        return None
+    text = f"The last race to do something about it was {_race(s.races[i])}. {engine._ln(d)} finished {_ord(x)}"
+    return text + (f" and {engine._ln(other)} finished {_ord(y)}." if y else ".")
 
 
 def _cutoff(s):
@@ -394,7 +525,7 @@ def _cutoff(s):
         if gap < 0:
             return None
         first = f"{d} missed the {chase} by {_count(gap, 'point')}. {last_in['driver']} got the last spot." if gap else f"{d} tied {last_in['driver']} for the last spot in the {chase} and lost the tiebreaker."
-        extra = "That's one spot at one race." if gap == 1 else "" if not gap else "That's a couple of spots at one race." if gap <= 3 else ""
+        extra = ""
     else:
         gap = None
         first, extra = f"{d} was {_ord(miss['regular_season_position'])} in points and still missed the {chase}. {last_in['driver']} was {_ord(last_in['regular_season_position'])} and got in with a win.", ""
@@ -412,7 +543,20 @@ def _cutoff(s):
     return {"score": 58 + max(0, 30 - 2 * (gap if gap is not None else 8)) + (8 if before and before <= 8 else 0), "when": len(s.races) - left - 0.4, "about": {d}, "last": True,
             "title": s.pick("cut-title", [f"{last} just misses", "First one out", f"{_cap(_count(gap, 'point'))} short" if gap else "First one out"]),
             "art": {"kind": "table", "rows": [{**s.badge(r["driver"]), "place": r["regular_season_position"], "points": r.get("regular_season_points"), "in": bool(r.get("made_chase"))} for r in window[max(0, at - 2):at + 2]]},
-            "paragraphs": paras, "quote": s.quote("cut-q", d, quotes)}
+            "paragraphs": lambda: paras[:1] + _plus([], _last_chance(s, d, last_in["driver"], len(s.races) - left - 1)) + paras[1:] + _plus([], _year_more(s, d, wins=not after)), "quote": s.quote("cut-q", d, quotes)}
+
+
+def _career(s, d):
+    stats = (engine.retired_record_of(d) or {}).get("stats") or {}
+    starts, tens = stats.get("starts") or 0, stats.get("top10") or 0
+    years = sorted(int(y) for y, r in (engine.driver_yearly_stats.get(d) or {}).items() if (r or {}).get("starts") and int(y) <= s.year)
+    if not starts:
+        return None
+    teams = list(dict.fromkeys((engine.driver_yearly_stats[d].get(y) or engine.driver_yearly_stats[d].get(str(y)) or {}).get("team") for y in years))
+    text = f"That took {starts:,} starts, and {_he(d)} finished in the top ten in {tens:,} of them."
+    if len(teams) == 1 and len(years) >= 5 and years[0] > engine.league_start_year:
+        text += f" {_He(d)} drove for {teams[0]} the whole time."
+    return text
 
 
 def _farewell(s):
@@ -437,11 +581,11 @@ def _farewell(s):
     paras = [s.pick("bye", [f"{d} called it a career after the season.", f"This was the last year for {d}.", f"{d} hung up {_he(d, 'possessive')} helmet at the end of the year."])
              + f" {_He(d)} won {_count(wins, 'Cup race')}" + (f" and {_count(titles, 'championship')}." if titles else ".")]
     if final is not None:
-        paras.append(f"{_His(d)} last race was {_race(s.races[final])}. {_He(d)} finished {_ord(s.finish(d, final))}." + (" That's a good way to go out." if s.finish(d, final) <= 5 else ""))
+        paras.append(f"{_His(d)} last race was {_race(s.races[final])}. {_He(d)} finished {_ord(s.finish(d, final))}.")
     if s.wins.get(d):
         paras.append(f"{_He(d)} still had {'a win' if len(s.wins[d]) == 1 else 'a few wins'} left in {_he(d, 'object')} this year, at {_and(s.races[i]['track'] for i in s.wins[d][:3])}.")
     return {"score": 44 + min(50, worth * 0.9), "when": len(s.races) - 1.5, "about": {d}, "title": s.pick("bye-title", [f"So long, {last}", f"One last year for {last}", f"{last} goes home"]),
-            "art": {"kind": "big", "car": s.badge(d), "number": str(wins), "label": f"career win{'' if wins == 1 else 's'}"}, "paragraphs": paras,
+            "art": {"kind": "big", "car": s.badge(d), "number": str(wins), "label": f"career win{'' if wins == 1 else 's'}"}, "paragraphs": lambda: paras[:1] + _plus([], _career(s, d)) + paras[1:] + _plus([], _year_more(s, d)),
             "quote": s.quote("bye-q", d, [
                 ("I'm going to sleep in on Sunday", "Then I'll probably watch the race"),
                 ("I've got a boat I've used twice", "That's about to change"),
@@ -451,6 +595,13 @@ def _farewell(s):
 
 def _His(name):
     return _cap(_he(name, "possessive"))
+
+
+def _bad_days(s, d):
+    out = [i for i in range(len(s.races)) if (s.finish(d, i) or 0) >= 30]
+    if len(out) < 5:
+        return None
+    return f"{engine._ln(d)} finished 30th or worse {_n(len(out))} times. The first one was at {s.races[out[0]]['track']}, and they kept coming."
 
 
 def _fallen(s):
@@ -466,12 +617,23 @@ def _fallen(s):
     last, wins = engine._ln(d), len(s.wins.get(d, []))
     return {"score": 56 + min(30, now - was), "when": len(s.races) * 0.6, "about": {d}, "title": s.pick("fall-title", [f"What happened to {last}?", f"A long year for {last}", "That's racing"]),
             "art": {"kind": "climb", "car": s.badge(d), "from": _ord(was), "to": _ord(now), "note": f"in points, {s.year - 1} to {s.year}", "down": True},
-            "paragraphs": [(f"{d} was the champion coming in." if was == 1 else f"{d} finished {_ord(was)} in points the year before.") + f" This time, {_he(d)} finished {_ord(now)}.",
-                           f"{_He(d)} " + (f"did win {_count(wins, 'race')}, but the rest of the year didn't go so well." if wins else f"didn't win a race and had {_count(s.row[d].get('top5') or 0, 'top five')}.")],
+            "paragraphs": lambda: _plus([(f"{d} was the champion coming in." if was == 1 else f"{d} finished {_ord(was)} in points the year before.") + f" This time, {_he(d)} finished {_ord(now)}.",
+                           f"{_He(d)} " + (f"did win {_count(wins, 'race')}, but the rest of the year didn't go so well." if wins else f"didn't win a race and had {_count(s.row[d].get('top5') or 0, 'top five')}.")], _bad_days(s, d), _year_more(s, d)),
             "quote": s.quote("fall-q", d, [
                 ("We tried everything", "Then we tried the first thing again"),
                 ("I'd like to say it was bad luck", "It was some bad luck"),
                 ("I'm ready for this year to be over", "I've been ready since May")])}
+
+
+def _others(s, d):
+    """How the season started for him, next to how it ended."""
+    ran = [(i, s.finish(d, i)) for i in range(len(s.races)) if s.finish(d, i)]
+    if len(ran) < 20:
+        return None
+    a, b = [f for _i, f in ran[:10]], [f for _i, f in ran[-10:]]
+    x, y = sum(a) / 10, sum(b) / 10
+    text = f"{_He(d)} averaged {x:.1f} over {_he(d, 'possessive')} first ten races and {y:.1f} over the last ten"
+    return text + (", so somebody was paying attention." if y < x - 3 else ". The rest of the garage had figured something out by then." if y > x + 3 else ".")
 
 
 def _rookie(s):
@@ -486,11 +648,20 @@ def _rookie(s):
     paras = [f"{d} was the Rookie of the Year and finished {_ord(s.place[d])} in points."]
     paras.append(f"{_He(d)} won at {_and(s.races[i]['track'] for i in wins[:3])}, which most rookies don't do." if wins else f"{_His(d)} best day was {_race(s.races[at])}, where {_he(d)} finished {_ord(best)}.")
     return {"score": 30 + len(wins) * 18 + max(0, 24 - s.place[d]), "when": len(s.races) * 0.75, "about": {d}, "title": s.pick("rook-title", [f"{last} fits right in", "The new kid", f"Get used to {last}"]),
-            "art": {"kind": "big", "car": s.badge(d), "number": _ord(best), "label": "best finish"}, "paragraphs": paras,
+            "art": {"kind": "big", "car": s.badge(d), "number": _ord(best), "label": "best finish"}, "paragraphs": lambda: _plus(paras, _others(s, d), _year_more(s, d)),
             "quote": s.quote("rook-q", d, [
                 ("I just tried not to hit anybody important", "I hit a couple of them"),
                 ("I had posters of some of these guys on my wall", "I took them down before the season"),
                 ("Everybody told me it'd be hard", "They were right")])}
+
+
+def _swap_wins(s, d, at):
+    old, new = [i for i in s.wins.get(d, []) if i < at], [i for i in s.wins.get(d, []) if i >= at]
+    if not old and not new:
+        return f"{engine._ln(d)} didn't win with either one of them."
+    if old and new:
+        return f"{_He(d)} won {_count(len(old), 'race')} before the change and {_n(len(new))} after it."
+    return f"{_He(d)} won {_count(len(old or new), 'race')} that year, and {'it was' if len(old or new) == 1 else 'they were all'} {'before' if old else 'after'} the change."
 
 
 def _change(s):
@@ -507,8 +678,8 @@ def _change(s):
     last, old, new = engine._ln(d), move.get("old"), move["name"]
     return {"score": 38 + min(30, abs(x - y) * 4), "when": i, "about": {d}, "title": s.pick("cc-title", ["New voice on the radio", f"{last} gets a new crew chief", "Changes in the shop"]),
             "art": {"kind": "climb", "car": s.badge(d), "from": f"{x:.1f}", "to": f"{y:.1f}", "note": "average finish, before and after", "down": y > x},
-            "paragraphs": [f"{move.get('team') or 'The team'} had seen enough after {_n(i)} races and replaced {old} with {new} on {d}'s car.",
-                           (f"It worked. {last}'s average finish went from {x:.1f} to {y:.1f}." if y < x - 1 else f"It didn't change much. {last}'s average finish went from {x:.1f} to {y:.1f}." if y <= x + 1 else f"It didn't help. {last}'s average finish went from {x:.1f} to {y:.1f}.")],
+            "paragraphs": lambda: _plus([f"{move.get('team') or 'The team'} had seen enough after {_n(i)} races and replaced {old} with {new} on {d}'s car.",
+                           (f"It worked. {last}'s average finish went from {x:.1f} to {y:.1f}." if y < x - 1 else f"It didn't change much. {last}'s average finish went from {x:.1f} to {y:.1f}." if y <= x + 1 else f"It didn't help. {last}'s average finish went from {x:.1f} to {y:.1f}.")], _swap_wins(s, d, i), _year_more(s, d)),
             "quote": s.quote("cc-q", d, [("It's a business", "I still have to learn his coffee order"), ("It's a new voice in my ear", "He says a lot of the same things, though")])}
 
 
@@ -536,7 +707,7 @@ def _mine(s):
         paras.append(f"There weren't any wins. The closest was {_race(s.races[i])}, where {d} finished {_ord(f)}.")
     star = rows[0]["driver"]
     return {"when": len(s.races) - 1.2, "about": {star}, "title": f"Meanwhile, at {team}",
-            "art": {"kind": "table", "rows": [{**s.badge(r["driver"]), "place": s.place[r["driver"]], "points": r.get("points"), "in": None} for r in rows[:4]]}, "paragraphs": paras,
+            "art": {"kind": "table", "rows": [{**s.badge(r["driver"]), "place": s.place[r["driver"]], "points": r.get("points"), "in": None} for r in rows[:4]]}, "paragraphs": lambda: _plus(paras, *[_year_more(s, r["driver"]) for r in rows[:2]]),
             "quote": s.quote("mine-q", star, [
                 ("The boss came down to the garage a lot", "I think that's good"),
                 ("I like it here", "The snacks could be better"),
@@ -556,6 +727,12 @@ def _gaps(s, a, b):
         lead -= (s.result(a, i).get("race_points") or 0) - (s.result(b, i).get("race_points") or 0)
     out.append((i - 1, lead))
     return out[::-1]
+
+
+def _third(s):
+    r = s.table[2]
+    lead = (s.table[0].get("points") or 0) - (r.get("points") or 0)
+    return f"{r['driver']} finished third in points" + (f", {_n(lead) if lead <= 10 else lead} back." if lead > 0 else ".")
 
 
 def _finale(s):
@@ -598,7 +775,7 @@ def _finale(s):
     elif not playoffs and 0 < gap <= 5:
         quotes = [(_cap(_count(gap, "point")), "I'm going to have that framed"), ("I did the math on the cooldown lap", "Then I made somebody else do it too")]
     return {"when": last + 1, "about": {c, r}, "title": s.pick("end-title", [f"{lc} gets it done", f"{lc} takes the trophy home", "The last one"] + ([f"{lc} by {_n(gap)}"] if not playoffs and 0 < gap <= 10 else [])),
-            "art": art, "paragraphs": paras, "quote": s.quote("end-q", c, quotes)}
+            "art": art, "paragraphs": lambda: _plus(paras, _race_more(s, last, intro=s.races[last]['winner'] != c), _year_more(s, c), _third(s)), "quote": s.quote("end-q", c, quotes)}
 
 
 def _in_a_row(titles, year):
@@ -672,9 +849,16 @@ def documentary(year):
         for n in c["about"]:
             told[n] = told.get(n, 0) + 1
     chapters = sorted([c for c in [opening, *middle, mine, finale] if c], key=lambda c: c["when"])
+    # (not every chapter needs a quote: about two out of three have one)
+    start = random.Random(f"{engine.league_rng_key()}:doc:{year}:quotes").randrange(3)
+    for i, c in enumerate(chapters):
+        if (i + start) % 3 == 0:
+            c["quote"] = None
     # (van Gisbergen at the start of a sentence)
     big = lambda t: t and re.sub(r"(^|[.!?] )(van|de|von) ", lambda m: m.group(1) + _cap(m.group(2)) + " ", t)
-    for c in chapters:
+    for c in chapters:   # (in order, so nothing's said twice)
+        if callable(c["paragraphs"]):
+            c["paragraphs"] = c["paragraphs"]()
         c["title"], c["paragraphs"] = big(c["title"]), [big(p) for p in c["paragraphs"]]
     faces = [s.champion] + [n for c in chapters for n in c["about"] if n != s.champion]
     lower = [{"series": engine.get_series_name(k), "driver": v} for k, v in (s.recap.get("lower_series_champions") or {}).items() if k in ("national", "truck", "arca") and v and v != "N/A"]

@@ -6,7 +6,7 @@ import NumberBadge from './NumberBadge';
 import SortTable from './SortTable';
 import { useNameCardModals } from './useNameCardModals';
 
-// NASCAR News -> Rivalries: who can't stand who, in every series, and the
+// History -> Misc. Stats -> Rivalry Tracker: who can't stand who, in every series, and the
 // whole story of each one (backend/app/simulation/rivalries.py).
 
 export function LevelTag({ level }) {

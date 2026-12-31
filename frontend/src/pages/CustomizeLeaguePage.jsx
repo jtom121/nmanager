@@ -96,6 +96,21 @@ function SettingsTab({ settings, setSettings, onResetSchedule }) {
         onChange={(e) => setSettings({ ...settings, start_year: parseInt(e.target.value, 10) || 2027 })}
         style={{ width: '7.5rem' }}
       />
+
+      <div className="section-heading">REAL-LIFE HISTORY</div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {settings.real_history
+          ? 'Real champions, wins and records from before your league count, and so do the legends in the trading cards.'
+          : 'Nothing before your first season counts. Drivers and teams keep their ratings, but every career starts at zero, and the records, Hall of Fame and trading cards only come from your league.'}
+      </p>
+      <div className="cta-row" style={{ marginBottom: '0.625rem' }}>
+        {[[true, 'On'], [false, 'Off']].map(([value, label]) => (
+          <button key={label} className={`nav-btn${settings.real_history === value ? ' active' : ''}`} aria-pressed={settings.real_history === value}
+            onClick={() => setSettings({ ...settings, real_history: value })}>
+            {label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -635,7 +650,7 @@ function PointsTab({ pointsSystem, setPointsSystem, stagePointsSystem, setStageP
 export default function CustomizeLeaguePage({ onStart, onCancel, starting, startError }) {
   const { data: defaults, error: loadError, loading, refetch } = useApiData(() => api.leagueDefaults(), []);
   const [tab, setTab] = useState('Settings');
-  const [settings, setSettings] = useState({ schedule_length: 36, schedule_style: 'default', parity: 'default', start_year: 2027 });
+  const [settings, setSettings] = useState({ schedule_length: 36, schedule_style: 'default', parity: 'default', start_year: 2027, real_history: true });
   const [teams, setTeams] = useState(null);
   const [drivers, setDrivers] = useState(null);
   const [schedule, setSchedule] = useState(null);
@@ -682,7 +697,7 @@ export default function CustomizeLeaguePage({ onStart, onCancel, starting, start
   const buildExportBundle = () => ({
     format: 'nmanager_custom_league',
     version: 1,
-    settings: { start_year: settings.start_year, parity: settings.parity, chase_enabled: chaseEnabled, championship_format: championshipFormat, charter_system_enabled: charterSystemEnabled, silly_season_enabled: sillySeasonEnabled, stages_enabled: stagesEnabled },
+    settings: { real_history: settings.real_history, start_year: settings.start_year, parity: settings.parity, chase_enabled: chaseEnabled, championship_format: championshipFormat, charter_system_enabled: charterSystemEnabled, silly_season_enabled: sillySeasonEnabled, stages_enabled: stagesEnabled },
     custom_teams: teams,
     custom_drivers: drivers,
     custom_schedule: schedule,
@@ -714,7 +729,7 @@ export default function CustomizeLeaguePage({ onStart, onCancel, starting, start
       if (typeof bundle.chase_field_size === 'number') setChaseFieldSize(bundle.chase_field_size);
       if (typeof bundle.race_field_size === 'number') setRaceFieldSize(bundle.race_field_size);
       if (bundle.settings) {
-        setSettings((s) => ({ ...s, start_year: bundle.settings.start_year || s.start_year, parity: bundle.settings.parity || s.parity }));
+        setSettings((s) => ({ ...s, start_year: bundle.settings.start_year || s.start_year, parity: bundle.settings.parity || s.parity, real_history: bundle.settings.real_history !== false }));
         if (typeof bundle.settings.championship_format === 'string') {
           setChampionshipFormat(bundle.settings.championship_format);
         } else if (typeof bundle.settings.chase_enabled === 'boolean') {
@@ -739,6 +754,7 @@ export default function CustomizeLeaguePage({ onStart, onCancel, starting, start
     onStart({
       start_year: settings.start_year,
       parity: settings.parity,
+      real_history: settings.real_history,
       chase_enabled: chaseEnabled,
       championship_format: championshipFormat,
       custom_teams: teams,

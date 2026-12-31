@@ -55,8 +55,9 @@ function Art({ art }) {
       return (
         <div className="doc-art">
           <div className="doc-feud"><Car car={art.cars[0]} size="lg" /><span>VS</span><Car car={art.cars[1]} size="lg" /></div>
-          <div className="heat-bar"><i style={{ width: `${art.to}%` }} /></div>
-          <div className="doc-label">HEAT WENT FROM {art.from} TO {art.to}</div>
+          {art.note
+            ? <div className="doc-label">{art.note.toUpperCase()}</div>
+            : <><div className="heat-bar"><i style={{ width: `${art.to}%` }} /></div><div className="doc-label">HEAT WENT FROM {art.from} TO {art.to}</div></>}
         </div>
       );
     case 'table':
@@ -72,20 +73,57 @@ function Art({ art }) {
       );
     case 'gap':
       return <div className="doc-art"><GapChart cars={art.cars} points={art.points} /></div>;
+    case 'years':
+      return <div className="doc-art"><YearBars art={art} /></div>;
+    case 'two':
+      return (
+        <div className="doc-art doc-two">
+          {art.sides.map((s) => (
+            <div key={s.label}><Car car={s.car} size="lg" /><div className="doc-label">{s.label.toUpperCase()}</div>{s.rows.map((r) => <div key={r.text}><b className="gold">{r.n}</b> {r.text}</div>)}</div>
+          ))}
+        </div>
+      );
     default:
       return null;
   }
 }
 
-function Film({ data, openDriver, openTeam }) {
+/** Where he finished (or how much he won) each season. */
+function YearBars({ art }) {
+  const W = 480, H = 170, T = 24, B = 24, n = art.values.length, step = (W - 20) / n;
+  const known = art.values.filter((v) => v != null), top = Math.max(1, ...known);
+  return (
+    <div className="doc-gap">
+      <div className="doc-label">{art.label.toUpperCase()}</div>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={art.label}>
+        {art.values.map((v, i) => {
+          if (v == null) return null;
+          const h = Math.max(v || !art.wins ? 6 : 2, ((art.wins ? v / top : (top + 1 - v) / top)) * (H - T - B));
+          const x = 10 + i * step, y = H - B - h, gold = art.gold.includes(v);
+          return (
+            <g key={i}>
+              <rect x={x + 1.5} y={y} width={Math.min(step - 3, 60)} height={h} rx="2" className={gold ? 'doc-bar gold' : 'doc-bar'}><title>{`${art.first + i}: ${art.wins ? v : ordinal(v)}`}</title></rect>
+              <text x={x + 1.5 + Math.min(step - 3, 60) / 2} y={y - 5} textAnchor="middle" className={gold ? 'gold' : ''}>{v}</text>
+            </g>
+          );
+        })}
+        <text x="10" y={H - 6}>{art.first}</text>
+        {n > 1 && <text x={W - 10} y={H - 6} textAnchor="end">{art.first + n - 1}</text>}
+      </svg>
+    </div>
+  );
+}
+
+/** One documentary: a season's, or a driver's. */
+export function Film({ data, header, openDriver, openTeam }) {
   const text = (t) => <HighlightedText text={t} knownNames={data.names} knownTeamNames={data.teams} onOpenDriver={openDriver} onOpenTeam={openTeam} />;
   return (
     <article className="documentary">
       <header className="doc-head">
-        <div className="doc-label">THE {data.year} SEASON</div>
+        <div className="doc-label">{header}</div>
         <h1>{data.title}</h1>
         <div className="muted">{data.subtitle}</div>
-        <div className="doc-faces">{data.faces.map((f) => <Car key={f.driver} car={f} size="lg" />)}</div>
+        <div className="doc-faces">{data.faces.map((f, i) => <Car key={i} car={f} size="lg" />)}</div>
       </header>
       {data.chapters.map((c, i) => (
         <section key={i} className="doc-chapter">
@@ -103,8 +141,8 @@ function Film({ data, openDriver, openTeam }) {
         </section>
       ))}
       <footer className="doc-credits">
-        <div className="doc-label">CREDITS</div>
-        {data.credits.map((c) => <div key={c.label}><span className="muted">{c.label}</span><span><DriverNameLink name={c.driver} onOpen={openDriver} />{c.note && ` (${c.note})`}</span></div>)}
+        <div className="doc-label">{data.films ? 'THE NUMBERS' : 'CREDITS'}</div>
+        {data.credits.map((c) => <div key={c.label}><span className="muted">{c.label}</span><span>{c.driver ? <><DriverNameLink name={c.driver} onOpen={openDriver} />{c.note && ` (${c.note})`}</> : c.note}</span></div>)}
       </footer>
     </article>
   );
@@ -118,14 +156,14 @@ export default function Documentaries({ start = null }) {
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} onRetry={refetch} />;
   if (!data) return null;
-  if (!data.years.length) return <div className="box"><div className="box-title">DOCUMENTARIES</div><EmptyState>Finish a season and its documentary will be here.</EmptyState></div>;
+  if (!data.years.length) return <div className="box"><div className="box-title">SEASON DOCUMENTARIES</div><EmptyState>Finish a season and its documentary will be here.</EmptyState></div>;
   return (
     <div className="box">
       <div className="box-title-row">
-        <div className="box-title">DOCUMENTARIES</div>
+        <div className="box-title">SEASON DOCUMENTARIES</div>
         <select value={data.year} onChange={(e) => setYear(Number(e.target.value))} aria-label="Season">{data.years.map((y) => <option key={y} value={y}>{y}</option>)}</select>
       </div>
-      <Film data={data} openDriver={openDriver} openTeam={openTeam} />
+      <Film data={data} header={`THE ${data.year} SEASON`} openDriver={openDriver} openTeam={openTeam} />
       <Modals />
     </div>
   );

@@ -1,6 +1,6 @@
 import React from 'react';
 import { api } from '../../api/client';
-import { useApiData } from '../../api/useApiData';
+import { useApiData, seriesName } from '../../api/useApiData';
 import { Loading, ErrorBox, EmptyState } from '../../components/Common';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import { useYearSort, sortByYear, YearSortToggle } from '../../components/YearSort';
@@ -25,7 +25,7 @@ export default function ManufacturerHistory() {
       <div className="box">
         <div className="box-title">MANUFACTURERS</div>
         {data.manufacturers.length === 0 ? (
-          <EmptyState>No Cup Series races have been run yet.</EmptyState>
+          <EmptyState>No {seriesName('cup')} races have been run yet.</EmptyState>
         ) : (
           <>
             <div className="table-scroll">

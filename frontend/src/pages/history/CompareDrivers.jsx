@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../../api/client';
-import { useApiData } from '../../api/useApiData';
+import { useApiData, seriesName } from '../../api/useApiData';
 import { Loading, ErrorBox } from '../../components/Common';
 import { useNameCardModals } from '../../components/useNameCardModals';
 import SortTable from '../../components/SortTable';
@@ -65,7 +65,7 @@ function Comparison({ data, onOpenDriver }) {
             <button key={v.key} type="button" className={`nav-btn${view === v.key ? ' active' : ''}`} onClick={() => setView(v.key)}>{v.label}</button>
           ))}
         </div>
-        {rows.length ? rows.map((r) => <Bars key={r.label} row={r} />) : <p className="muted">Neither one has raced in the Cup Series.</p>}
+        {rows.length ? rows.map((r) => <Bars key={r.label} row={r} />) : <p className="muted">Neither one has raced in the {seriesName('cup')}.</p>}
       </div>
       {data.league.length > 0 && (
         <div className="box">
@@ -117,7 +117,7 @@ function Comparison({ data, onOpenDriver }) {
       )}
       <div className="box">
         <div className="box-title">HEAD TO HEAD</div>
-        {met.races === 0 ? <p className="muted">They haven't raced each other in the Cup Series since {data.since}.</p> : (
+        {met.races === 0 ? <p className="muted">They haven't raced each other in the {seriesName('cup')} since {data.since}.</p> : (
           <>
             <p>They've run {show(met.races)} Cup {met.races === 1 ? 'race' : 'races'} together, {met.from === met.to ? `all in ${met.from}` : `from ${met.from} to ${met.to}`}.</p>
             <table className="compare-table">

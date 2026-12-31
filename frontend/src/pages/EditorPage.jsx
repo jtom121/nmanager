@@ -1,7 +1,7 @@
 import { TrackOutline, outlineFromFile } from '../components/TrackOutline';
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
-import { useApiData, useSeriesInfo } from '../api/useApiData';
+import { useApiData, useSeriesInfo, seriesName } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
 import NumberBadge from '../components/NumberBadge';
 import ConfirmDialog, { isConfirmSkipped } from '../components/ConfirmDialog';
@@ -238,7 +238,7 @@ export function SeriesField({ currentKey, isPlayer, setEdits }) {
             return next;
           });
         }}>
-        {currentKey === 'cup' && <option value="cup">Cup Series</option>}
+        {currentKey === 'cup' && <option value="cup">{seriesName('cup')}</option>}
         {!known && <option value={currentKey || ''}>{currentKey ? series.name(currentKey) : '—'}</option>}
         {options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}
       </select>
@@ -989,7 +989,7 @@ function ManufacturerRow({ make, onSaved }) {
     catch (e) { setError(errText(e)); }
     finally { setBusy(false); }
   };
-  const status = make.active ? `Cup Series · ${make.teams.length} team${make.teams.length === 1 ? '' : 's'}`
+  const status = make.active ? `${seriesName('cup')} · ${make.teams.length} team${make.teams.length === 1 ? '' : 's'}`
     : make.left ? 'Left NASCAR' : make.can_join ? 'Not in NASCAR · can join' : 'Not in NASCAR · won\u2019t join';
   return (
     <div style={{ borderBottom: '1px solid var(--panel-light)', paddingBottom: '0.5rem', marginBottom: '0.5rem' }}>
@@ -1396,12 +1396,12 @@ function CatalogRaceRow({ race, onSaved, street }) {
             onChange={(e) => setEdits((p) => ({ ...p, laps: parseInt(e.target.value, 10) || '' }))} /></label>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(15rem, 1fr))', gap: '0.375rem', marginBottom: '0.375rem' }}>
-        <LowerSeriesFields label="National Series" value={merged.national} onChange={(v) => setEdits((p) => ({ ...p, national: v }))} />
-        <LowerSeriesFields label="Truck Series" value={merged.truck} onChange={(v) => setEdits((p) => ({ ...p, truck: v }))} />
+        <LowerSeriesFields label={seriesName('national')} value={merged.national} onChange={(v) => setEdits((p) => ({ ...p, national: v }))} />
+        <LowerSeriesFields label={seriesName('truck')} value={merged.truck} onChange={(v) => setEdits((p) => ({ ...p, truck: v }))} />
         {street ? (
-          <div className="muted" style={{ fontSize: '0.85rem', alignSelf: 'center' }}>ARCA Series: never races on street courses.</div>
+          <div className="muted" style={{ fontSize: '0.85rem', alignSelf: 'center' }}>{seriesName('arca')}: never races on street courses.</div>
         ) : (
-          <LowerSeriesFields label="ARCA Series" value={merged.arca} onChange={(v) => setEdits((p) => ({ ...p, arca: v }))} />
+          <LowerSeriesFields label={seriesName('arca')} value={merged.arca} onChange={(v) => setEdits((p) => ({ ...p, arca: v }))} />
         )}
       </div>
       <CelebrationField label="Victory celebration (this race):" value={edits.celebration ?? race.celebration ?? ''}
@@ -1475,7 +1475,7 @@ function AddRaceForm({ track, isNewTrack, onSaved, intlSeries = [] }) {
         {isNewTrack && intlSeries.length > 0 && (
           <label style={{ fontSize: '0.9rem' }}>Series:<br />
             <select value={form.intl} style={{ width: '100%' }} onChange={(e) => set({ intl: e.target.value, street: false })}>
-              <option value="">Cup Series (all NASCAR series)</option>
+              <option value="">{seriesName('cup')} (all NASCAR series)</option>
               {intlSeries.map((ser) => <option key={ser.key} value={ser.key}>{ser.name} only</option>)}
             </select></label>
         )}

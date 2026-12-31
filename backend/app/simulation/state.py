@@ -50,7 +50,7 @@ import copy
 import secrets
 import copy as _copy_module
 import random
-from . import engine
+from . import engine, real_history
 
 # Capture the engine's pristine initial values once at import time, before any
 # game has run. new_state_dict() uses this instead of getattr(engine, name) so
@@ -125,6 +125,8 @@ STATE_VARS = [
     "pickem",
     "season_feuds",
     "league_evolution",
+    "renamed_cup_winners",
+    "real_history",
     "personality_version",
     "trophy_case",
     "real_mpd_names",
@@ -284,6 +286,8 @@ SNAPSHOT_DEFAULT_VARS = {
     "pickem",
     "season_feuds",
     "league_evolution",
+    "renamed_cup_winners",
+    "real_history",
     "personality_version",
     "trophy_case",
     "real_mpd_names",
@@ -521,6 +525,8 @@ def new_state_dict(settings: dict = None):
         (same shape as engine.schedule entries). When provided, this wins
         over schedule_length/schedule_style, and REGULAR_SEASON_RACES/
         CHASE_RACES scale off its length the same way schedule_length does.
+      - real_history: bool -- if False, nothing that happened before the
+        league exists (see real_history.py).
       - points_system: list[int] -- finishing-position race points, index 0
         = winner. Missing/short lists fall back to the engine default for
         the remaining positions.
@@ -544,6 +550,8 @@ def new_state_dict(settings: dict = None):
             state[name] = copy.deepcopy(_ENGINE_INITIAL_SNAPSHOT.get(name))
     state[PENDING_RACE_SESSION_KEY] = None
     state[PENDING_ALLSTAR_SESSION_KEY] = None
+    state["real_history"] = settings.get("real_history") is not False
+    real_history.apply(state["real_history"])
 
     start_year = settings.get("start_year")
     if isinstance(start_year, int) and start_year > 0:
@@ -624,6 +632,8 @@ def new_state_dict(settings: dict = None):
     if isinstance(custom_teams, list) and len(custom_teams) >= 2:
         _generate_missing_seat_drivers(state)
 
+    if not state["real_history"]:
+        real_history.clear_new_league(state)
     _seed_custom_driver_career_stats(state)
 
     parity = settings.get("parity")
@@ -764,6 +774,8 @@ def new_state_dict(settings: dict = None):
     # The first season's National/Truck Series numbers, known before race 1.
     engine.assign_lower_series_season_numbers()
     engine.ensure_team_owners()
+    if not engine.real_history:
+        real_history.finish_new_league()
     # A new league's charter count is what it starts with (load_state()
     # above treated it like an old save).
     engine.league_charter_total = None
@@ -906,6 +918,7 @@ def _load_state(state: dict):
             # (deep-copied so we don't share mutable state with the module default).
             value = copy.deepcopy(getattr(engine, name, None))
         setattr(engine, name, value)
+    real_history.apply(engine.real_history)
     engine.fix_misspelled_driver_names()
     # International / Commissioner-made series: the built-in ones in older
     # saves, and the series lists matching this league's.
@@ -1049,6 +1062,7 @@ def export_league_bundle(state: dict) -> dict:
             "start_year": state.get("current_year"),
             "parity": state.get("parity_mode"),
             "chase_enabled": state.get("chase_enabled"),
+            "real_history": state.get("real_history") is not False,
         },
         "custom_teams": state.get("teams"),
         "custom_drivers": state.get("drivers"),

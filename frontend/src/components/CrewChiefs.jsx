@@ -6,6 +6,9 @@ import { Loading, ErrorBox } from './Common';
 import NumberBadge from './NumberBadge';
 import SortTable from './SortTable';
 import StarRating from './StarRating';
+import CupYearlyStats from './CupYearlyStats';
+import DriverCardModal from './DriverCardModal';
+import { ExpandStatsButton } from './ExtraStats';
 
 // Crew chiefs: the Teams / Drivers tab, and one's own pop-up from wherever his
 // name is (backend/app/simulation/crew_chiefs.py).
@@ -21,6 +24,7 @@ const Link = ({ name, onOpen }) => (onOpen ? <button type="button" className="dr
  * retired driver who became one (inDriver: his name is already up top). */
 export function CrewChiefProfile({ id, inDriver = false, onOpenDriver, onOpenTeam }) {
   const { data: c, error, loading } = useApiData(() => api.crewChief(id), [id]);
+  const [more, setMore] = useState(false);
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} />;
   if (!c) return null;
@@ -29,10 +33,10 @@ export function CrewChiefProfile({ id, inDriver = false, onOpenDriver, onOpenTea
   const rows = [
     ['Team', c.team && <Link name={c.team} onOpen={onOpenTeam} />],
     ['Manufacturer', c.manufacturer],
-    ['Driver', c.driver && <Link name={c.driver} onOpen={onOpenDriver} />],
-    ['Car', c.team && c.number != null && `#${c.number}`],
+    ['Driver', c.driver && <>{c.team && c.number != null && `${c.number} - `}<Link name={c.driver} onOpen={onOpenDriver} /></>],
     ['Contract', c.signed_through && `Through ${c.signed_through}`],
     ['Retired', c.retired],
+    ['Hall of Fame', c.hall_of_fame && !inDriver && `Class of ${c.hall_of_fame}`],
     ['Born', c.born && `${c.born} (Age ${c.age})`],
     ['Home', c.home],
     ['College', c.college],
@@ -63,22 +67,10 @@ export function CrewChiefProfile({ id, inDriver = false, onOpenDriver, onOpenTea
           {c.chemistry != null && <div className="driver-profile-row"><strong>Chemistry</strong>: <StarRating value={c.chemistry} /></div>}
         </div>
       </div>
-      <div className="section-heading">CAREER SINCE {c.since}</div>
-      {c.stints.length === 0 ? <p className="muted">No races as a Cup crew chief yet.</p> : (
-        <div className="table-scroll">
-          <SortTable>
-            <thead><tr><th>Driver</th><th>Team</th><th>Years</th><th>Races</th><th>Wins</th><th>Titles</th></tr></thead>
-            <tbody>
-              {c.stints.map((s, i) => (
-                <tr key={i}>
-                  <td><Link name={s.driver} onOpen={onOpenDriver} /></td><td>#{s.car} {s.team}</td><td>{s.from === s.to ? s.from : `${s.from}\u2013${s.to}`}</td>
-                  <td>{s.races}</td><td>{s.wins}</td><td>{s.titles}</td>
-                </tr>
-              ))}
-            </tbody>
-          </SortTable>
-        </div>
-      )}
+      {c.yearly_stats.length > 0 && <ExpandStatsButton extra={{ open: more, toggle: () => setMore(!more) }} />}
+      <CupYearlyStats driver={{ career_totals: c.totals, yearly_stats: c.yearly_stats, stages_enabled: c.stages_enabled }} title={`CREW CHIEF STATS SINCE ${c.since}`}
+        extra={{ on: more }} onOpenTeam={onOpenTeam} driverCell={(name) => <Link name={name} onOpen={onOpenDriver} />} />
+      {c.yearly_stats.length === 0 && <p className="muted">No races as a Cup crew chief yet.</p>}
     </div>
   );
 }
@@ -96,15 +88,21 @@ export function CrewChiefModal({ id, onClose, onOpenDriver, onOpenTeam }) {
     </div>, document.body);
 }
 
-/** His name, which opens his pop-up. */
+/** His name, which opens his pop-up (his driver page's Crew Chief tab, if he
+ * used to race). */
 export default function CrewChiefLink({ chief, onOpenDriver, onOpenTeam }) {
   const [open, setOpen] = useState(false);
   if (!chief) return null;
   if (!chief.id || chief.id === 'interim') return chief.name;
+  const then = (to) => to && ((name) => { setOpen(false); to(name); });
   return (
     <>
       <button type="button" className="driver-name-link" onClick={() => setOpen(true)}>{chief.name}</button>
-      {open && <CrewChiefModal id={chief.id} onClose={() => setOpen(false)} onOpenDriver={onOpenDriver} onOpenTeam={onOpenTeam} />}
+      {open && chief.former_driver && createPortal(
+        <div onClick={(e) => e.stopPropagation()}>
+          <DriverCardModal driverName={chief.name} initialTab="chief" onClose={() => setOpen(false)} onOpenDriver={then(onOpenDriver)} onOpenTeam={then(onOpenTeam)} />
+        </div>, document.body)}
+      {open && !chief.former_driver && <CrewChiefModal id={chief.id} onClose={() => setOpen(false)} onOpenDriver={onOpenDriver} onOpenTeam={onOpenTeam} />}
     </>
   );
 }

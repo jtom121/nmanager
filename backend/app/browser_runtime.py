@@ -244,7 +244,7 @@ def handle(method, path, body_text=None):
     global _looked_up
     before = _made_on_demand()
     try:
-        return _tidy(_handle(method, path, body_text))
+        return _named(path, _tidy(_handle(method, path, body_text)))
     finally:
         # Past seasons unpacked for this request go back to packed-only,
         # and a season just finished is packed (phones' memory).
@@ -283,6 +283,39 @@ def _tidy(text):
     if "r.." in text:
         text = _JR.sub(r"\1.", text)
     return text.replace("Motorsports's", "Motorsports'").replace(" -- ", " \\u2014 ").replace("\\n- \\n-", "\\n-")
+
+
+# The player's own names for the series (Commissioner). Stories, histories and
+# records are written with the game's names, so they're swapped on the way out,
+# in old text too. A value that's only the label ("Truck Series") is how the
+# pages tell the series apart, and stays; saves and the editors aren't touched.
+_NAMES_ALONE = re.compile(r"^/api/(save|load|league-export|editor|commissioner|throwback-lab)")
+_NOT_OURS = ("World", "Winston", "Nextel", "Sprint", "Monster", "Energy")
+
+
+def _named(path, text):
+    from app.simulation import engine
+    renamed = {}
+    for key in engine.series_names or {}:
+        old, new = engine.SERIES_DEFAULT_NAMES.get(key), engine.get_series_name(key)
+        if old and new != old:
+            renamed[old] = json.dumps(new)[1:-1]
+    if not renamed or _NAMES_ALONE.match(path):
+        return text
+    # (a new name with an old one inside it, "Winston Cup Series", isn't redone)
+    words = sorted(set(renamed) | set(renamed.values()), key=len, reverse=True)
+
+    def swap(m):
+        a, b = m.span()
+        lone = text[b] == '"' and (text[a - 1] == '"' and text[a - 2] != "\\" or text[a - 8:a] == '"NASCAR ')
+        return m.group(0) if lone else renamed.get(m.group(0), m.group(0))
+
+    text = re.sub(r"(?<![A-Za-z])(?:" + "|".join(map(re.escape, words)) + r")(?![A-Za-z])", swap, text)
+    cup = renamed.get(engine.SERIES_DEFAULT_NAMES["cup"])
+    if cup and "Cup" not in cup:   # "his first Cup win"
+        short = re.sub(r"\s+Series$", "", cup)
+        text = re.sub(r"(\b[A-Z][a-z]+ )?\bCup(?= [a-z])", lambda m: m.group(0) if (m.group(1) or "").strip() in _NOT_OURS else (m.group(1) or "") + short, text)
+    return text
 
 
 # Requests that aren't GETs but don't change anything worth saving (or that

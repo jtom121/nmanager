@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { ErrorBox } from '../components/Common';
 import { useGame } from '../GameContext';
+import OwnerNotice from '../components/OwnerNotice';
 import LeagueEvolution from '../components/LeagueEvolution';
 import { getSettings, saveSettings, resetSetting, TEXT_SIZES, BG_COLORS, TEXT_COLORS, HEADING_COLORS, HEADING_FONTS, TEXT_FONTS } from '../settings';
 
@@ -452,6 +453,7 @@ export default function SettingsPage() {
       <p className="muted" style={{ fontSize: '0.85rem' }}>
         Track outlines are drawn from map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, available under the Open Database License.
       </p>
+      <OwnerNotice />
     </div>
   );
 }

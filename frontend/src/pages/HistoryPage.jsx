@@ -18,6 +18,7 @@ import AllTimeRecords from './history/AllTimeRecords';
 import HallOfFame from './history/HallOfFame';
 import ManufacturerHistory from './history/ManufacturerHistory';
 import TrackHistory from './history/TrackHistory';
+import DriverDocumentaries from './history/DriverDocumentaries';
 import Documentaries from './history/Documentaries';
 
 // ---------------------------------------------------------------------------
@@ -90,7 +91,7 @@ function ClassicsWatchPicker({ onOpen, seriesName }) {
   );
 }
 
-function NascarClassics() {
+function ClassicRaces() {
   const { data, error, loading, refetch } = useApiData(() => api.historyClassics(), []);
   const series = useSeriesInfo();
   const { openDriver, Modals } = useNameCardModals();
@@ -126,7 +127,7 @@ function NascarClassics() {
   return (
     <div className="box">
       <div className="classics-head">
-        <div className="box-title classics-title">NASCAR CLASSICS</div>
+        <div className="box-title classics-title">CLASSIC RACES</div>
         <button className="year-sort-btn" onClick={() => setSpoilers(!spoilers)}>{spoilers ? 'Hide Spoilers' : 'Show Spoilers'}</button>
       </div>
       {loading && <Loading />}
@@ -154,6 +155,22 @@ function NascarClassics() {
   );
 }
 
+// NASCAR Classics: races to watch again, and each season's documentary
+// (documentary: the year to open it on).
+function NascarClassics({ documentary = null, film = null }) {
+  const [tab, setTab] = useState(film ? 'Driver Documentaries' : documentary ? 'Season Documentaries' : 'Classic Races');
+  return (
+    <div>
+      <div className="nav-row">
+        {['Classic Races', 'Season Documentaries', 'Driver Documentaries'].map((t) => (
+          <button key={t} type="button" className={`nav-btn${tab === t ? ' active' : ''}`} onClick={() => setTab(t)}>{t}</button>
+        ))}
+      </div>
+      {tab === 'Classic Races' ? <ClassicRaces /> : tab === 'Driver Documentaries' ? <DriverDocumentaries start={film} /> : <Documentaries start={documentary} />}
+    </div>
+  );
+}
+
 const TABS = {
   'NASCAR History': SeriesHistory,
   'Driver Lookup': DriverLookup,
@@ -162,7 +179,6 @@ const TABS = {
   'Race Winners': RaceWinnerLookup,
   'Manufacturers': ManufacturerHistory,
   'Track History': TrackHistory,
-  'Documentaries': Documentaries,
   'Silly Seasons': SeasonRecapLookup,
   'All-Time Records': AllTimeRecords,
   'Misc. Stats': MiscStats,
@@ -173,7 +189,7 @@ const TABS = {
 export default function HistoryPage() {
   const [params] = useSearchParams();
   const compare = params.get('compare');   // (COMPARE on a driver's pop-up)
-  const [tab, setTab] = useState(compare ? 'Compare Drivers' : params.get('documentary') ? 'Documentaries' : 'NASCAR History');
+  const [tab, setTab] = useState(compare ? 'Compare Drivers' : params.get('documentary') || params.get('film') ? 'NASCAR Classics' : 'NASCAR History');
   useEffect(() => { if (compare) setTab('Compare Drivers'); }, [params]);
   const Component = TABS[tab];
 
@@ -190,7 +206,7 @@ export default function HistoryPage() {
           </button>
         ))}
       </div>
-      <Component {...(tab === 'Compare Drivers' ? { start: compare, key: `${compare}|${params.get('t')}` } : tab === 'Documentaries' ? { start: Number(params.get('documentary')) || null } : {})} />
+      <Component {...(tab === 'Compare Drivers' ? { start: compare, key: `${compare}|${params.get('t')}` } : tab === 'NASCAR Classics' ? { documentary: Number(params.get('documentary')) || null, film: params.get('film') } : {})} />
     </div>
   );
 }

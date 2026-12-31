@@ -277,6 +277,8 @@ def record_watch():
     # Championships, wins and starts.
     for key, rows, title, unit in (("championships", records["most_champ_driver"], "Most championships", "title"),
                                    ("wins", records["most_wins_career"], "Most Cup Series wins", "win")):
+        if not rows:   # (nobody has one yet, in a league without real-life history)
+            continue
         top, names = holder(rows, key)
         name = closest(key)
         if name and career(name, key):
@@ -294,8 +296,9 @@ def record_watch():
             watch.append(_chase(row["driver"], top["races"], row["races"], len(engine.schedule), "race", top["driver"], "Most starts in a row"))
 
     # This season's wins, against the best season since 1972.
-    best, held = MODERN_SEASON[0], [f"{n} ({y})" for n, y in MODERN_SEASON[1]]
-    by_season, streak_best, run = {}, (MODERN_STREAK[0], MODERN_STREAK[1], None), (None, 0)
+    real, since = engine.real_history, f" since {MODERN}" if engine.real_history else ""
+    best, held = (MODERN_SEASON[0], [f"{n} ({y})" for n, y in MODERN_SEASON[1]]) if real else (0, [])
+    by_season, streak_best, run = {}, (MODERN_STREAK[0], MODERN_STREAK[1], None) if real else (2, "", None), (None, 0)
     for year, race in races:
         winner = race.get("winner")
         if not winner:
@@ -311,7 +314,7 @@ def record_watch():
             best, held = n, [f"{name} ({year})"]
         elif n == best:
             held.append(f"{name} ({year})")
-    if done >= 8:
+    if done >= 8 and best:
         now = {n: w for (n, y), w in by_season.items() if y == engine.current_year}
         name = max(now, key=lambda n: now[n], default=None)
         if name and now[name] * (done + left) / done >= best * 0.6:
@@ -319,11 +322,11 @@ def record_watch():
             status = "Record" if need <= 0 else "On Pace" if on >= best else "Long Shot" if need <= left else "Off Pace"
             text = (f"{_cap(engine.get_pronoun(name, 'subject'))}'s {'tied it' if need == 0 else 'past it'} with {engine.news_plural(left, 'race')} to go." if need <= 0
                     else f"{engine.news_plural(need, 'win')} away with {engine.news_plural(left, 'race')} to go. On pace for {on}.")
-            watch.append({"title": f"Most wins in a season since {MODERN}", "driver": name, "have": have, "record": best, "holder": _names(held), "need": max(0, need),
+            watch.append({"title": f"Most wins in a season{since}", "driver": name, "have": have, "record": best, "holder": _names(held), "need": max(0, need),
                           "status": status, "text": text, "series": None})
     if run[1] >= 3 and run[0] in active:
         need = streak_best[0] - run[1]
-        watch.append({"title": f"Most wins in a row since {MODERN}", "driver": run[0], "have": run[1], "record": streak_best[0], "holder": streak_best[1] if need > 0 or streak_best[2] is None else "",
+        watch.append({"title": f"Most wins in a row{since}", "driver": run[0], "have": run[1], "record": streak_best[0], "holder": streak_best[1] if need > 0 or streak_best[2] is None else "",
                       "need": max(0, need), "status": "Record" if need <= 0 else "On Pace",
                       "text": f"{engine.news_plural(need, 'more win')} ties it, starting this weekend." if need > 0 else "Nobody's stopped it yet.", "series": None})
 
@@ -380,12 +383,12 @@ def record_watch():
         w["last"] = engine._ln(w["driver"])
 
     # Who's next on the career wins list.
-    board = sorted(({r["driver"]: r["wins"] for r in records["most_wins_career"]} | {n: career(n, "wins") for n in active if career(n, "wins")}).items(), key=lambda kv: -kv[1])
+    board = [(r["driver"], r["wins"]) for r in engine.get_all_time_wins_leaderboard()]
     climbing = []
     for name in sorted(active, key=lambda n: -career(n, "wins"))[:8]:
         have = career(name, "wins")
         above = [(n, w) for n, w in board if w >= have and n != name]
-        if have < 10 or not above:
+        if have < 5 or not above:
             continue
         target = above[-1][1] if above[-1][1] > have else have
         rivals = [n for n, w in above if w == target]

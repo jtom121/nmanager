@@ -469,6 +469,8 @@ def _latest():
 
 
 def _text(holder, item):
+    if item[0] == "firesuit" and not engine.real_history:
+        return "Win 13 races in a season"
     return item[3] if holder["kind"] == "driver" and item[3] else item[2]
 
 

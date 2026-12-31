@@ -83,7 +83,7 @@ def case():
     if not tc.get("tracks"):
         tc["tracks"] = True
         _update_old_cards(tc)
-    if not tc.get("legends"):   # every league gets one pack of legends
+    if not tc.get("legends") and engine.real_history:   # every league gets one pack of legends
         tc["legends"] = True
         tc["packs"].insert(0, {"y": LEGENDS, "r": 0, "label": "Legends pack"})
     return tc
@@ -158,7 +158,7 @@ def award_race_pack(race_index):
     if engine.is_crown_jewel_race(name):
         pack["big"] = True
     tc["packs"].append(pack)
-    if race_index + 1 >= len(engine.schedule):   # the season's over
+    if race_index + 1 >= len(engine.schedule) and engine.real_history:   # the season's over
         tc["packs"].append({"y": LEGENDS, "r": 0, "label": f"{engine.current_year} season Legends pack"})
 
 
@@ -580,7 +580,8 @@ def _build_set(year, through=0):
     if not through or through > engine.ALLSTAR_BEFORE_RACE_INDEX:
         for h in engine.hall_of_fame_inductees:
             if h.get("year") == year and engine.driver_yearly_stats.get(h.get("driver")):
-                refs.append({"k": "hof", "y": year, "d": h["driver"]})
+                if not (h.get("biography") or {}).get("crew_chief"):   # (these are driver cards)
+                    refs.append({"k": "hof", "y": year, "d": h["driver"]})
     over = season_over(year) and through >= len(_races(year))
     refs += [ref for ref, at in card_sets.extras()["by_year"].get(year, []) if not through or at <= through or over]
     return refs
@@ -1393,7 +1394,7 @@ def _open_one(pack):
             roll -= chance
         take(kind) or take("base")
     # The last card is usually something special.
-    if pack.get("r") and _rng.random() < LEGEND_PULL:
+    if pack.get("r") and engine.real_history and _rng.random() < LEGEND_PULL:
         return cards + [_rng.choice(_legend_refs())]
     if pack.get("x") and _rng.random() < EXHIBITION_HIT:   # often that event's winner
         won = {x["m"] for x in _exhibitions(pack["y"]) if x["m"].startswith(pack["x"].rstrip("s") if pack["x"] == "duels" else pack["x"])}
@@ -1538,13 +1539,15 @@ def _season_odds(key, seasons):
     """How likely each season is in an any-season pack: all the same, with a
     legend now and then (always, for a type only the Legends have; never a
     Cup driver's card, where theirs are the great ones' rookie cards)."""
+    if LEGENDS not in seasons:
+        return [1] * len(seasons)
     others = sum(1 for y in seasons if y != LEGENDS)
     legends = (0 if key == "base" else others * LEGENDS_SHARE / (1 - LEGENDS_SHARE)) if others else 1
     return [legends if y == LEGENDS else 1 for y in seasons]
 
 
 def _pack_seasons():
-    return finished_seasons() + ([engine.current_year] if engine.current_year not in finished_seasons() else []) + [LEGENDS]
+    return finished_seasons() + ([engine.current_year] if engine.current_year not in finished_seasons() else []) + ([LEGENDS] if engine.real_history else [])
 
 
 def shop_packs():
@@ -1621,7 +1624,7 @@ def shop_stock():
             if len(stock) >= SHOP_CARDS:
                 break
             kind = _rng.choices(list(SHOP_ODDS), list(SHOP_ODDS.values()))[0]
-            season = LEGENDS if len(stock) == 0 else _rng.choice(years)   # (one legend at a time)
+            season = LEGENDS if len(stock) == 0 and engine.real_history else _rng.choice(years)   # (one legend at a time)
             options = [r for r in season_set(TRACKS if kind == "track" and stock else season) if r["k"] == kind]
             if not options:
                 continue
@@ -1754,7 +1757,7 @@ def overview():
             continue
         year = LEGENDS if key in legends else key[1]
         mine[year] = mine.get(year, 0) + 1
-    sets = [{"year": y, "owned": mine.get(y, 0), "total": len(season_set(y))} for y in sorted(set(years) | set(mine) | {LEGENDS, TRACKS}, reverse=True)]
+    sets = [{"year": y, "owned": mine.get(y, 0), "total": len(season_set(y))} for y in sorted(set(years) | set(mine) | ({LEGENDS, TRACKS} if engine.real_history else {TRACKS}), reverse=True)]
     packs = [{"label": p.get("label") or f"{p['y']} pack", "year": p["y"], "big": bool(p.get("big")), "any": bool(p.get("any"))} for p in tc["packs"]]
     year = pick_year()
     return {"on": bool(is_on()), "packs": packs, "sets": sets, "cards": len(owned), "copies": sum(c["n"] for c in tc["cards"]),

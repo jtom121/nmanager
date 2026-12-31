@@ -63,8 +63,7 @@ export default function SeriesHistory() {
       <div className="box">
         <div className="box-title">SERIES HISTORY</div>
         <p className="muted">
-          Click a season to view its full final standings. Seasons with white numbers are real-life champions
-          from before your league began.
+          Click a season to view its full final standings.{(data || []).some((r) => r.real_life) && ' Seasons with white numbers are real-life champions from before your league began.'}
         </p>
         <YearSortToggle dir={dir} onChange={setDir} />
         <div className="table-scroll">

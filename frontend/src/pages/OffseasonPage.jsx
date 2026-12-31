@@ -142,6 +142,7 @@ function SillySeasonResults({ result }) {
         </div>
       )}
       <div className="cta-row"><Link to={`/history?documentary=${result.completed_year}`} className="cta" style={{ textDecoration: 'none' }}>{result.completed_year} DOCUMENTARY</Link></div>
+      <NewFilms year={result.completed_year} />
       <SeasonRecapBoard
         recap={result.offseason_recap}
         sillySeasonEnabled={result.silly_season_enabled}
@@ -188,6 +189,18 @@ function PlayerTeamPreview({ preview }) {
           <Link to="/my-team" className="cta secondary" style={{ textDecoration: 'none' }}>RE-SIGN ON MY TEAM</Link>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The driver documentaries that came out after this season. */
+function NewFilms({ year }) {
+  const { data } = useApiData(() => api.driverDocumentaries(), [year]);
+  const fresh = (data?.films || []).filter((f) => f.out === year);
+  if (!fresh.length) return null;
+  return (
+    <div className="cta-row">
+      {fresh.map((f) => <Link key={f.id} to={`/history?film=${encodeURIComponent(f.id)}`} className="cta secondary" style={{ textDecoration: 'none' }}>{f.name.toUpperCase()}{f.part ? `, PART ${f.part}` : ''}</Link>)}
     </div>
   );
 }

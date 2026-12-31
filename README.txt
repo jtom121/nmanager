@@ -50,11 +50,11 @@ WHERE TO FIND THINGS
 
 My Team          Drivers, crew chief, pit crew, sponsors and money.
 Teams / Drivers  Everybody else's teams, drivers and ratings.
-NASCAR News      Stories, rumors, rivalries and paint schemes.
+NASCAR News      Stories, rumors and paint schemes.
 Race Weekend     Qualifying, the race, and Pick 'Em if you want to
                  try to beat the experts.
 History          Records, past seasons, the Hall of Fame, driver
-                 comparisons and season documentaries.
+                 comparisons, rivalries and season documentaries.
 Trophy Case      Trophies, trading cards and collectibles.
 Skip Ahead       Simulate several races or seasons at once.
 Editor           Change drivers and teams.
@@ -110,6 +110,18 @@ My league is gone
     opening the game the same way you did before (Home Screen icon
     or browser).
   - If you exported it, import the file on the Save / Load page.
+
+
+COPYRIGHT
+----------------------------------------------------------------
+
+NManager (c) 2026 jtom121. All rights reserved.
+
+It's free to play and always will be. Share the link with anybody you
+like, but please don't sell the game, repost it somewhere else or pass
+it off as your own. COPYRIGHT.txt has the details.
+
+If you paid for NManager, somebody else took your money.
 
 
 CREDITS

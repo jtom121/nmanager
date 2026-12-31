@@ -1,3 +1,4 @@
+import OwnerNotice from '../components/OwnerNotice';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useGame } from '../GameContext';
@@ -77,6 +78,7 @@ function StartScreen() {
           LOAD A SAVE
         </Link>
       </div>
+      <OwnerNotice />
     </div>
   );
 }

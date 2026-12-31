@@ -144,6 +144,8 @@ def expected(car_rating):
 
 def _real(driver):
     name, setup, strategy, leadership, wins, titles = REAL[driver]
+    if not engine.real_history:
+        wins = titles = 0
     cc = {"id": "real-" + "-".join(name.lower().split()), "name": name, "age": 45, "setup": setup, "strategy": strategy,
           "leadership": leadership, "cup_wins": wins, "titles": titles, "stints": []}
     return _true_age(cc)
@@ -241,6 +243,8 @@ def ensure():
     for cc in d["retired"]:
         _true_age(cc, cc.get("retired_year"))
     first = not d["cars"] and not d.get("year")
+    if not engine.is_offseason_running:
+        _owners_step_down()
     cars = _seats(empty=True)
     for key in [k for k in d["cars"] if k not in cars]:
         if not engine.is_offseason_running and engine.current_race < len(engine.schedule):
@@ -318,12 +322,14 @@ def after_race(session):
     if d.get("raced") == done:
         return
     d["raced"] = done
+    d.setdefault("log_from", done)
     for place, row in enumerate(results, start=1):
         cc = on_car(row.get("team"), row.get("number"))
         if not cc or not row.get("driver"):
             continue
         stint = _stint(cc, row["team"], row["number"], row["driver"])
         stint["races"] += 1
+        _log_race(cc, row)
         if place == 1:
             stint["wins"] += 1
             cc["cup_wins"] = cc.get("cup_wins", 0) + 1
@@ -370,11 +376,37 @@ def _midseason():
 
 # --- Hiring ------------------------------------------------------------------
 
+def _retire(cc, year):
+    data()["retired"].append({k: cc.get(k) for k in ("id", "name", "age", "setup", "strategy", "leadership", "cup_wins", "titles", "stints", "former_driver", "age_unknown", "home", "college", "college_seasons", "log")} | {"retired_year": year})
+
+
+def _owners_step_down():
+    """Nobody's a crew chief and a team owner at once: one who gets a team of
+    his own leaves the pit box. (The player's crew chiefs aren't asked to
+    own one: see works_for_player.)"""
+    d = data()
+    for key, cc in list(d["cars"].items()):
+        team = cc.get("former_driver") and engine.get_driver_owned_active_team(cc["name"])
+        if team:
+            d["cars"].pop(key)
+            _retire(cc, engine.current_year)
+            _log("left", cc["name"], f"{cc['name']} left the #{key.rsplit('|', 1)[1]} to run {engine.get_pronoun(cc['name'], 'possessive')} own team, {team['name']}.", team=key.rsplit("|", 1)[0])
+    pool = free()
+    for cc in [c for c in pool if c.get("former_driver") and engine.get_driver_owned_active_team(c["name"])]:
+        pool.remove(cc)
+        _retire(cc, engine.current_year)
+
+
+def works_for_player(name):
+    """Whether he's the crew chief of one of the player's cars."""
+    return engine.player_team_exists() and any((c or {}).get("name") == name for c in (engine.team.get("crew_chiefs") or {}).values())
+
+
 def _former_driver(rng, taken):
     """Now and then a retired driver climbs up on the pit box."""
     pool = [r for r in engine.retired_drivers_history if 1 <= engine.current_year - (r.get("retired_year") or 0) <= 6 and 34 <= _age_now(r) <= 53
-            and r.get("name") not in {c.get("name") for c in list(data()["cars"].values()) + free()} and (r.get("stats") or {}).get("starts", 0) >= 60
-            and engine.current_year > engine.league_start_year]
+            and r.get("name") not in {c.get("name") for c in list(data()["cars"].values()) + free() + data()["retired"]} and (r.get("stats") or {}).get("starts", 0) >= 60
+            and engine.current_year > engine.league_start_year and not engine.get_driver_owned_active_team(r.get("name"))]
     if not pool:
         return None
     r = rng.choice(pool)
@@ -394,7 +426,7 @@ def _college_driver(rng):
         for name, college in (rec.get("college_of") or {}).items():
             raced[name] = (college, raced.get(name, (None, 0))[1] + 1)
     pool = [r for r in engine.retired_drivers_history if r.get("name") in raced and r["name"] not in taken and not (r.get("stats") or {}).get("starts")
-            and 2 <= engine.current_year - (r.get("retired_year") or 0) <= 12 and _age_now(r) <= 38]
+            and 2 <= engine.current_year - (r.get("retired_year") or 0) <= 12 and _age_now(r) <= 38 and not engine.get_driver_owned_active_team(r["name"])]
     if not pool:
         return None
     r = rng.choice(pool)
@@ -454,6 +486,207 @@ def lost_to_player(cc):
              driver=seat[1]["driver"], team=seat[0]["name"])
 
 
+# --- Year by year ------------------------------------------------------------
+# cc["log"] = {year: [[team, car, driver, first race, last race], ...]} (races
+# by index): enough to add up his seasons from the saved results.
+
+def _log_race(cc, row):
+    rows = cc.setdefault("log", {}).setdefault(str(engine.current_year), [])
+    where, at = [row["team"], str(row["number"]), row["driver"]], engine.current_race
+    if rows and rows[-1][:3] == where and rows[-1][4] == at - 1:
+        rows[-1][4] = at
+    else:
+        rows.append([*where, at, at])
+
+
+def _season_results(year):
+    """{race index: race} of a season's Cup races."""
+    races = engine.race_winner_history.get(year)
+    if not races or year == engine.current_year:
+        races = engine.race_history if year == engine.current_year else []
+    return {(r.get("race_number") or i + 1) - 1: r for i, r in enumerate(races or []) if r}
+
+
+def _spans(where, races):
+    out = []
+    for at in races:
+        if out and out[-1][4] == at - 1:
+            out[-1][4] = at
+        else:
+            out.append([*where, at, at])
+    return out
+
+
+def _fill_log():
+    """Once per league: the seasons from before the log was kept, worked out
+    from his stints and the results. The chief who finished the season on a
+    car gets its last races; one who was replaced, the ones before those."""
+    d = data()
+    if d.get("log_filled"):
+        return
+    start = tuple(d.get("log_from") or (engine.current_year, 10 ** 6))
+    raced = {}   # {(year, team, car, driver): [race index]} before the log
+    years = {int(y) for y in engine.race_winner_history} | {engine.current_year}
+    for year in sorted(y for y in years if y <= start[0]):
+        for at, race in sorted(_season_results(year).items()):
+            if (year, at) >= start:
+                break
+            for r in race.get("results") or []:
+                raced.setdefault((year, r.get("team"), str(r.get("number")), r.get("driver")), []).append(at)
+    ended = {(int(y), r[0], r[2], str(r[3]), r[4]): r[5] for y, rows in d["seasons"].items() for r in rows or []}
+    for cc in [p[0] for p in everyone()] + d["retired"]:
+        found = {}
+        now = on_car(*next(((p[1], p[2]) for p in everyone() if p[0] is cc and p[1]), (None, None)))
+        for s in cc.get("stints") or []:
+            where = (s["team"], str(s["car"]), s["driver"])
+            logged = sum(r[4] - r[3] + 1 for rows in (cc.get("log") or {}).values() for r in rows if tuple(r[:3]) == where)
+            left = s["races"] - logged
+            seasons = [y for y in range(s["from"], s["to"] + 1) if raced.get((y, *where))]
+            finished = {y: min(ended[(y, cc.get("id"), *where)], len(raced[(y, *where)])) for y in seasons if (y, cc.get("id"), *where) in ended}
+            left -= sum(finished.values())
+            for y in seasons:
+                races = raced[(y, *where)]
+                n = finished.get(y)
+                if n is None:
+                    n = max(0, min(left, len(races)))
+                    left -= n
+                    last = y == engine.current_year and now is cc
+                    races = (races[-n:] if last else races[:n]) if n else []
+                else:
+                    races = races[-n:] if n else []
+                found.setdefault(str(y), []).extend(_spans(where, races))
+        log = cc.setdefault("log", {})
+        for y, rows in found.items():
+            if rows:
+                log[y] = sorted(rows + (log.get(y) or []), key=lambda r: r[3])
+    d["log_filled"] = True
+
+
+def seasons_of(cc):
+    """His year-by-year table, with a driver's columns (one row for each car
+    and driver he had), and the totals."""
+    from . import api_adapters as api
+    _fill_log()
+    out, total = [], {"starts": 0, "wins": 0, "top5": 0, "top10": 0, "championships": cc.get("titles") or 0}
+    for year in sorted(cc.get("log") or {}, key=int):
+        y, by_car = int(year), {}
+        for team, car, driver, first, last in cc["log"][year]:
+            by_car.setdefault((team, car, driver), []).extend(range(first, last + 1))
+        results = _season_results(y)
+        order = engine.standings_history.get(y) or []
+        live = y == engine.current_year and not order
+        for (team, car, driver), races in by_car.items():
+            ran = [results[i] for i in races if i in results]
+            mine = [r for race in ran for r in race.get("results") or [] if r.get("driver") == driver]
+            x = api._season_extra_stats(ran, lambda r, n=driver: n if r.get("driver") == n else None, True).get(driver)
+            if not x:
+                continue
+            wins = sum(r.get("position") == 1 for r in mine)
+            starts = [i for i, race in results.items() if any(r.get("driver") == driver for r in race.get("results") or [])]
+            # The driver's place in the standings is his too if he was there
+            # for most of the season and the end of it.
+            points, place = sum(r.get("race_points") or 0 for r in mine), None
+            if x["starts"] * 2 > len(starts) and max(races) >= max(starts):
+                if live:
+                    rows = engine.get_current_sorted_standings(eligible_only=False, require_start=True)
+                    place = next((i for i, r in enumerate(rows, start=1) if r.get("driver") == driver), None)
+                    points = engine.standings.get(driver, points)
+                else:
+                    row = next(((i, r) for i, r in enumerate(order, start=1) if r.get("driver") == driver), None)
+                    if row:
+                        place, points = row[1].get("position") or row[0], row[1].get("points") or points
+            number = mine[-1].get("number")
+            out.append({"year": y, "team": team, "number": number, "driver": driver, "points": points, "starts": x["starts"], "wins": wins, "top5": x["top5"],
+                        "number_colors": mine[-1].get("number_colors") or engine.get_historical_number_colors(number), "top10": x["top10"],
+                        "stage_wins": sum(race.get(k) == driver for race in ran for k in ("stage_1_winner", "stage_2_winner", "stage_3_winner")),
+                        "avg_finish": x["avg_finish"], "standings_position": place, "in_progress": live, "extra": x})
+            for key, n in (("starts", x["starts"]), ("wins", wins), ("top5", x["top5"]), ("top10", x["top10"])):
+                total[key] += n
+    total["championships"] = sum(s.get("titles") or 0 for s in cc.get("stints") or [])
+    return out, total
+
+
+def of_cup_driver(name):
+    """Everybody who's been this driver's crew chief in the Cup Series, in
+    order, with the driver's stats for those races."""
+    from . import api_adapters as api
+    _fill_log()
+    d, out, known = data(), [], set()
+    for cc in [p[0] for p in everyone()] + d["retired"]:
+        known.add(cc.get("id"))
+        races = {int(y): [i for r in rows if r[2] == name for i in range(r[3], r[4] + 1)] for y, rows in (cc.get("log") or {}).items()}
+        races = {y: x for y, x in races.items() if x}
+        if races:
+            titles = sum(s.get("titles") or 0 for s in cc.get("stints") or [] if s["driver"] == name)
+            out.append(({"id": cc.get("id"), "name": cc["name"], "former_driver": has_driver_page(cc)}, races, titles))
+    # Older leagues didn't keep everybody. Their seasons are still in the books.
+    lost = {}
+    for y, rows in d["seasons"].items():
+        for r in rows or []:
+            if r[4] == name and r[0] not in known:
+                at = [i for i, race in sorted(_season_results(int(y)).items()) if any(x.get("driver") == name and x.get("team") == r[2] for x in race.get("results") or [])]
+                row = lost.setdefault(r[0], [{"id": None, "name": r[1], "former_driver": False}, {}, 0])
+                row[1][int(y)] = at[-r[5]:] if r[5] else []
+                row[2] += bool(r[10])
+    rows, seasons = [], {}
+    for chief, races, titles in out + [tuple(x) for x in lost.values()]:
+        ran = []
+        for y, at in races.items():
+            results = seasons.setdefault(y, _season_results(y))
+            ran += [results[i] for i in at if i in results]
+        x = api._season_extra_stats(ran, lambda r: name if r.get("driver") == name else None, True).get(name)
+        if x:
+            first = min((y, min(at)) for y, at in races.items() if at)
+            rows.append({"chief": chief, "from": first[0], "to": max(y for y, at in races.items() if at), "starts": x["starts"], "wins": sum(r.get("winner") == name for r in ran),
+                         "top5": x["top5"], "top10": x["top10"], "avg_finish": x["avg_finish"], "titles": titles, "_at": first})
+    rows.sort(key=lambda r: r.pop("_at"))
+    return rows
+
+
+# --- The Hall of Fame --------------------------------------------------------
+
+HOF_WINS = 40
+
+
+def hof_candidates():
+    """Retired crew chiefs with 40 Cup wins: [(name, plaque)]."""
+    return [(c["name"], hof_plaque(c)) for c in data()["retired"] if (c.get("cup_wins") or 0) >= HOF_WINS]
+
+
+def hof_plaque(cc):
+    _rows, totals = seasons_of(cc)
+    teams = []
+    for s in sorted(cc.get("stints") or [], key=lambda s: s["from"]):
+        if s.get("races"):
+            if teams and teams[-1][0] == s["team"]:
+                teams[-1][2] = max(teams[-1][2], s["to"])
+            else:
+                teams.append([s["team"], s["from"], s["to"]])
+    return {"crew_chief": True, "teams": [[t, str(a) if a == b else f"{a}\u2013{b}"] for t, a, b in teams], "starts": 0, "wins": cc.get("cup_wins") or 0,
+            "top10": totals["top10"], "titles": cc.get("titles") or 0, "accomplishments": hof_lines(cc)}
+
+
+def hof_lines(cc):
+    wins, titles = cc.get("cup_wins") or 0, cc.get("titles") or 0
+    return ([f"{titles} NASCAR Cup Series championship{'' if titles == 1 else 's'} as a crew chief"] if titles else []) + [f"{wins} NASCAR Cup Series wins as a crew chief"]
+
+
+def hof_chief(name):
+    """For a Hall of Famer who was a crew chief here: who he is, his car's
+    icon, and what he won. None for anyone else."""
+    cc = next((c for c in data()["retired"] + [p[0] for p in everyone()] if c.get("name") == name and any(s.get("races") for s in c.get("stints") or [])), None)
+    if not cc:
+        return None
+    rows, _t = seasons_of(cc)
+    most = {}
+    for r in rows:
+        key = (r["team"], str(r["number"]))
+        most[key] = (most.get(key, (0,))[0] + r["starts"], r["number"], r["number_colors"])
+    best = max(most.values(), key=lambda x: x[0], default=(0, None, None))
+    return {"id": cc.get("id"), "name": cc["name"], "former_driver": has_driver_page(cc), "number": best[1], "number_colors": best[2],
+            "wins": cc.get("cup_wins") or 0, "titles": cc.get("titles") or 0, "lines": hof_lines(cc)}
+
+
 # --- Between seasons ---------------------------------------------------------
 
 def season_end():
@@ -491,6 +724,7 @@ def season_start():
     if d.get("year") == year:
         return
     d["year"] = year
+    _owners_step_down()
     rng = random.Random(f"{engine.league_rng_key()}:cccarousel:{year}")
     seats, trouble = _seats(), d.pop("trouble", {})
     out = lambda key, cc: free().append(_let_go(cc))
@@ -513,7 +747,7 @@ def season_start():
         team_name, number = key.rsplit("|", 1)
         if cc["age"] >= engine.CC_RETIRE_AGE or (cc["age"] >= 58 and rng.random() < 0.07 * (cc["age"] - 57)):
             d["cars"].pop(key)
-            d["retired"].append({k: cc.get(k) for k in ("id", "name", "age", "setup", "strategy", "leadership", "cup_wins", "titles", "stints", "former_driver", "age_unknown", "home", "college", "college_seasons")} | {"retired_year": year - 1})
+            _retire(cc, year - 1)
             _log("retired", cc["name"], f"{cc['name']} retired after {engine.news_plural(cc.get('cup_wins', 0), 'Cup win')}." if cc.get("cup_wins") else f"{cc['name']} retired.", team=team_name)
             continue
         driver = (cc.get("stints") or [{}])[-1].get("driver")
@@ -590,8 +824,18 @@ def season_start():
             c["age"] = c.get("age", 45) + 1
             if c["age"] < 62 and rng.random() > 0.2:
                 pool.append(c)
-        d["free"] = sorted(pool, key=lambda c: -engine.crew_chief_overall(c))[:KEEP_FREE]
-    d["retired"] = sorted(d["retired"], key=lambda c: (-(c.get("cup_wins") or 0), -(c.get("retired_year") or 0)))[:120]
+        kept = sorted(pool, key=lambda c: -engine.crew_chief_overall(c))[:KEEP_FREE]
+        # Anyone who's been on a pit box stays on record.
+        for c in d["free"]:
+            if c not in kept and any(s.get("races") for s in c.get("stints") or []):
+                _retire(c, year - 1)
+        d["free"] = kept
+    d["retired"] = sorted(d["retired"], key=lambda c: (-(c.get("cup_wins") or 0), -(c.get("retired_year") or 0)))[:220]
+
+
+def has_driver_page(cc):
+    """He raced here, so he and the driver share a page."""
+    return bool(cc.get("former_driver") and any(r.get("name") == cc["name"] for r in engine.retired_drivers_history))
 
 
 def _starts(name):
@@ -620,15 +864,15 @@ def _summary(cc, team_name, number, driver, trouble=None):
         status = "Hot Seat" if (trouble or {}).get(key_of(team_name, number), 0) >= 9 and engine.current_race >= 8 else "Contract Ending" if cc.get("years", 2) <= 1 else "Rookie" if first else None
     return {"id": cc.get("id"), "name": cc["name"], "age": None if cc.get("age_unknown") else cc.get("age"), "overall": engine.crew_chief_overall(cc),
             "wins": cc.get("cup_wins", 0), "titles": cc.get("titles", 0), "team": team_name, "number": number, "driver": driver or None,
-            "number_colors": engine.get_number_colors_for_driver(driver) if driver else None, "status": status, "former_driver": bool(cc.get("former_driver"))}
+            "number_colors": engine.get_number_colors_for_driver(driver) if driver else None, "status": status, "former_driver": has_driver_page(cc)}
 
 
 def page():
     ensure()
     trouble = _trouble() if engine.current_race >= 8 else {}
     people = [_summary(*p, trouble) for p in everyone()]
-    leaders = sorted([{"id": p["id"], "name": p["name"], "wins": p["wins"], "titles": p["titles"], "note": p["team"] or "Free agent"} for p in people]
-                     + [{"id": c.get("id"), "name": c["name"], "wins": c.get("cup_wins") or 0, "titles": c.get("titles") or 0, "note": f"Retired in {c['retired_year']}"} for c in data()["retired"]],
+    leaders = sorted([{"id": p["id"], "name": p["name"], "wins": p["wins"], "titles": p["titles"], "note": p["team"] or "Free agent", "former_driver": p["former_driver"]} for p in people]
+                     + [{"id": c.get("id"), "name": c["name"], "wins": c.get("cup_wins") or 0, "titles": c.get("titles") or 0, "note": f"Retired in {c['retired_year']}", "former_driver": has_driver_page(c)} for c in data()["retired"]],
                      key=lambda r: (-r["wins"], -r["titles"], r["name"]))
     return {"working": sorted((p for p in people if p["team"]), key=lambda p: (-p["overall"], p["name"])),
             "free": sorted((p for p in people if not p["team"]), key=lambda p: (-p["overall"], p["name"])),
@@ -649,19 +893,26 @@ def profile(cc_id):
     _true_age(cc, (retired or {}).get("retired_year"))
     age = None if cc.get("age_unknown") else cc.get("age")
     team_data = engine.get_team_by_name(team_name) if team_name else None
-    stints = [{**{k: s[k] for k in ("team", "car", "driver", "from", "to", "races", "wins", "titles")}} for s in reversed(cc.get("stints") or []) if s["races"] or (s is (cc.get("stints") or [None])[-1] and team_name == s["team"])]
-    merged = {}   # (one row for each driver he's had in a car)
-    for s in stints:
-        row = merged.setdefault((s["team"], s["car"], s["driver"]), {**s, "races": 0, "wins": 0, "titles": 0})
-        row.update({"from": min(row["from"], s["from"]), "to": max(row["to"], s["to"]), **{k: row[k] + s[k] for k in ("races", "wins", "titles")}})
-    stints = sorted(merged.values(), key=lambda s: (-s["to"], -s["from"], -s["races"]))
+    rows, totals = seasons_of(cc)
     mine = engine.player_team_exists() and team_name == engine.team.get("team_name")
     return {**_summary(*found), "setup": cc.get("setup"), "strategy": cc.get("strategy"), "leadership": cc.get("leadership"),
             "chemistry": round((cc.get("chemistry") or {}).get(driver, 0)) if driver else None, "signed_through": engine.current_year + max(0, cc.get("years", 1) - 1) if team_name else None,
             "home": home, "college": college, "born": (retired["retired_year"] if retired else engine.current_year) - age if age else None,
             "manufacturer": (team_data or {}).get("manufacturer"), "salary": cc.get("salary") if mine else None,
-            "stints": stints, "since": engine.league_start_year, "retired": (retired or {}).get("retired_year"), "mine": mine,
+            "yearly_stats": rows, "totals": totals, "stages_enabled": engine.stages_enabled, "since": engine.league_start_year, "hall_of_fame": engine.get_driver_hof_class(cc["name"]), "retired": (retired or {}).get("retired_year"), "mine": mine,
             "driver_starts": _starts(cc["name"]) if cc.get("former_driver") else None, "college_seasons": cc.get("college_seasons")}
+
+
+def car_of(name):
+    """(number, colors) of the car a retired driver is the crew chief of now,
+    or None."""
+    if not any(r.get("name") == name for r in engine.retired_drivers_history):
+        return None
+    for cc, team_name, number, driver in everyone():
+        if team_name and cc.get("former_driver") and cc.get("name") == name:
+            seat = next((s for s in (engine.get_team_by_name(team_name) or {}).get("seats") or [] if str(s.get("number")) == str(number)), {})
+            return number, seat.get("number_colors") or (engine.get_number_colors_for_driver(driver) if driver else engine.get_historical_number_colors(number))
+    return None
 
 
 def for_driver(name):
@@ -669,4 +920,4 @@ def for_driver(name):
     seat = engine.get_seat_for_driver(name)
     team_name = engine.get_driver_team_name(name)
     cc = on_car(team_name, seat.get("number")) if seat else None
-    return {"id": cc.get("id"), "name": cc["name"], "overall": engine.crew_chief_overall(cc)} if cc else None
+    return {"id": cc.get("id"), "name": cc["name"], "overall": engine.crew_chief_overall(cc), "former_driver": has_driver_page(cc)} if cc else None

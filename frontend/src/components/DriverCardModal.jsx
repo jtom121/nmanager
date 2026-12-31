@@ -178,14 +178,80 @@ function winLists(driver) {
   return Object.keys(driver).filter((k) => k.endsWith('_series_wins') && Array.isArray(driver[k]));
 }
 
+// Career tiles: the Cup Series, or (never in Cup) his busiest series.
+function careerTiles(driver, seriesInfo) {
+  if ((driver.career_totals?.starts || 0) > 0) return [driver.career_totals, 'CUP SERIES CAREER'];
+  const others = Object.entries(driver.other_series_career_totals || {}).filter(([, t]) => (t?.starts || 0) > 0);
+  others.sort((a, b) => (b[1].starts || 0) - (a[1].starts || 0));
+  return others.length ? [others[0][1], `${seriesInfo.name(others[0][0]).toUpperCase()} CAREER`] : [null, ''];
+}
+
+function CareerTiles({ tiles, label }) {
+  if (!tiles) return null;
+  return (
+    <>
+      <div className="driver-tiles-label">{label}</div>
+      <div className="driver-tiles">
+        {[['STARTS', tiles.starts], ['WINS', tiles.wins], ['TOP 10S', tiles.top10], ['TITLES', tiles.championships]].map(([l, v]) => (
+          <div key={l} className="driver-tile"><b>{v || 0}</b><i>{l}</i></div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function CupWinsList({ wins }) {
+  if (!wins?.length) return null;
+  return (
+    <div>
+      <div className="section-heading">CUP SERIES WINS ({wins.length})</div>
+      <ul className="list-clean">
+        {wins.map((w, idx) => <li key={idx}>{w.year} — {w.race_name || w.track}</li>)}
+      </ul>
+    </div>
+  );
+}
+
+/** Under History: who's been his crew chief in the Cup Series, and how he did
+ * with each one. */
+function DriverCrewChiefs({ driver, onOpenDriver, onOpenTeam }) {
+  const rows = driver.crew_chiefs;
+  // (his real career from before the league isn't in here)
+  const partial = (driver.career_totals?.starts || 0) > rows.reduce((n, r) => n + r.starts, 0);
+  return (
+    <div>
+      <div className="section-heading">CREW CHIEFS{partial ? ` SINCE ${driver.league_start_year}` : ''}</div>
+      {rows.length === 0 ? <p className="muted">None on record.</p> : (
+        <div className="table-scroll">
+          <SortTable>
+            <thead><tr><th>Crew Chief</th><th>Years</th><th>Starts</th><th>Wins</th><th>T5</th><th>T10</th><th>AVG</th><th>Titles</th></tr></thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={i}>
+                  <td><CrewChiefLink chief={r.chief} onOpenDriver={onOpenDriver} onOpenTeam={onOpenTeam} /></td>
+                  <td>{r.from === r.to ? r.from : `${r.from}\u2013${r.to}`}</td>
+                  <td>{r.starts}</td><td>{r.wins}</td><td>{r.top5}</td><td>{r.top10}</td>
+                  <td>{typeof r.avg_finish === 'number' ? r.avg_finish.toFixed(1) : '--'}</td><td>{r.titles}</td>
+                </tr>
+              ))}
+            </tbody>
+          </SortTable>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * A driver's page / pop-up, in sections picked by the tabs under the name:
- * Overview (biography, ratings, accomplishments), Stats, Wins and History.
+ * Overview (biography, ratings, accomplishments), Stats, Wins and History. A
+ * retired driver who became a crew chief has one page for both, which opens on
+ * the Crew Chief tab when that's what was clicked (initialTab).
  */
-export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege }) {
+export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege, initialTab = 'overview' }) {
   const seriesInfo = useSeriesInfo();
   const trophyCase = useTrophyCase();
-  const [tab, setTab] = useState('overview');
+  const [tab, setTab] = useState(initialTab);
   const [shownFor, setShownFor] = useState(driver.name);
   if (shownFor !== driver.name) { setShownFor(driver.name); setTab('overview'); }
 
@@ -208,19 +274,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
       card.series && card.series !== 'NASCAR Cup Series' ? card.series : null,
       bio.age != null ? `Age ${bio.age}` : null]).filter(Boolean).join(' \u00b7 ');
 
-  // Career tiles: the Cup Series, or (never in Cup) his busiest series.
-  let tiles = null;
-  let tilesLabel = 'CUP SERIES CAREER';
-  if ((driver.career_totals?.starts || 0) > 0) {
-    tiles = driver.career_totals;
-  } else {
-    const others = Object.entries(driver.other_series_career_totals || {}).filter(([, t]) => (t?.starts || 0) > 0);
-    others.sort((a, b) => (b[1].starts || 0) - (a[1].starts || 0));
-    if (others.length) {
-      tiles = others[0][1];
-      tilesLabel = `${seriesInfo.name(others[0][0]).toUpperCase()} CAREER`;
-    }
-  }
+  const [tiles, tilesLabel] = careerTiles(driver, seriesInfo);
 
   const tabs = (
     <>
@@ -235,16 +289,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
           );
         })}
       </div>
-      {tab === 'overview' && tiles && (
-        <>
-          <div className="driver-tiles-label">{tilesLabel}</div>
-          <div className="driver-tiles">
-            {[['STARTS', tiles.starts], ['WINS', tiles.wins], ['TOP 10S', tiles.top10], ['TITLES', tiles.championships]].map(([l, v]) => (
-              <div key={l} className="driver-tile"><b>{v || 0}</b><i>{l}</i></div>
-            ))}
-          </div>
-        </>
-      )}
+      {tab === 'overview' && <CareerTiles tiles={tiles} label={tilesLabel} />}
     </>
   );
 
@@ -296,16 +341,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
 
       {tab === 'wins' && (
         <>
-          {(driver.career_wins || []).length > 0 && (
-            <div>
-              <div className="section-heading">CUP SERIES WINS ({driver.career_wins.length})</div>
-              <ul className="list-clean">
-                {driver.career_wins.map((w, idx) => (
-                  <li key={idx}>{w.year} — {w.race_name || w.track}</li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <CupWinsList wins={driver.career_wins} />
           {(driver.other_wins || []).length > 0 && (
             <div>
               <div className="section-heading">EXHIBITION WINS ({driver.other_wins.length})</div>
@@ -335,6 +371,7 @@ export function DriverSections({ driver, onOpenTeam, onOpenDriver, onOpenCollege
           </div>
         ) : <p className="muted">Nothing here yet.</p>
       )}
+      {tab === 'history' && driver.crew_chiefs && <DriverCrewChiefs driver={driver} onOpenDriver={onOpenDriver} onOpenTeam={onOpenTeam} />}
     </div>
   );
 }
@@ -516,7 +553,7 @@ function DriverEditPanel({ driverName, isProspect, isRetired, initial, onSaved, 
  * conditionally: <DriverCardModal driverName={x} onClose={...} /> only
  * when driverName is non-null.
  */
-export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpenDriver, onOpenCollege }) {
+export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpenDriver, onOpenCollege, initialTab }) {
   const { data: driver, error, loading, refetch } = useApiData(
     () => api.historyDriver(driverName),
     [driverName]
@@ -567,7 +604,7 @@ export default function DriverCardModal({ driverName, onClose, onOpenTeam, onOpe
 
         {driver && !editing && (
           <div>
-            <DriverSections driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver} onOpenCollege={onOpenCollege} />
+            <DriverSections driver={driver} onOpenTeam={onOpenTeam} onOpenDriver={onOpenDriver} onOpenCollege={onOpenCollege} initialTab={initialTab} />
           </div>
         )}
 

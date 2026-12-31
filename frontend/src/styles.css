@@ -2196,6 +2196,11 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .doc-even{ stroke: var(--blue-text); stroke-dasharray: 4 4; opacity: 0.6; }
 .doc-line{ fill: none; stroke: var(--gold); stroke-width: 3; stroke-linejoin: round; }
 .doc-dot{ fill: var(--white); }
+.doc-bar{ fill: #4a4a55; }
+.doc-bar.gold{ fill: var(--gold); }
+.doc-two{ display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; text-align: center; }
+.doc-two .doc-label{ margin: 0.6rem 0 0.4rem; }
+.doc-two b{ font-family: var(--font-pixel); font-size: 1.5rem; }
 .doc-credits{ border-top: 1px solid var(--panel-light); padding: 1.4rem 0 0.5rem; }
 .doc-credits > div:not(.doc-label){ display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 0.25rem 0; }
 .doc-credits > div:not(.doc-label) > :first-child{ text-align: right; }

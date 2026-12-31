@@ -1,0 +1,23 @@
+NManager
+Copyright (c) 2026 jtom121. All rights reserved.
+
+NManager is free to play at https://jtom121.github.io/nmanager/
+
+You're welcome to play it, share that link, and share the leagues and
+saves you make with it.
+
+Without written permission from jtom121, you may not:
+
+- sell NManager, or charge anyone to play it
+- put it on another website or app store
+- copy or change it and pass it off as your own
+- run ads on it or make money from it any other way
+
+This doesn't take away any rights the law or GitHub's Terms of Service
+give you. It also doesn't cover the parts of NManager that belong to
+other people, such as its fonts, flags, map data and the software it's
+built with. Those have their own licenses.
+
+NManager is a fan-made game. It isn't affiliated with or endorsed by
+NASCAR or any team, driver or sponsor. Their names and trademarks
+belong to them.

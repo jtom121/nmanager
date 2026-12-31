@@ -124,7 +124,7 @@ def page():
                 "skill": (engine.get_driver_data(s.get("driver") or "") or {}).get("skill"),
                 "through": engine.current_year + _years(s["driver"]) - 1 if s.get("driver") else None,
                 "final_season": _final_season(s.get("driver")), "chartered": engine.is_chartered_seat(s),
-                "crew_chief": (lambda cc: cc and {"id": cc.get("id"), "name": cc["name"], "overall": engine.crew_chief_overall(cc)})(crew_chiefs.on_car(t["name"], s.get("number"))),
+                "crew_chief": (lambda cc: cc and {"id": cc.get("id"), "name": cc["name"], "overall": engine.crew_chief_overall(cc), "former_driver": crew_chiefs.has_driver_page(cc)})(crew_chiefs.on_car(t["name"], s.get("number"))),
             } for s in _cars(t)],
         })
     rows.sort(key=lambda r: (-(r["rating"] or 0), r["name"]))

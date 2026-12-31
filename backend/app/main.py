@@ -36,7 +36,7 @@ from app import db
 from app.simulation import state
 from app.simulation import engine
 from app.simulation import api_adapters as api
-from app.simulation import collectibles, crew_chiefs, documentary, driver_stats, evolution, pickem, takeover, trading_cards, trophies
+from app.simulation import collectibles, crew_chiefs, documentary, driver_documentary, driver_stats, evolution, pickem, takeover, trading_cards, trophies
 
 app = FastAPI(title="NManager API")
 
@@ -256,6 +256,7 @@ class NewLeagueRequest(BaseModel):
     charter_system_enabled: Optional[bool] = None
     silly_season_enabled: Optional[bool] = None
     stages_enabled: Optional[bool] = None
+    real_history: Optional[bool] = None   # False: careers, records and the rest start from nothing
     # The name the new game is saved under right away (later saves and its
     # autosave follow it).
     save_name: Optional[str] = None
@@ -2105,6 +2106,21 @@ def history_documentary(year: Optional[int] = None):
         result = documentary.documentary(year or have[0])
     if result is None:
         raise HTTPException(status_code=404, detail=f"There's no documentary for {year}.")
+    return result
+
+
+@app.get("/api/history/driver-documentary")
+def history_driver_documentary(id: Optional[str] = None, list_only: bool = False):
+    """A driver's documentary (the latest one without an id), and which others there are."""
+    require_active_game()
+    with game_lock:
+        state.load_state(CURRENT_STATE)
+        have = driver_documentary.films()
+        if list_only or not have:
+            return {"films": have}
+        result = driver_documentary.film(id or have[0]["id"])
+    if result is None:
+        raise HTTPException(status_code=404, detail="That documentary isn't out.")
     return result
 
 

@@ -4,7 +4,6 @@ import { useApiData } from '../api/useApiData';
 import { Loading, ErrorBox } from '../components/Common';
 import { RumorTracker } from '../components/SillySeasonBits';
 import PaintSchemes from '../components/PaintSchemes';
-import Rivalries from '../components/Rivalries';
 import SortTable from '../components/SortTable';
 
 // Newer stories carry their category from the game itself; this keyword
@@ -32,7 +31,7 @@ function storyCategory(story) {
 
 const BYLINES = [
   'By Staff Reporter', 'By NASCAR Wire Service', 'By Our Garage Correspondent',
-  'By Pit Road Desk', 'By Special Correspondent', 'By Cup Series Staff',
+  'By Pit Road Desk', 'By Special Correspondent', 'By Race Weekend Staff',
 ];
 
 function getByline(text) {
@@ -178,10 +177,9 @@ export default function NascarNewsPage() {
       <div className="nav-row">
         <button type="button" className={`nav-btn${tab === 'news' ? ' active' : ''}`} onClick={() => setTab('news')}>News</button>
         <button type="button" className={`nav-btn${tab === 'rumors' ? ' active' : ''}`} onClick={() => setTab('rumors')}>Rumor Tracker</button>
-        <button type="button" className={`nav-btn${tab === 'rivalries' ? ' active' : ''}`} onClick={() => setTab('rivalries')}>Rivalries</button>
         <button type="button" className={`nav-btn${tab === 'schemes' ? ' active' : ''}`} onClick={() => setTab('schemes')}>Paint Schemes</button>
       </div>
-      {tab === 'news' ? <NewsPaper /> : tab === 'rumors' ? <RumorTracker /> : tab === 'rivalries' ? <Rivalries /> : <PaintSchemes />}
+      {tab === 'news' ? <NewsPaper /> : tab === 'rumors' ? <RumorTracker /> : <PaintSchemes />}
     </div>
   );
 }

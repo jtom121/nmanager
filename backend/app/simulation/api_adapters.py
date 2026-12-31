@@ -4428,7 +4428,10 @@ def api_hall_of_fame():
         # Every series' titles, including ones won after induction.
         bio["accomplishments"] = engine.merge_title_lines(entry["driver"], bio.get("accomplishments"))
         name = entry["driver"]
-        number, colors = engine.get_hof_number(name)
+        chief = engine.chief_hook("hof_chief", name)
+        number, colors = (chief["number"], chief["number_colors"]) if chief and bio.get("crew_chief") else engine.get_hof_number(name)
+        if chief and not bio.get("crew_chief"):   # (a driver who won on the pit box too)
+            bio["accomplishments"] = list(bio["accomplishments"] or []) + (chief["lines"] if chief["wins"] else [])
         titles = _series_title_counts(name)
         if name in LOWER_SERIES_HOF_LEGENDS:
             # Their plaque's stats are their Truck/National career.
@@ -4441,7 +4444,8 @@ def api_hall_of_fame():
             "nts_wins": series_wins["truck"].get(name, 0), "nts_titles": titles["truck"],
             "arca_wins": series_wins["arca"].get(name, 0), "arca_titles": titles["arca"],
         }
-        by_year[year].append(dict(entry, biography=bio, number=number, number_colors=colors, series_stats=series_stats))
+        by_year[year].append(dict(entry, biography=bio, number=number, number_colors=colors, series_stats=series_stats,
+                                  chief={k: chief[k] for k in ("id", "name", "former_driver")} if chief and bio.get("crew_chief") else None))
 
     return [
         {"year": year, "inductees": by_year[year]}
@@ -4747,6 +4751,8 @@ def api_driver_lookup(driver_name: str):
         "history_events": driver_history_events(driver_name),
         "exhibition_results": engine.get_driver_exhibition_results(driver_name),
         "crew_chief_id": engine.chief_hook("of_driver", driver_name),
+        "crew_chiefs": (engine.chief_hook("of_cup_driver", driver_name) or []) if (total or {}).get("starts") else None,
+        "league_start_year": engine.league_start_year,
         "accomplishments": accomplishments,
         "personality": engine.personality_view(driver_name),
         "personality_values": engine.personality_values(driver_name) if engine.get_driver_or_prospect_record(driver_name)[0] else None,
@@ -4795,8 +4801,9 @@ def _driver_card_series_info(driver_name, bio, cup_colors):
         return {**empty, "series": f"{outsider.get('discipline', 'Racing')} · IROC invitee",
                 "car_number": number, "car_colors": colors}
     if bio.get("is_retired"):
-        # The number they used most in their career.
-        number, colors = engine.get_driver_career_number(driver_name)
+        # The number they used most in their career (or, for one who's a crew
+        # chief now, his car's).
+        number, colors = engine.chief_hook("car_of", driver_name) or engine.get_driver_career_number(driver_name)
         return {**empty, "car_number": number, "car_colors": colors}
     info = dict(empty)
     team_data, seat = engine.find_team_and_seat(driver_name)
@@ -6324,7 +6331,8 @@ def api_team_lookup(query: str):
 def _lineup_crew_chief(team_data, number):
     """{"name", "overall"} of this car's crew chief, if the team has one."""
     cc = engine.chief_hook("on_car", (team_data or {}).get("name"), number)
-    return {"id": cc.get("id"), "name": cc.get("name"), "overall": engine.crew_chief_overall(cc)} if cc else None
+    return {"id": cc.get("id"), "name": cc.get("name"), "overall": engine.crew_chief_overall(cc),
+            "former_driver": engine.chief_hook("has_driver_page", cc)} if cc else None
 
 
 def api_known_driver_names():
@@ -6448,7 +6456,7 @@ def _misc_series_rows(rows, all_series):
             continue
         if all_series:
             row["series_key"] = key or "cup"
-            row["series_label"] = engine.LOWER_SERIES_LABELS.get(key, key) if key else "Cup Series"
+            row["series_label"] = engine.get_series_name(key) if key else engine.get_series_name("cup")
             row["series_rank"] = _series_rank(key)
         out.append(row)
     return out
@@ -7637,39 +7645,6 @@ def api_all_time_records():
         {"driver": "Carl Edwards",     "year": 2008, "wins":  9},
     ]
 
-    SEED_WINS_CAREER = [
-        {"driver": "Richard Petty",   "wins": 200},
-        {"driver": "David Pearson",   "wins": 105},
-        {"driver": "Jeff Gordon",     "wins":  93},
-        {"driver": "Bobby Allison",   "wins":  84},
-        {"driver": "Darrell Waltrip", "wins":  84},
-        {"driver": "Cale Yarborough", "wins":  83},
-        {"driver": "Jimmie Johnson",  "wins":  83},
-        {"driver": "Dale Earnhardt",  "wins":  76},
-        {"driver": "Ned Jarrett",     "wins":  50},
-        {"driver": "Lee Petty",       "wins":  54},
-        {"driver": "Junior Johnson",  "wins":  50},
-        {"driver": "Herb Thomas",     "wins":  48},
-        {"driver": "Buck Baker",      "wins":  46},
-        {"driver": "Tim Flock",       "wins":  40},
-        {"driver": "Bobby Isaac",     "wins":  37},
-        {"driver": "Bill Elliott",    "wins":  44},
-        {"driver": "Mark Martin",     "wins":  40},
-        {"driver": "Rusty Wallace",   "wins":  55},
-        {"driver": "Rex White",       "wins":  28},
-        {"driver": "Fred Lorenzen",   "wins":  26},
-        {"driver": "Jim Paschal",     "wins":  25},
-        {"driver": "Joe Weatherly",   "wins":  25},
-        {"driver": "Speedy Thompson", "wins":  20},
-        {"driver": "Jack Smith",      "wins":  21},
-        {"driver": "Tony Stewart",    "wins":  49},
-        {"driver": "Kurt Busch",      "wins":  34},
-        {"driver": "Martin Truex Jr.","wins":  34},
-        {"driver": "Fireball Roberts","wins":  33},
-        {"driver": "Dale Jarrett",    "wins":  32},
-        {"driver": "Kyle Larson",     "wins":  32},
-    ]
-
     SEED_CHAMP_DRIVER = [
         {"driver": "Jimmie Johnson",  "championships": 7},
         {"driver": "Dale Earnhardt",  "championships": 7},
@@ -7745,6 +7720,9 @@ def api_all_time_records():
         {"driver": "Jeff Gordon",   "age": 44, "year": 2015, "race": "Martinsville 500"},
     ]
 
+    if not engine.real_history:
+        SEED_WINS_SEASON, SEED_CHAMP_DRIVER, SEED_CHAMP_TEAM, SEED_YOUNGEST, SEED_OLDEST = [], [], [], [], []
+
     # ── Sim-generated data ───────────────────────────────────────────────────
 
     # Most wins in a single season (sim)
@@ -7767,28 +7745,8 @@ def api_all_time_records():
             all_wins_season[key] = row
     most_wins_season = sorted(all_wins_season.values(), key=lambda r: r["wins"], reverse=True)[:30]
 
-    # Most career wins (sim) — include retired drivers whose stats were popped
-    # from career_stats on retirement but preserved in retired_drivers_history
-    sim_career_wins = {}
-    for name, stats in engine.career_stats.items():
-        if stats.get("wins", 0) > 0:
-            sim_career_wins[name] = {"driver": name, "wins": stats["wins"]}
-    for retired in engine.retired_drivers_history:
-        name = retired.get("name")
-        if not name:
-            continue
-        wins = retired.get("stats", {}).get("wins", 0)
-        if wins > 0 and (name not in sim_career_wins or wins > sim_career_wins[name]["wins"]):
-            sim_career_wins[name] = {"driver": name, "wins": wins}
-
-    # Merge seed + sim career wins
-    all_career_wins = {row["driver"]: row.copy() for row in SEED_WINS_CAREER}
-    for name, row in sim_career_wins.items():
-        if name in all_career_wins:
-            all_career_wins[name]["wins"] = max(all_career_wins[name]["wins"], row["wins"])
-        else:
-            all_career_wins[name] = row
-    most_wins_career = sorted(all_career_wins.values(), key=lambda r: r["wins"], reverse=True)[:30]
+    # Most career wins: every real Cup winner plus this league's, top 30.
+    most_wins_career = [{"driver": r["driver"], "wins": r["wins"]} for r in engine.get_all_time_wins_leaderboard(limit=30)]
 
     # Most career wins -- National / Truck Series: real all-time totals
     # before the league began, plus every win in this save.
@@ -8233,7 +8191,7 @@ def _cc_summary(cc, driver=None):
         "setup": cc.get("setup"), "strategy": cc.get("strategy"), "leadership": cc.get("leadership"),
         "overall": engine.crew_chief_overall(cc), "salary": cc.get("salary"), "years": cc.get("years"),
         "cup_wins": cc.get("cup_wins", 0), "titles": cc.get("titles", 0), "experience": cc.get("experience"),
-        "interim": bool(cc.get("interim")),
+        "interim": bool(cc.get("interim")), "former_driver": engine.chief_hook("has_driver_page", cc),
     }
     if cc.get("age_unknown"):
         out["age"] = None
@@ -10341,7 +10299,7 @@ def api_series_settings():
         "default_foreign_share": engine.foreign_prospect_percent(),
         "us_states": sorted(engine.GENERATED_HOME_STATE_WEIGHTS),
         "silly_season_enabled": engine.silly_season_enabled,
-        "feeder_options": [{"key": "cup", "label": "Cup Series"}]
+        "feeder_options": [{"key": "cup", "label": engine.get_series_name("cup")}]
             + [{"key": k, "label": engine.get_series_name(k)} for k in engine.ALL_LOWER_SERIES_KEYS if not engine.is_tournament(k)]
             + [{"key": k, "label": k, "outside": True} for k in engine.TOURNAMENT_OUTSIDE_SOURCES],
     }
@@ -13767,7 +13725,7 @@ def api_race_weekend_overview(pending_session=None, history_series="cup"):
         _attach_saved_race_colors(saved, engine.current_year, week)
         cup_win = _winner_badge(saved["winner"], saved.get("winner_number"), saved.get("winner_number_colors"))
     cards = [{
-        "id": "cup", "series": "cup", "slot": None, "name": "Cup Series", "racing": True,
+        "id": "cup", "series": "cup", "slot": None, "name": engine.get_series_name("cup"), "racing": True,
         "race_name": engine.get_race_display_name(race), "track": race.get("name"), "laps": race.get("laps"),
         "miles": engine.get_race_distance_miles(race), "race_number": week + 1, "races_total": len(engine.schedule),
         "qualifying_done": bool((session or {}).get("qualifying_done")) or bool(saved),
@@ -14577,7 +14535,7 @@ def _special_event_field_unsorted(key):
                 for n in picks:
                     if n not in taken:
                         taken.add(n)
-                        names.append((n, cls["label"], "Cup Series" if skey == "cup" else engine.get_series_name(skey)))
+                        names.append((n, cls["label"], engine.get_series_name(skey)))
         return {"key": key, "entries": [engine._special_row(n, {"class": c, "series": sr}) for n, c, sr in names]}
     return {"key": key, "entries": [engine._special_row(n) for n in names]}
 
@@ -14721,7 +14679,7 @@ def api_set_exhibition_settings(data):
 
 def api_paint_scheme_seasons():
     seasons = engine.paint_scheme_seasons()
-    return {"years": [{"year": int(y), "series": [{"key": k, "name": engine.get_series_name(k) if k != "cup" else "Cup Series"}
+    return {"years": [{"year": int(y), "series": [{"key": k, "name": engine.get_series_name(k)}
                                                   for k in keys]} for y, keys in seasons.items()]}
 
 
@@ -14754,7 +14712,7 @@ def _history_series_keys():
 
 
 def _series_label(key):
-    return "Cup Series" if key == "cup" else engine.get_series_name(key)
+    return engine.get_series_name(key)
 
 
 def _cup_full_time(name, year, bridge=True):

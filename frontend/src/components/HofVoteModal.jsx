@@ -1,3 +1,4 @@
+import { seriesName } from '../api/useApiData';
 import React, { useState } from 'react';
 import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
@@ -11,12 +12,13 @@ import { useApiData } from '../api/useApiData';
 // "63 Cup wins · 2 titles". A driver voted in for another series says which:
 // his titles are listed there, not in Cup.
 function bioLine(bio) {
+  if (bio.crew_chief) return `Crew chief · ${bio.wins} Cup wins${bio.titles > 0 ? ` · ${bio.titles} Cup title${bio.titles === 1 ? '' : 's'}` : ''}`;
   const titled = (bio.accomplishments || []).filter((a) => /Series Champion$/.test(a));
-  const other = bio.titles > 0 && !titled.some((a) => a.includes('Cup Series')) && titled.length
+  const other = bio.titles > 0 && !titled.some((a) => a.includes(seriesName('cup'))) && titled.length
     ? titled[0].replace(/^[\d,\s]*(NASCAR )?/, '').replace(/ Series Champion$/, '') : null;
   const series = other || 'Cup';
   return [bio.wins > 0 && `${bio.wins} ${series} win${bio.wins === 1 ? '' : 's'}`,
-    bio.titles > 0 && `${bio.titles} ${series} title${bio.titles === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+    bio.titles > 0 && `${bio.titles} ${series} title${bio.titles === 1 ? '' : 's'}`, bio.chief_wins > 0 && `${bio.chief_wins} as a crew chief`].filter(Boolean).join(' · ');
 }
 
 export default function HofVoteModal({ open, onClose, onVoted }) {
