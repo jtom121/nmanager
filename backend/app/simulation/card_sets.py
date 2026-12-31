@@ -10,6 +10,8 @@ the user has never goes away later in the season.
 """
 
 
+from contextlib import contextmanager
+
 from . import engine
 
 KINDS = ("jewels", "maker", "throw", "prospect", "home", "fam", "final", "king", "record", "rivals", "upset", "dynasty", "journey", "patriot",
@@ -42,7 +44,25 @@ def _tc():
     return trading_cards
 
 
+_held = 0
+
+
+@contextmanager
+def held():
+    """Going through thousands of cards at once, when nothing can change in
+    between: what's known about them is only checked for news the first time."""
+    global _held
+    extras()
+    _held += 1
+    try:
+        yield
+    finally:
+        _held -= 1
+
+
 def extras():
+    if _held:
+        return _cache
     tc = _tc()
     key = (id(engine.race_winner_history), id(engine.driver_yearly_stats), engine.current_year, engine.current_race,
            sum(1 for r in engine.race_history or [] if r), engine.history_revision, len(engine.retired_drivers_history), tc.season_over(engine.current_year),

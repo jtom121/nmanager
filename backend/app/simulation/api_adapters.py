@@ -4431,7 +4431,7 @@ def api_hall_of_fame():
         chief = engine.chief_hook("hof_chief", name)
         number, colors = (chief["number"], chief["number_colors"]) if chief and bio.get("crew_chief") else engine.get_hof_number(name)
         if chief and not bio.get("crew_chief"):   # (a driver who won on the pit box too)
-            bio["accomplishments"] = list(bio["accomplishments"] or []) + (chief["lines"] if chief["wins"] else [])
+            bio["accomplishments"] = engine.popular_last(list(bio["accomplishments"] or []) + (chief["lines"] if chief["wins"] else []))
         titles = _series_title_counts(name)
         if name in LOWER_SERIES_HOF_LEGENDS:
             # Their plaque's stats are their Truck/National career.
@@ -7603,7 +7603,47 @@ def api_misc_families():
     return result
 
 
-def api_all_time_records():
+def _most_cup_championships(seed):
+    sim_champ_driver = {}
+    for name, stats in engine.career_stats.items():
+        if stats.get("championships", 0) > 0:
+            sim_champ_driver[name] = {"driver": name, "championships": stats["championships"]}
+    for retired in engine.retired_drivers_history:
+        name = retired.get("name")
+        if not name:
+            continue
+        champs = retired.get("stats", {}).get("championships", 0)
+        if champs > 0 and (name not in sim_champ_driver or champs > sim_champ_driver[name]["championships"]):
+            sim_champ_driver[name] = {"driver": name, "championships": champs}
+    all_champ_driver = {row["driver"]: row.copy() for row in seed}
+    for name, row in sim_champ_driver.items():
+        if name in all_champ_driver:
+            # career_stats is pre-seeded with real-life totals, so it already
+            # includes history. Use max to avoid double-counting.
+            all_champ_driver[name]["championships"] = max(
+                all_champ_driver[name]["championships"], row["championships"]
+            )
+        else:
+            all_champ_driver[name] = row
+    return sorted(all_champ_driver.values(),
+                  key=lambda r: r["championships"], reverse=True)[:15]
+
+
+def active_drivers():
+    """Everybody who hasn't retired: {name}."""
+    names = {d.get("name") for d in engine.drivers} | {p.get("name") for p in engine.prospects}
+    names -= {r.get("name") for r in engine.retired_drivers_history}
+    # A retired Cup driver in the Senior Series is back on the track, though,
+    # and some series have regulars of their own.
+    for key in engine.EXTRA_SERIES_KEYS:
+        if engine.is_series_enabled(key) and not engine.is_tournament(key):
+            season = (engine.lower_series_standings_dict(key) or {})
+            now = season.get(engine.current_year) or season.get(engine.current_year - 1) or {}
+            names |= {n for n, r in now.items() if (r or {}).get("starts") and (r or {}).get("full_time")}
+    return names - {None}
+
+
+def api_all_time_records(cup_only=False):
     """All-time records dashboard. Merges seeded real-world historical data
     (pre-sim) with the sim's own accumulated results so records update
     organically as the game progresses."""
@@ -7755,6 +7795,11 @@ def api_all_time_records():
         ranked = sorted(totals.items(), key=lambda item: -item[1])  # stable: ties keep the real list's order
         return [{"driver": d, "wins": w} for d, w in ranked[:limit]]
 
+    # Most championships -- driver (sim, including retired)
+    most_champ_driver = _most_cup_championships(SEED_CHAMP_DRIVER)
+    if cup_only:   # (all the record watch needs)
+        return {"most_wins_career": most_wins_career, "most_champ_driver": most_champ_driver}
+
     most_wins_national = lower_series_most_wins("national")
     most_wins_truck = lower_series_most_wins("truck")
     most_wins_arca = lower_series_most_wins("arca")
@@ -7764,31 +7809,6 @@ def api_all_time_records():
         for key in engine.ALL_LOWER_SERIES_KEYS if key not in ("national", "truck", "arca")
     ]
     most_wins_other = [entry for entry in most_wins_other if entry["rows"]]
-
-    # Most championships — driver (sim, including retired)
-    sim_champ_driver = {}
-    for name, stats in engine.career_stats.items():
-        if stats.get("championships", 0) > 0:
-            sim_champ_driver[name] = {"driver": name, "championships": stats["championships"]}
-    for retired in engine.retired_drivers_history:
-        name = retired.get("name")
-        if not name:
-            continue
-        champs = retired.get("stats", {}).get("championships", 0)
-        if champs > 0 and (name not in sim_champ_driver or champs > sim_champ_driver[name]["championships"]):
-            sim_champ_driver[name] = {"driver": name, "championships": champs}
-    all_champ_driver = {row["driver"]: row.copy() for row in SEED_CHAMP_DRIVER}
-    for name, row in sim_champ_driver.items():
-        if name in all_champ_driver:
-            # career_stats is pre-seeded with real-life totals, so it already
-            # includes history. Use max to avoid double-counting.
-            all_champ_driver[name]["championships"] = max(
-                all_champ_driver[name]["championships"], row["championships"]
-            )
-        else:
-            all_champ_driver[name] = row
-    most_champ_driver = sorted(all_champ_driver.values(),
-                               key=lambda r: r["championships"], reverse=True)[:15]
 
     # Most championships — team (sim from team_history)
     sim_champ_team = {}
@@ -7891,8 +7911,12 @@ def api_all_time_records():
         rows = get_most_starts(key)
         if rows or key == "cup" or engine.is_series_enabled(key):
             most_starts_all.append({"key": key, "rows": rows})
+    active = active_drivers()
+    listed = {r["driver"] for rows in [most_wins_career, most_wins_national, most_wins_truck, most_wins_arca, most_champ_driver]
+              + [x["rows"] for x in most_wins_other + most_champ_other + most_starts_all] for r in rows}
 
     return {
+        "active": sorted(active & listed),
         "most_wins_season": most_wins_season,
         "most_wins_career": most_wins_career,
         "most_wins_national": most_wins_national,
@@ -14993,7 +15017,7 @@ def _age_in_year(name, year):
     """How old a driver was that season."""
     if not isinstance(year, int):
         return None
-    record = next((r for r in engine.retired_drivers_history if r.get("name") == name), None)
+    record = engine.retired_record_of(name)
     if record:
         if record.get("retired_year") == year:
             if isinstance(record.get("season_age"), int):

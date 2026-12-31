@@ -7,7 +7,7 @@ import { Loading, ErrorBox, EmptyState } from '../components/Common';
 import { TrophiesPage } from '../components/Trophies';
 import { CollectiblesPage } from '../components/Collectibles';
 import { useNameCardModals } from '../components/useNameCardModals';
-import { CardFront, CardGrid, CardLinks, CardModal, PackOpener, SelectableCards, cardPrice, cardTitle } from '../components/TradingCards';
+import { CardGrid, CardLinks, CardModal, LazyCard, PackOpener, SelectableCards, cardPrice, cardTitle } from '../components/TradingCards';
 
 function FreePick({ pick, onPicked }) {
   const [id, setId] = useState('');
@@ -48,12 +48,16 @@ const cents = (n) => `$${Number(n || 0).toLocaleString(undefined, { minimumFract
 function Shop({ data, onChanged, onOpenPack }) {
   const [season, setSeason] = useState('all');
   const [type, setType] = useState('');
+  const [wanted, setWanted] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [look, setLook] = useState(null);
   const { openDriver, openTeam, openManufacturer, Modals } = useNameCardModals();
   const { prices, seasons } = data.shop;
   const price = prices[season]?.[type];
+  // As many as there's money for.
+  const amounts = [1, 2, 3, 4, 5, 10, 20, 50].filter((n) => n === 1 || (price && data.money >= price * n));
+  const count = amounts.includes(wanted) ? wanted : amounts[amounts.length - 1];
   const seasonName = (y) => (y === 'all' ? 'Any season' : Number(y) === 0 ? 'Legends' : y);
   const run = async (fn, done) => {
     setBusy(true);
@@ -88,9 +92,12 @@ function Shop({ data, onChanged, onOpenPack }) {
         <select value={season} onChange={(e) => setSeason(e.target.value)} aria-label="Season">
           {['all', ...seasons].map((y) => <option key={y} value={y}>{seasonName(y)}</option>)}
         </select>
+        <select value={count} onChange={(e) => setWanted(Number(e.target.value))} aria-label="How many packs">
+          {amounts.map((n) => <option key={n} value={n}>{n === 1 ? '1 pack' : `${n} packs`}</option>)}
+        </select>
         <button type="button" className="cta" disabled={busy || !price || data.money < price}
-          onClick={() => run(() => api.buyCardPack(season === 'all' ? null : Number(season), type || null), (r) => onOpenPack(r.index))}>
-          {price ? `BUY AND OPEN FOR ${cents(price)}` : 'BUY AND OPEN'}
+          onClick={() => run(() => api.buyCardPack(season === 'all' ? null : Number(season), type || null, count), (r) => onOpenPack(r.index, r.count))}>
+          {price ? `BUY AND OPEN FOR ${cents(price * count)}` : 'BUY AND OPEN'}
         </button>
         {!price && type === 'track' && season !== 'all' && <span className="muted">Track cards aren't from any one season. Try any season.</span>}
         {!price && (type !== 'track' || season === 'all') && <span className="muted">There aren't enough of those cards for a pack{season === 'all' ? ' yet' : ` from ${Number(season) === 0 ? 'the Legends' : season}`}. Try {season === 'all' ? 'another type' : 'any season'}.</span>}
@@ -101,7 +108,7 @@ function Shop({ data, onChanged, onOpenPack }) {
       <div className="tcard-grid tcase-shop">
         {data.shop.cards.map((c) => (
           <div key={c.id}>
-            <button type="button" className="tcard-pick" onClick={() => setLook(c.id)} aria-label={cardTitle(c)}><CardFront card={c} /></button>
+            <button type="button" className="tcard-pick" onClick={() => setLook(c.id)} aria-label={cardTitle(c)}><LazyCard card={c} /></button>
             <CardLinks card={c} onDriver={openDriver} onTeam={openTeam} onManufacturer={openManufacturer} />
             <button type="button" className="cta secondary small" disabled={busy || data.money < c.price}
               onClick={() => run(() => api.buyCard(c.id), () => onChanged(`${cardTitle(c)} is in your binder.`))}>{c.owned ? 'BUY ANOTHER' : 'BUY'} {cardPrice(c.price)}</button>
@@ -221,7 +228,7 @@ function TradingCardsPage() {
         {data.pick && <FreePick pick={data.pick} onPicked={refresh} />}
         {note && <p className="gold">{note}</p>}
       </div>
-      <Shop data={data} onChanged={refresh} onOpenPack={(index) => setOpening({ index })} />
+      <Shop data={data} onChanged={refresh} onOpenPack={(index, count) => setOpening({ index, count })} />
       <div className="box">
         <div className="box-title-row">
           <div className="box-title">BINDER</div>
@@ -246,7 +253,7 @@ function TradingCardsPage() {
           </>
         )}
       </div>
-      {opening && <PackOpener index={opening.index} all={opening.all} onClose={() => { setOpening(null); refresh(); }} />}
+      {opening && <PackOpener index={opening.index} count={opening.count} all={opening.all} onClose={() => { setOpening(null); refresh(); }} />}
     </>
   );
 }

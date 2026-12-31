@@ -582,7 +582,7 @@ export const api = {
   sellCard: (id, count = 1) => post('/api/trophy-case/sell', { id, count }),
   sellCards: (cards) => post('/api/trophy-case/sell-many', { cards }),
   sellDuplicateCards: () => post('/api/trophy-case/sell-duplicates', {}),
-  buyCardPack: (year, type) => post('/api/trophy-case/buy-pack', { year, type }),
+  buyCardPack: (year, type, count = 1) => post('/api/trophy-case/buy-pack', { year, type, count }),
   buyCard: (id) => post('/api/trophy-case/buy-card', { id }),
   updateAppSettings: (payload) => post('/api/app-settings', payload),
 };

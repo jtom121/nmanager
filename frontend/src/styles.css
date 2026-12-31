@@ -2210,3 +2210,14 @@ th[data-sort="desc"]::after{ content: ' \25BC'; font-size: 0.7em; }
 .evolution-row b, .evolution-row .muted{ display: block; }
 .evolution-row .muted{ font-size: 0.9rem; margin-top: 0.15rem; }
 .evolution-row.off{ opacity: 0.55; cursor: default; }
+
+/* All-Time Records: who's still racing. */
+.active-dot{ display: inline-block; width: 0.5rem; height: 0.5rem; margin-left: 0.4rem; border-radius: 50%; background: #35c46a; vertical-align: middle; }
+.record-key{ margin: 0 0 0.75rem; font-size: 0.85rem; }
+.record-key .active-dot{ margin: 0 0.2rem 0 0; }
+
+/* A card's place in a grid, whether or not it's drawn right now. */
+.tcard-spot{ display: block; width: 100%; aspect-ratio: 5 / 7; border-radius: 4%; background: rgba(255,255,255,0.04); }
+.tcard-spot > .tcard{ aspect-ratio: auto; height: 100%; }
+/* The marker's rough edges take a lot of drawing, and only show up close. */
+.tcard-spot .tcard-sign{ filter: none; }

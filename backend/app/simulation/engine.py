@@ -15878,7 +15878,12 @@ def merge_title_lines(driver_name, accomplishments):
             last = max((i for i, a in enumerate(lines) if "Champion" in a or "Rookie of the Year" in a
                         or a.endswith(MPD_SUFFIX)), default=-1)
             lines.insert(last + 1, line)
-    return lines
+    return popular_last(lines)
+
+
+def popular_last(lines):
+    """Accomplishments with the Most Popular Driver awards below the rest."""
+    return sorted(lines, key=lambda a: a.endswith(MPD_SUFFIX))   # (the others keep their order)
 
 
 def build_driver_hof_biography(driver_name, retired_record=None):
@@ -40046,7 +40051,7 @@ def get_driver_accomplishments(driver_name):
     accomplishments.extend(college_accomplishment_lines(driver_name, titles.get("college") or []))
     accomplishments.extend(olympic_medal_lines(driver_name))
 
-    return accomplishments
+    return popular_last(accomplishments)
 
 
 def print_driver_accomplishments(driver_name):

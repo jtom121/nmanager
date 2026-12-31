@@ -14,16 +14,10 @@ const SUB_TABS = [
   'Most Starts',
 ];
 
+// (Record Watch has its own numbers, so the lists aren't worked out for it.)
 export default function AllTimeRecords() {
-  const seriesInfo = useSeriesInfo();
   const [subTab, setSubTab] = useState('Record Watch');
-  const { data, error, loading, refetch } = useApiData(() => api.allTimeRecords(), []);
   const { openDriver, Modals } = useNameCardModals();
-
-  if (loading) return <Loading />;
-  if (error) return <ErrorBox error={error} onRetry={refetch} />;
-  if (!data) return null;
-
   return (
     <div>
       <Modals />
@@ -38,9 +32,23 @@ export default function AllTimeRecords() {
           </button>
         ))}
       </div>
+      {subTab === 'Record Watch' ? <RecordWatch onOpenDriver={openDriver} /> : <RecordLists subTab={subTab} openDriver={openDriver} />}
+    </div>
+  );
+}
 
-      {subTab === 'Record Watch' && <RecordWatch onOpenDriver={openDriver} />}
+function RecordLists({ subTab, openDriver }) {
+  const seriesInfo = useSeriesInfo();
+  const { data, error, loading, refetch } = useApiData(() => api.allTimeRecords(), []);
 
+  if (loading) return <Loading />;
+  if (error) return <ErrorBox error={error} onRetry={refetch} />;
+  if (!data) return null;
+  const active = new Set(data.active);
+
+  return (
+    <div>
+      <p className="muted record-key"><span className="active-dot" /> Active</p>
       {subTab === 'Most Wins (Career)' && (
         <div>
           {[
@@ -63,7 +71,7 @@ export default function AllTimeRecords() {
                     {rows.map((row, i) => (
                       <tr key={i}>
                         <td className="pos-num">{i + 1}</td>
-                        <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
+                        <td><DriverNameLink name={row.driver} onOpen={openDriver} />{active.has(row.driver) && <span className="active-dot" role="img" aria-label="Active" title="Active" />}</td>
                         <td>{row.wins}</td>
                       </tr>
                     ))}
@@ -97,7 +105,7 @@ export default function AllTimeRecords() {
                       {rows.map((row, i) => (
                         <tr key={i}>
                           <td className="pos-num">{i + 1}</td>
-                          <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
+                          <td><DriverNameLink name={row.driver} onOpen={openDriver} />{active.has(row.driver) && <span className="active-dot" role="img" aria-label="Active" title="Active" />}</td>
                           <td>{row.championships}</td>
                         </tr>
                       ))}
@@ -129,7 +137,7 @@ export default function AllTimeRecords() {
                       {rows.map((row, i) => (
                         <tr key={row.driver}>
                           <td className="pos-num">{i + 1}</td>
-                          <td><DriverNameLink name={row.driver} onOpen={openDriver} /></td>
+                          <td><DriverNameLink name={row.driver} onOpen={openDriver} />{active.has(row.driver) && <span className="active-dot" role="img" aria-label="Active" title="Active" />}</td>
                           <td>{row.starts}</td>
                         </tr>
                       ))}

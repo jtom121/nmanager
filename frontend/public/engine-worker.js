@@ -32,6 +32,12 @@ const SAVES_DIR = '/nmsaves';
 const PARTS_DIR = '/nmsaves/parts';
 const OLD_SAVES_DIR = '/nmdata/saves';
 const PERSIST_DELAY_MS = 1200;
+// Opening pack after pack: stored once things settle down, not after each one
+// (storing a long league is a lot of work for a phone), or after this long.
+const CARDS_DELAY_MS = 5000;
+const CARDS_LONGEST_MS = 30000;
+let changedAt = 0;
+let changedCards = false;
 
 let py = null;
 let runtime = null;
@@ -504,7 +510,7 @@ function handleRequest({ id, method, path, body }, holdReply = false) {
     return null;
   }
   if (!holdReply) post({ type: 'response', id, text });
-  if (method !== 'GET' || runtime.wants_storing()) markChanged();
+  if (method !== 'GET' || runtime.wants_storing()) markChanged(path.startsWith('/api/trophy-case'));
   return text;
 }
 
@@ -626,10 +632,14 @@ async function handleImport({ slot, file }) {
   return text;
 }
 
-function markChanged() {
+function markChanged(cards = false) {
+  if (!dirty) changedAt = Date.now();
+  // (something else is waiting to be stored: no longer than it would have)
+  const soon = !cards || (dirty && !changedCards);
+  changedCards = !soon;
   dirty = true;
   clearTimeout(persistTimer);
-  persistTimer = setTimeout(persistSoon, PERSIST_DELAY_MS);
+  persistTimer = setTimeout(persistSoon, soon ? PERSIST_DELAY_MS : Math.max(0, Math.min(CARDS_DELAY_MS, changedAt + CARDS_LONGEST_MS - Date.now())));
 }
 
 // In line with the requests, so the league can't change halfway through.

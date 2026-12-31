@@ -264,11 +264,11 @@ def _start(c):
     home = (engine.get_driver_home(c.name) or "").replace(", USA", "")
     full = next((x for x in c.years if (c.rows[x].get("starts") or 0) >= 20), y)
     text = [f"{c.name} is from {home}."] if home else []
-    for key in ("national", "truck", "arca"):
-        won = sorted(x for x, r in engine.season_recap_history.items() if isinstance(x, int) and x <= full and (r.get("lower_series_champions") or {}).get(key) == c.name)
+    for key in reversed(_other_series(career=True)):
+        won = [x for x in _won_titles(c.name, key) if x <= full]
         if won:
             if "ladder" not in c.told:
-                text.append(f"{_He(c.name)} won the {engine.LOWER_SERIES_LABELS[key]} championship in {_and([str(x) for x in won])}.")
+                text.append(f"{_He(c.name)} won the {_label(key)} championship in {_and([str(x) for x in won])}.")
             break
     kin = _family(c)
     if kin:
@@ -1027,7 +1027,30 @@ def _kind_of_track(c):
     return None
 
 
-LOWER = ("arca", "truck", "national")
+def _other_series(career=False):
+    """The series besides Cup (career: only the ones that lead somewhere).
+    The Olympics are told on their own (_olympics)."""
+    return [k for k in reversed(engine.ALL_LOWER_SERIES_KEYS) if not engine.is_olympics(k)
+            and not (career and (engine.is_tournament(k) or engine.extra_series_roster(k) == "senior"))]
+
+
+def _label(key):
+    return engine.LOWER_SERIES_LABELS.get(key) or engine.get_series_name(key)
+
+
+def _in(key):
+    """\"the Truck Series\", but \"IROC\"."""
+    return _label(key) if key == "iroc" else f"the {_label(key)}"
+
+
+def _ran(name, key, since=0, until=9999):
+    """{season: his row} in a series."""
+    table = engine.lower_series_standings_dict(key) or {}
+    return {y: table[y][name] for y in sorted(y for y in table if isinstance(y, int)) if since <= y <= until and ((table[y] or {}).get(name) or {}).get("starts")}
+
+
+def _won_titles(name, key):
+    return (engine.series_champions_by_driver().get(name) or {}).get(key) or []
 
 
 def _ladder_title(champion):
@@ -1035,7 +1058,7 @@ def _ladder_title(champion):
     if not won:
         return None
     if len(won) == 1:
-        return f"On top of the {engine.LOWER_SERIES_LABELS[won[0][1]]}"
+        return f"On top of {_in(won[0][1])}"
     return f"{_cap(_n(len(won)))} titles on the way up"
 
 
@@ -1045,23 +1068,20 @@ def _ladder(c):
         return None
     full = next((x for x in c.years if (c.rows[x].get("starts") or 0) >= 20), c.years[0])
     stops, champion = [], {}
-    for key in LOWER:
-        table = engine.lower_series_standings_dict(key)
-        years = sorted(y for y, t in table.items() if isinstance(y, int) and y < full and ((t or {}).get(c.name) or {}).get("starts"))
-        if years:
-            rows = [table[y][c.name] for y in years]
-            champion[key] = [y for y in years if ((engine.season_recap_history.get(y) or {}).get("lower_series_champions") or {}).get(key) == c.name]
-            stops.append((years[0], key, years, sum(r["starts"] for r in rows), sum(r.get("wins") or 0 for r in rows), max(zip(years, rows), key=lambda x: x[1].get("wins") or 0)))
+    for key in _other_series(career=True):
+        rows = _ran(c.name, key, until=full - 1)
+        if rows:
+            champion[key] = [y for y in _won_titles(c.name, key) if y in rows]
+            stops.append((min(rows), key, list(rows), sum(r["starts"] for r in rows.values()), sum(r.get("wins") or 0 for r in rows.values()), max(rows.items(), key=lambda x: x[1].get("wins") or 0)))
     total = sum(s[4] for s in stops)
-    if total < 5:
+    if total < 5 and not any(champion.values()):
         return None
-    paras = []
-    for _y, key, years, starts, wins, best in sorted(stops, key=lambda s: (s[0], LOWER.index(s[1]))):
-        if starts < 5:
-            continue
-        label = engine.LOWER_SERIES_LABELS[key]
+    # (the ones worth telling, if he's been everywhere)
+    stops = sorted((s for s in stops if s[3] >= 5 or champion[s[1]]), key=lambda s: (-len(champion[s[1]]), -s[4], -s[3]))[:4]
+    order, paras = _other_series(), []
+    for _y, key, years, starts, wins, best in sorted(stops, key=lambda s: (s[0], order.index(s[1]))):
         when = f"in {years[0]}" if years[0] == years[-1] else f"from {years[0]} to {years[-1]}"
-        text = f"{c.last if not paras else _He(c.name)} ran {_count(starts, 'race')} in the {label} {when} and " + (f"won {_n(wins)} of them." if wins else "didn't win one.")
+        text = f"{c.last if not paras else _He(c.name)} ran {_count(starts, 'race')} in {_in(key)} {when} and " + (f"won {_n(wins)} of them." if wins and starts > 1 else "won it." if wins else "didn't win one.")
         if champion[key]:
             text += f" {_He(c.name)} was the champion in {_and([str(y) for y in champion[key]])}" + (f", when {_he(c.name)} won {_n(best[1]['wins'])} times." if best[0] in champion[key] and (best[1].get('wins') or 0) > 1 and len(years) > 1 else ".")
         elif wins >= 4 and len(years) > 1 and (best[1].get("wins") or 0) >= 3:
@@ -1072,7 +1092,118 @@ def _ladder(c):
     c.told.add("ladder")
     paras.append(f"{_He(c.name)} had {_n(total)} wins before {_he(c.name)} ever got a full-time Cup ride, so it didn't come out of nowhere." if total >= 10 else "Cup teams were calling by then.")
     row = c.rows[full]
-    return {"when": (c.years[0], -2), "score": 998, "title": _ladder_title(champion) or c.pick("lad-t", ["Before the big cars", "The way up", f"Who's {c.last}?"]), "art": {"kind": "big", "car": {**_icon(row, c.name)}, "number": str(total), "label": f"wins before {_he(c.name)} went Cup racing"}, "paragraphs": paras, "quote": None}
+    return {"when": (c.years[0], -2), "score": 998, "title": _ladder_title(champion) or c.pick("lad-t", ["Before the big cars", "The way up", f"Who's {c.last}?"]), "art": {"kind": "big", "car": {**_icon(row, c.name)}, "number": str(total), "label": f"win{'' if total == 1 else 's'} before {_he(c.name)} went Cup racing"}, "paragraphs": paras, "quote": None}
+
+
+def _side_jobs(c):
+    """What he won in other series while he had a full-time Cup ride."""
+    full = [y for y in c.years if (c.rows[y].get("starts") or 0) >= 20]
+    if not full:
+        return None
+    found = []
+    for key in _other_series():
+        rows = _ran(c.name, key, full[0], full[-1])
+        titles, wins = [y for y in _won_titles(c.name, key) if y in rows], sum(r.get("wins") or 0 for r in rows.values())
+        if titles or wins >= 3:
+            found.append((len(titles), wins, key, rows, titles))
+    if not found:
+        return None
+    found.sort(key=lambda x: (-x[0], -x[1]))
+    paras = []
+    for n, wins, key, rows, titles in found[:3]:
+        starts, first, last = sum(r["starts"] for r in rows.values()), min(rows), max(rows)
+        when = f"in {first}" if first == last else f"between {first} and {last}"
+        lead = f"{c.last} kept racing in other places after {_he(c.name)} got to the Cup Series. {_He(c.name)}" if not paras else _He(c.name)
+        text = f"{lead} ran {_count(starts, 'race')} in {_in(key)} {when}" + (f" and won {'all' if wins == starts else _n(wins)} of them" if wins and starts > 1 else " and won it" if wins else "")
+        paras.append(text + (f", and {_he(c.name)} was the champion in {_and([str(y) for y in titles])}." if titles else "."))
+    n, wins, key, rows, titles = found[0]
+    y = max(rows, key=lambda y: ((y in titles), rows[y].get("wins") or 0))
+    row = rows[y]
+    title = (f"Champion of {_in(key)}, too" if n == 1 else f"{_cap(_n(n))} more trophies for the shelf") if n else c.pick("side-t", ["The other job", "A busy weekend", "Can't stay away"])
+    art = {"kind": "big", "car": _icon(row, c.name), "number": str(n or wins), "label": f"{_label(key)} {'championship' if n else 'win'}{'' if (n or wins) == 1 else 's'} on the side"}
+    return {"when": (y, 98), "score": 14 + 14 * sum(x[0] for x in found) + min(20, sum(x[1] for x in found)), "title": title, "art": art, "paragraphs": paras,
+            "quote": c.quote("side-q", [("Racing is what I do for fun, too", "I don't really have another hobby"), ("My car owner asked me what I was doing on my day off", "I told him I was racing"),
+                                        ("You learn something every time you get in a different car", "Some of it even helps on Sunday")])}
+
+
+def _the(country):
+    name = engine.olympic_place_name(country) or ""
+    return f"the {name}" if re.match(r"(United|Netherlands|Philippines|Dominican Republic|Bahamas|Czech Republic)", name) else name
+
+
+def _games(name):
+    """Every Olympics he raced in: [{y, place, row, host, country, won}]."""
+    out, medals = [], engine.olympic_medals()
+    for key, d in (engine.extra_series_defs or {}).items():
+        if not engine.is_olympics(key):
+            continue
+        kept = engine._extra_state(key).get("medal_countries") or {}
+        for y, row in _ran(name, key).items():
+            if y not in medals:   # (still going on)
+                continue
+            podium = [n for n, _country in medals[y]]
+            table = [r["driver"] for r in engine.get_lower_series_standings_rows(key, y)]
+            place = podium.index(name) + 1 if name in podium else max(4, table.index(name) + 1)
+            won = [w for w in (engine.lower_series_win_history or {}).get(y) or [] if w.get("series") == key and w.get("driver") == name]
+            out.append({"y": y, "place": place, "row": row, "host": (d.get("hosts") or {}).get(str(y)), "won": won,
+                        "country": (kept.get(str(y)) or {}).get(name) or engine.country_of_driver(name)})
+    return sorted(out, key=lambda g: g["y"])
+
+
+MEDALS = {1: "gold", 2: "silver", 3: "bronze"}
+
+
+def _olympics(c):
+    """His Olympics. It's always in the film if he won a medal."""
+    games = _games(c.name)
+    medals = [g for g in games if g["place"] <= 3]
+    if not medals:
+        return None
+    paras = []
+    for g in medals[:4]:
+        medal, where = MEDALS[g["place"]], f" in {_the(g['host'])}" if g["host"] else ""
+        text = (f"{c.last} went to the {g['y']} Olympics{where} to race for {_the(g['country'])} and came home with a {medal} medal." if not paras
+                else f"{_He(c.name)} went back in {g['y']} and won {'another ' + medal if any(MEDALS[x['place']] == medal and x['y'] < g['y'] for x in medals) else 'a ' + medal + ' this time'}.")
+        starts, wins = g["row"].get("starts") or 0, len(g["won"])
+        if wins and wins == starts and starts > 1:
+            text += f" {_He(c.name)} won all {_n(starts)} races."
+        elif wins:
+            text += f" {_He(c.name)} won {_n(wins)} of the {_n(starts)} races there."
+        elif not paras:
+            text += f" {_He(c.name)} did it without winning a race."
+        paras.append(text)
+    missed = [g for g in games if g["place"] > 3]
+    if missed:
+        g = missed[-1]
+        paras.append(f"{_He(c.name)} also raced in the {g['y']} Games and finished {_ord(g['place'])}." if len(missed) == 1 else f"{_He(c.name)} raced in {_n(len(missed))} other Olympics and didn't get a medal in those.")
+    best = min(medals, key=lambda g: (g["place"], g["y"]))
+    golds = sum(1 for g in medals if g["place"] == 1)
+    title = f"{_cap(_n(golds))} gold medals" if golds > 1 else c.pick("oly-g", ["Good as gold", f"{c.last} goes for the gold", "The gold medal"]) if golds else c.pick("oly-t", ["A trip to the Olympics", f"Racing for {_the(best['country'])}", "Something to wear around the house"])
+    return {"when": (medals[0]["y"], 99), "score": 997, "title": title, "art": {"kind": "big", "car": _icon(best["row"], c.name), "number": _ord(best["place"]), "label": f"at the {best['y']} Olympics"}, "paragraphs": paras,
+            "quote": c.quote("oly-q", [("You race for a team your whole life, and then one week you're racing for everybody back home", "I'll never forget that"),
+                                       ("They played the anthem and I couldn't sing it", "I was trying not to cry on television") if golds else ("Standing up there with the flag behind you is something else", "I kept looking down at the medal"),
+                                       ("My mother keeps the medal at her house", "I have to ask to see it")])}
+
+
+def _elsewhere(name, since, most=2):
+    """The races he ran in other series after his Cup days, a sentence for each series."""
+    found = []
+    for key in _other_series():
+        rows = _ran(name, key, since)
+        starts, wins = sum(r["starts"] for r in rows.values()), sum(r.get("wins") or 0 for r in rows.values())
+        titles = [y for y in _won_titles(name, key) if y in rows]
+        if titles or wins or starts >= 10:
+            found.append((-len(titles), -wins, -starts, key, rows, titles))
+    out = []
+    for _t, wins, _s1, key, rows, titles in sorted(found, key=lambda x: x[:3])[:most]:
+        first, last, wins = min(rows), max(rows), -wins
+        when = f"in {first}" if first == last else f"from {first} to {last}"
+        if not out:
+            text = f"{_He(name)} raced in {_in(key)} {when}" + (f" and won {_count(wins, 'race')} there" if wins else "" if titles else " and didn't win there")
+        else:
+            text = f"{_He(name)} also " + (f"won {_n(wins)} {_label(key)} race{'' if wins == 1 else 's'} {when}" if wins else f"ran in {_in(key)} {when}" + ("" if titles else " and didn't win"))
+        out.append(text + (f"{', and' if wins else ' and'} {_he(name)} was the champion in {_and([str(y) for y in titles])}." if titles else "."))
+    return " ".join(out) or None
 
 
 def _family(c):
@@ -1126,16 +1257,6 @@ def _hall(name):
     return next((h["year"] for h in engine.hall_of_fame_inductees if h.get("driver") == name), None)
 
 
-def _trucks(name, since):
-    """Brad Keselowski kept a truck, and others might."""
-    table = engine.lower_series_standings_dict("truck")
-    rows = {y: t[name] for y, t in table.items() if isinstance(y, int) and y >= since and (t.get(name) or {}).get("starts", 0) >= 10}
-    if not rows:
-        return None
-    wins, first, last = sum(r.get("wins") or 0 for r in rows.values()), min(rows), max(rows)
-    return f"{_He(name)} raced in the Truck Series " + (f"in {first}" if first == last else f"from {first} to {last}") + f" and " + (f"won {_count(wins, 'race')} there." if wins else "didn't win there.")
-
-
 def _end(c):
     if not c.runs:
         return None
@@ -1159,7 +1280,7 @@ def _end(c):
         paras.append(f"{_His(c.name)} last race was {_race(last['race'])} in {y}, and {_he(c.name)} won it. Not many people get to leave that way.")
     else:
         paras.append(f"{_His(c.name)} last race was {_race(last['race'])} in {y}. {_He(c.name)} finished {_ord(last['at'])}" + (" and went home." if last["at"] > 5 else ", so there was still something left."))
-    trucks = _trucks(c.name, max((x for x in c.years if (c.rows[x].get("starts") or 0) >= 20), default=engine.league_start_year - 1) + 1)
+    trucks = _elsewhere(c.name, max((x for x in c.years if (c.rows[x].get("starts") or 0) >= 20), default=engine.league_start_year - 1) + 1)
     if trucks:
         paras[-1] = paras[-1].replace(" and went home.", ".")
         paras.append(trucks)
@@ -1172,6 +1293,10 @@ def _end(c):
     if hall:
         text += f" {_He(c.name)} went into the Hall of Fame in {hall}."
     paras.append(text)
+    games = _games(c.name)
+    if games and all(g["place"] > 3 for g in games):
+        g = max(games, key=lambda g: (-g["place"], g["y"]))
+        paras.append(f"{_He(c.name)} raced for {_the(g['country'])} in the {_and([str(x['y']) for x in games])} Olympics" + (f" and finished {_ord(g['place'])}." if len(games) == 1 else f". {_His(c.name)} best finish there was {_ord(g['place'])}."))
     after = _next_driver(c)
     if after:
         paras.append(after)
@@ -1202,6 +1327,12 @@ def _numbers(c):
     if tracks and max(tracks.values()) > 1 and not c.before["wins"]:
         best = max(tracks, key=tracks.get)
         out.append(("Best track", f"{best} ({tracks[best]} wins)"))
+    others = [f"{_label(k)} ({', '.join(map(str, _won_titles(c.name, k)))})" for k in reversed(_other_series()) if _won_titles(c.name, k)]
+    if others:
+        out.append(("Other championships" if c.titles else "Other series championships", ", ".join(others)))
+    medals = engine.olympic_medal_lines(c.name)
+    if medals:
+        out.append(("Olympics", ", ".join(re.sub(r"^(.+) Olympic (\w+) Medal$", r"\2 (\1)", m) for m in medals)))
     if _hall(c.name):
         out.append(("Hall of Fame", f"Class of {_hall(c.name)}"))
     return out
@@ -1452,7 +1583,7 @@ def _career_film(c):
 
     before = [{**ch, "quote": None} for ch in _real(real_documentaries.BEFORE).get(c.name, [])]
     if not c.runs:
-        trucks = before and _trucks(c.name, engine.league_start_year)
+        trucks = before and _elsewhere(c.name, engine.league_start_year)
         if trucks:
             before[-1] = {**before[-1], "paragraphs": before[-1]["paragraphs"] + [trucks]}
         # Never ran a Cup race here. What he did before is all there is.
@@ -1461,13 +1592,19 @@ def _career_film(c):
     # Every idea's told once to see how good it is, and the ones that make it
     # are told again in order (so nothing's repeated, or left out because of
     # a chapter that isn't here).
-    ideas = [(x, f) for f in (_championship, _championships, _almost, _lost_title, _best_year, _big_race, _got_away, _track, _other_guy, _feud, _drought, _moved, _hurt, _popular, _oddities, _cutline, _kind_of_track) for x in [made(f)] if x]
+    ideas = [(x, f) for f in (_championship, _championships, _almost, _lost_title, _best_year, _big_race, _got_away, _track, _other_guy, _feud, _drought, _moved, _hurt, _popular, _side_jobs, _oddities, _cutline, _kind_of_track) for x in [made(f)] if x]
     c.begin()
     front = [x for x in (made(_ladder), made(_start) or made(_already)) if x]
     worth = (c.stats.get("wins") or 0) + 15 * len(c.titles)
     room = min(5 if worth >= 60 else 4 if worth >= 25 else 3, MOST - 1 - len(before) - len(front))
     ideas.sort(key=lambda x: -x[0]["score"])
     keep, about = [], set()
+    olympics = made(_olympics)
+    if olympics:   # (always)
+        keep.append((olympics["when"], _olympics))
+        room = max(room, 2)
+        c.begin()
+        front = [x for x in (made(_ladder), made(_start) or made(_already)) if x]
     for x, f in ideas:
         if x.get("who") in about and x.get("who"):   # (one chapter on the same other driver)
             continue

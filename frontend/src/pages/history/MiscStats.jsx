@@ -17,8 +17,10 @@ import { ManufacturerNameLink } from '../../components/ManufacturerCardModal';
 import StartingLineupButton from '../../components/StartingLineup';
 import SortTable from '../../components/SortTable';
 import Rivalries from '../../components/Rivalries';
+import CompareDrivers from './CompareDrivers';
 
 const MISC_TABS = [
+  'Compare Drivers',
   // Win-related records
   'First-Time Winners',
   'Win Streaks',
@@ -2236,7 +2238,8 @@ function SpecialEventWinners({ eventKey }) {
   );
 }
 
-export default function MiscStats() {
+// compare: somebody to open Compare Drivers with.
+export default function MiscStats({ compare = null }) {
   const [shownSpecial, setShownSpecial] = useState({});
   React.useEffect(() => {
     api.exhibitionSettings().then((d) => {
@@ -2247,7 +2250,7 @@ export default function MiscStats() {
   }, []);
   const series = useSeriesInfo();
   const tabs = MISC_TABS.filter((t) => (t !== 'Colleges' || (series.ready && series.enabled('college'))) && (t !== 'Defunct Series' || (series.info?.series || []).some((s) => s.defunct)) && (!SPECIAL_TABS[t] || t === 'Manufacturers Challenge' || shownSpecial[SPECIAL_TABS[t]]));
-  const [tab, setTab] = useState(MISC_TABS[0]);
+  const [tab, setTab] = useState(compare ? 'Compare Drivers' : 'First-Time Winners');
   const [allSeries, setAllSeries] = useState(false);
   const Component = MISC_COMPONENTS[tab];
   const canShowAll = ALL_SERIES_TABS.includes(tab);
@@ -2271,7 +2274,7 @@ export default function MiscStats() {
           ))}
         </select>
       </label>
-      <Component allSeries={canShowAll && allSeries} />
+      {tab === 'Compare Drivers' ? <CompareDrivers start={compare} /> : <Component allSeries={canShowAll && allSeries} />}
     </div>
   );
 }

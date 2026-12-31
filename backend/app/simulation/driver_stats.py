@@ -258,7 +258,7 @@ def _pace(name, key):
 def record_watch():
     api = _api()
     races = _races()
-    records = api.api_all_time_records()
+    records = api.api_all_time_records(cup_only=True)
     active = {s["driver"] for t in engine.teams if not t.get("closed") for s in t.get("seats") or []
               if s.get("driver") and (engine.is_chartered_seat(s) or s.get("open_full_time"))}
     done = len([r for r in engine.race_history if r])

@@ -497,7 +497,8 @@ def _champion(year):
     return None, None
 
 
-_set_cache = {"key": None, "sets": {}}
+_set_cache = {"key": None, "sets": {}, "sizes": {}}
+SETS_KEPT = 6   # (a century of them is a lot for a phone to hold on to)
 
 
 def season_set(year, through=0):
@@ -511,9 +512,12 @@ def season_set(year, through=0):
         return _build_set(year, through)
     key = (id(engine.driver_yearly_stats), engine.current_year, engine.history_revision, len(engine.hall_of_fame_inductees), len(engine.retired_drivers_history))
     if _set_cache["key"] != key:
-        _set_cache.update(key=key, sets={})
+        _set_cache.update(key=key, sets={}, sizes={})
     if year not in _set_cache["sets"]:
+        while len(_set_cache["sets"]) >= SETS_KEPT:
+            _set_cache["sets"].pop(next(iter(_set_cache["sets"])))
         _set_cache["sets"][year] = _build_set(year)
+        _set_cache["sizes"][year] = len(_set_cache["sets"][year])
     return list(_set_cache["sets"][year])
 
 
@@ -533,6 +537,14 @@ def _lower():
                         champs.setdefault(y, []).append((series, name))
         _lower_cache.update(key=key, champs=champs, places={})
     return _lower_cache
+
+
+def set_size(year):
+    if 0 < year < engine.current_year:
+        if year not in _set_cache["sizes"] or not _set_cache["key"] or _set_cache["key"][1:3] != (engine.current_year, engine.history_revision):
+            season_set(year)
+        return _set_cache["sizes"][year]
+    return len(season_set(year))
 
 
 def _lower_row(name, series, year):
@@ -1119,6 +1131,11 @@ def _has_page(name):
 
 
 def _render(refs):
+    with card_sets.held():
+        return _rendered(refs)
+
+
+def _rendered(refs):
     owned = owned_map()
     out = []
     for ref in refs:
@@ -1551,6 +1568,11 @@ def _pack_seasons():
 
 
 def shop_packs():
+    with card_sets.held():
+        return _shop_packs()
+
+
+def _shop_packs():
     """What the packs the user can put together cost: {"all" or season:
     {type, or "" for a bit of everything: price}}. A type there aren't
     enough different cards of isn't sold."""
@@ -1688,23 +1710,29 @@ def sell_duplicates():
     return {"earned": round(earned, 2), "sold": sold, "money": money()}, None
 
 
-def buy_pack(year, kind=""):
-    """A pack from the shop: any type (or all of them) from any season (None)
-    or one of them."""
+MOST_AT_ONCE = 50
+
+
+def buy_pack(year, kind="", count=1):
+    """Packs from the shop, all alike: any type (or all of them) from any
+    season (None) or one of them. They wait at the end of the line, the
+    first one at `index`."""
+    count = max(1, min(int(count or 1), MOST_AT_ONCE))
     any_season = year is None
     price = shop_packs()["prices"].get(ANY_SEASON if any_season else year, {}).get(kind or "")
     if price is None:
         return None, "The shop doesn't have a pack like that."
+    price = round(price * count, 2)
     if money() < price:
-        return None, f"That pack costs ${price:,.2f}. You have ${money():,.2f}."
+        return None, f"{'That pack costs' if count == 1 else f'Those {count} packs cost'} ${price:,.2f}. You have ${money():,.2f}."
     _pay(-price)
     pack = {"y": year, "r": 0, "label": f"{year} pack" if year else "Legends pack"}
     if any_season or kind:
         season = "" if any_season else f"{year or 'Legends'} "
         pack.update(y=engine.current_year if any_season else year, shop=True, label=f"{season}{TYPE_LABELS[kind]} pack" if kind else "Assortment pack")
         pack.update({k: v for k, v in (("t", kind), ("any", any_season)) if v})
-    case()["packs"].append(pack)
-    return {"money": money(), "index": len(case()["packs"]) - 1}, None
+    case()["packs"].extend(dict(pack) for _ in range(count))
+    return {"money": money(), "index": len(case()["packs"]) - count, "count": count}, None
 
 
 def buy_card(ref):
@@ -1744,6 +1772,13 @@ def reached_goals():
 
 
 def overview():
+    award_exhibition_packs()
+    shop_stock()
+    with card_sets.held():
+        return _overview()
+
+
+def _overview():
     """The Trading Cards page: packs waiting, every season's set and how
     much of it is owned."""
     award_exhibition_packs()
@@ -1757,7 +1792,7 @@ def overview():
             continue
         year = LEGENDS if key in legends else key[1]
         mine[year] = mine.get(year, 0) + 1
-    sets = [{"year": y, "owned": mine.get(y, 0), "total": len(season_set(y))} for y in sorted(set(years) | set(mine) | ({LEGENDS, TRACKS} if engine.real_history else {TRACKS}), reverse=True)]
+    sets = [{"year": y, "owned": mine.get(y, 0), "total": set_size(y)} for y in sorted(set(years) | set(mine) | ({LEGENDS, TRACKS} if engine.real_history else {TRACKS}), reverse=True)]
     packs = [{"label": p.get("label") or f"{p['y']} pack", "year": p["y"], "big": bool(p.get("big")), "any": bool(p.get("any"))} for p in tc["packs"]]
     year = pick_year()
     return {"on": bool(is_on()), "packs": packs, "sets": sets, "cards": len(owned), "copies": sum(c["n"] for c in tc["cards"]),

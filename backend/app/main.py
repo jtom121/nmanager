@@ -417,6 +417,7 @@ class CardRequest(BaseModel):
 class BuyPackRequest(BaseModel):
     year: Optional[int] = None   # (any season)
     type: Optional[str] = None   # (every type)
+    count: int = 1
 
 
 def _card_ref(text):
@@ -452,7 +453,7 @@ def trophy_case_sell_duplicates():
 
 @app.post("/api/trophy-case/buy-pack")
 def trophy_case_buy_pack(req: BuyPackRequest):
-    return _trophy_or_error(trading_cards.buy_pack, req.year, req.type or "")
+    return _trophy_or_error(trading_cards.buy_pack, req.year, req.type or "", req.count)
 
 
 @app.post("/api/trophy-case/buy-card")

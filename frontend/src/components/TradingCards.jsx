@@ -249,6 +249,20 @@ export function CardFront({ card }) {
   );
 }
 
+/** A card in a grid: only drawn while it's on (or close to) the screen, so
+ *  a binder with thousands in it never has more than a few to hold in memory. */
+export function LazyCard({ card }) {
+  const box = useRef(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') { setNear(true); return undefined; }
+    const watch = new IntersectionObserver((entries) => setNear(entries[entries.length - 1].isIntersecting), { rootMargin: '400px 0px' });
+    watch.observe(box.current);
+    return () => watch.disconnect();
+  }, []);
+  return <span ref={box} className="tcard-spot">{near && <CardFront card={card} />}</span>;
+}
+
 const cardClass = (card) => `tcard ${card.kind}${card.track ? ` on-${card.track.type}` : ''}${card.finish ? ` finish-${card.finish}` : ''}`;
 const FINISH_NAMES = { gold: 'GOLD', holo: 'HOLOGRAPHIC', auto: 'AUTOGRAPH' };
 
@@ -406,7 +420,7 @@ export function CardGrid({ cards, onChanged, small, picking = null, onPick }) {
           <div key={c.id} className={picking ? `tcard-choice${some ? ' some' : ''}${picking[c.id] ? ' picked' : ''}` : undefined}>
             <button type="button" className="tcard-pick" onClick={() => (some ? toggle(c) : setOpen(c.id))}
               aria-pressed={some ? !!picking[c.id] : undefined} aria-label={`${cardTitle(c)}, ${cardPrice(c.value)}`}>
-              <span className="tcard-face"><CardFront card={c} /></span>
+              <span className="tcard-face"><LazyCard card={c} /></span>
               {!picking && <span className="tcard-tag">{tag(c)}</span>}
             </button>
             {picking && <button type="button" className="tcard-check" onClick={() => toggle(c)} aria-pressed={!!picking[c.id]} aria-label={`Select ${cardTitle(c)}`}><i>{picking[c.id] ? '✓' : ''}</i><span>{tag(c)}</span></button>}
@@ -512,22 +526,25 @@ export function SelectableCards({ cards, gridKey, onChanged, onSold }) {
   );
 }
 
-/** Opens packs: each pack's cards start face down, best one last. */
-export function PackOpener({ index = null, all = 0, onClose }) {
+/** Opens packs: each pack's cards start face down, best one last.
+ *  index, count: the ones just bought, which are opened before the rest. */
+export function PackOpener({ index = null, count = 1, all = 0, onClose }) {
   const { refreshMenuState } = useGame();
   const [result, setResult] = useState(null);
   const [turned, setTurned] = useState(0);
+  const [bought, setBought] = useState(index == null ? 0 : count);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [zoom, setZoom] = useState(null);
 
-  const open = async (count, at = null) => {
+  const open = async (n) => {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.openPacks(count, at);
+      const r = await api.openPacks(n, bought > 0 ? index : null);
+      setBought(Math.max(0, bought - n));
       setResult(r);
-      setTurned(count > 1 ? 99 : 0);
+      setTurned(n > 1 ? 99 : 0);
       refreshMenuState().catch(() => {});
     } catch (err) {
       setError(err);
@@ -535,13 +552,14 @@ export function PackOpener({ index = null, all = 0, onClose }) {
       setBusy(false);
     }
   };
-  useEffect(() => { open(all || 1, index); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { open(all || 1); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pack = result?.packs?.length === 1 ? result.packs[0] : null;
   const many = useMemo(() => (result && result.packs.length > 1
     ? result.packs.flatMap((p) => p.cards).sort((a, b) => b.value - a.value) : null), [result]);
   const cards = pack?.cards || [];
   const done = many || (pack && turned >= cards.length);
+  const left = bought || result?.left || 0;
   const fresh = (many || cards).filter((c) => c.new).length;
 
   return (
@@ -582,8 +600,8 @@ export function PackOpener({ index = null, all = 0, onClose }) {
       {result && (
         <div className="cta-row">
           {pack && !done && <button type="button" className="cta" onClick={() => setTurned(cards.length)}>TURN THEM ALL OVER</button>}
-          {done && result.left > 0 && <button type="button" className="cta" disabled={busy} onClick={() => open(1)}>OPEN ANOTHER ({result.left} LEFT)</button>}
-          {done && result.left > 2 && <button type="button" className="cta secondary" disabled={busy} onClick={() => open(result.left)}>OPEN ALL {result.left}</button>}
+          {done && left > 0 && <button type="button" className="cta" disabled={busy} onClick={() => open(1)}>OPEN ANOTHER ({left} LEFT)</button>}
+          {done && left > 1 && <button type="button" className="cta secondary" disabled={busy} onClick={() => open(left)}>OPEN ALL {left}</button>}
           <button type="button" className="cta secondary" onClick={onClose}>DONE</button>
         </div>
       )}

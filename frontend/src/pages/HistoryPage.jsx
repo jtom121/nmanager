@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import CompareDrivers from './history/CompareDrivers';
 import { api } from '../api/client';
 import { useApiData, useSeriesInfo } from '../api/useApiData';
 import { Loading, ErrorBox, EmptyState } from '../components/Common';
@@ -174,7 +173,6 @@ function NascarClassics({ documentary = null, film = null }) {
 const TABS = {
   'NASCAR History': SeriesHistory,
   'Driver Lookup': DriverLookup,
-  'Compare Drivers': CompareDrivers,
   'Team Lookup': TeamLookup,
   'Race Winners': RaceWinnerLookup,
   'Manufacturers': ManufacturerHistory,
@@ -189,8 +187,8 @@ const TABS = {
 export default function HistoryPage() {
   const [params] = useSearchParams();
   const compare = params.get('compare');   // (COMPARE on a driver's pop-up)
-  const [tab, setTab] = useState(compare ? 'Compare Drivers' : params.get('documentary') || params.get('film') ? 'NASCAR Classics' : 'NASCAR History');
-  useEffect(() => { if (compare) setTab('Compare Drivers'); }, [params]);
+  const [tab, setTab] = useState(compare ? 'Misc. Stats' : params.get('documentary') || params.get('film') ? 'NASCAR Classics' : 'NASCAR History');
+  useEffect(() => { if (compare) setTab('Misc. Stats'); }, [params]);
   const Component = TABS[tab];
 
   return (
@@ -206,7 +204,7 @@ export default function HistoryPage() {
           </button>
         ))}
       </div>
-      <Component {...(tab === 'Compare Drivers' ? { start: compare, key: `${compare}|${params.get('t')}` } : tab === 'NASCAR Classics' ? { documentary: Number(params.get('documentary')) || null, film: params.get('film') } : {})} />
+      <Component {...(tab === 'Misc. Stats' && compare ? { compare, key: `${compare}|${params.get('t')}` } : tab === 'NASCAR Classics' ? { documentary: Number(params.get('documentary')) || null, film: params.get('film') } : {})} />
     </div>
   );
 }
